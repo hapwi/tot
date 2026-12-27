@@ -160,7 +160,8 @@ fn accept_chat_input(host: Tx, tx: Tx, session: str, input: std.json.DocNode, de
             LIMIT 1"#,thread,"")?
         if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE thread_id=?1
             AND ((status='waiting' AND run_id!=?2) OR (status='interrupted' AND payload_json->>'checkpointId' IS NULL
-            AND NOT EXISTS (SELECT 1 FROM tot_local_captures c WHERE c.run_id=r.run_id) AND ordinal=(
+            AND NOT EXISTS (SELECT 1 FROM tot_provider_jobs j WHERE j.thread_id=r.thread_id AND j.run_id=r.run_id
+              AND j.effect_type='checkpoint.capture' AND j.status IN ('pending','running')) AND ordinal=(
             SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))
             OR (status='queued' AND coalesce(payload_json->>'queueHeld',0)=0 AND ?2='')) LIMIT 1"#,
             [thread.clone(),active.clone()],"")? != "" {

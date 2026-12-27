@@ -286,17 +286,24 @@ CREATE TRIGGER IF NOT EXISTS tot_cancel_inputs AFTER DELETE ON tot_codex_starts 
 END;
 -- A successful start receipt can precede the end of the actual provider
 -- turn. Keep the checkout occupied until the local capture has finished.
+-- An interrupted turn can share its root scope with an accepted successor.
+-- Only captures may follow the scope ID after the projection advances.
 DROP VIEW IF EXISTS tot_provider_jobs;
 CREATE VIEW tot_provider_jobs AS
     SELECT j.effect_id,j.thread_id,j.run_id,e.status,e.effect_type,
         CASE WHEN j.thread_id GLOB 'tot-chat:*' THEN 'chat' ELSE 'work' END lane,
-        s.payload_json->>'cwd' cwd
-    FROM (SELECT effect_id,thread_id,run_id FROM tot_codex_starts
-          UNION ALL SELECT effect_id,thread_id,run_id FROM tot_local_captures) j
+        s.payload_json->>'cwd' cwd,s.scope_id
+    FROM (SELECT effect_id,thread_id,run_id,'provider-turn.start' kind FROM tot_codex_starts
+          UNION ALL SELECT effect_id,thread_id,run_id,'checkpoint.capture' FROM tot_local_captures) j
     JOIN orchestration_v2_effect_outbox e USING(effect_id,thread_id)
     JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
-    JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=j.thread_id
-      AND s.run_id=j.run_id AND s.node_id=r.payload_json->>'rootNodeId';
+    JOIN orchestration_v2_projection_nodes n ON n.thread_id=j.thread_id AND n.run_id=j.run_id
+      AND n.node_id=r.payload_json->>'rootNodeId'
+    JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=j.thread_id AND s.scope_id=n.checkpoint_scope_id
+    WHERE e.effect_type=j.kind AND e.payload_json->>'runId'=j.run_id
+      AND (j.kind!='checkpoint.capture' OR e.payload_json->>'scopeId'=s.scope_id)
+      AND ((s.run_id=j.run_id AND s.node_id=n.node_id)
+        OR (j.kind='checkpoint.capture' AND r.status='interrupted' AND s.run_id!=j.run_id));
 CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (
     effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
     effect_type TEXT NOT NULL, payload_json TEXT NOT NULL,
@@ -450,7 +457,22 @@ fn preservable_local_start(tx: Tx, effect: str) -> bool needs { SQLite } fails {
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox o
             WHERE o.thread_id=s.thread_id AND o.effect_id!=e.effect_id
               AND o.status IN ('pending','running') AND o.effect_type!='thread-title.generate'
-              AND (o.rowid<e.rowid OR o.status='running' OR o.payload_json->>'runId'=s.run_id))"#,effect,"")?
+              AND (o.rowid<e.rowid OR o.status='running' OR o.payload_json->>'runId'=s.run_id)
+              -- A stopped predecessor's capture is an expected barrier for an
+              -- explicit user send. The start itself must still be untouched.
+              AND NOT EXISTS (SELECT 1 FROM tot_provider_jobs j
+                JOIN orchestration_v2_projection_runs prev USING(thread_id,run_id)
+                WHERE j.effect_id=o.effect_id AND j.thread_id=s.thread_id AND o.rowid<e.rowid
+                  AND j.effect_type='checkpoint.capture' AND j.scope_id=sc.scope_id
+                  AND prev.status='interrupted' AND prev.payload_json->>'checkpointId' IS NULL
+                  AND prev.provider_thread_id=r.provider_thread_id AND prev.run_id=(
+                    SELECT x.run_id FROM orchestration_v2_projection_runs x
+                    WHERE x.thread_id=s.thread_id AND x.run_id!=s.run_id AND x.status!='queued'
+                      AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
+                    ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
+                  AND m.payload_json->>'createdBy'='user' AND (
+                    (s.thread_id GLOB 'tot-chat:*' AND e.command_id='tot-chat:'||m.message_id)
+                    OR (s.thread_id GLOB 'tot-p*:*' AND e.command_id='act-as:'||m.message_id))))"#,effect,"")?
     if target == "" { return false }
     let thread = scalar(tx,"SELECT ?->>0",target,"")?
     let run = scalar(tx,"SELECT ?->>1",target,"")?

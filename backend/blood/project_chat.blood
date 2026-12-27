@@ -273,7 +273,8 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
                   AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
                   AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
                     AND r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL
-                      AND NOT EXISTS (SELECT 1 FROM tot_local_captures c WHERE c.run_id=r.run_id)
+                      AND NOT EXISTS (SELECT 1 FROM tot_provider_jobs j WHERE j.thread_id=r.thread_id AND j.run_id=r.run_id
+                        AND j.effect_type='checkpoint.capture' AND j.status IN ('pending','running'))
                       AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))"#,
                 [thread.clone(),send.project.clone(),previous_mode.clone(),model.clone(),bot.clone()],"")?
             if binding == "" { return denied(409,"The project model, checkout or conversation state changed.") }

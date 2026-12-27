@@ -733,6 +733,16 @@ test "compiled worker pauses and resumes once through native control" {
     }
 }
 
+// Hold the stopped turn's capture before the provider confirms the interrupt.
+// The next request then lands deterministically in the gap before publication.
+priv fn hold_interrupted_capture(tx: Tx) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"CREATE TRIGGER hold_interrupted AFTER INSERT ON orchestration_v2_effect_outbox
+        WHEN new.effect_type='checkpoint.capture' AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs WHERE run_id=new.payload_json->>'runId' AND status='interrupted')
+        BEGIN UPDATE orchestration_v2_effect_outbox SET available_at='2099-01-01T00:00:00.000Z'
+            WHERE effect_id=new.effect_id; END"#,[])?
+}
+
 test "compiled project chat accepts direct and ordered messages once" {
     provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-chat", |dir: str| -> () {
@@ -953,14 +963,43 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,stop_path,exact,"","")?.contains(r#""ok":true"#)
             assert post_fixture(origin,stop_path,stop,"","")?.ends_with("200")
             assert marked(local,"stopped-run:$run")?
+            hold_interrupted_capture(tx)?
             std.sys.write_text("$dir/confirm-stop","ok")?
             wait_record(tx,state,run,"interrupted")?
+            run_sql(tx,"DROP TRIGGER hold_interrupted",[])?
             assert post_fixture(origin,stop_path,stop,"","")?.ends_with("200")
             assert scalar(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE command_id=?","project-chat-interrupt:$run","")? == "1"
             let fresh = std.text.replace(std.text.replace(fourth,"quick","finish"),"00000004","00000005")
+            let capture = "effect:checkpoint.capture:$run"
+            assert scalar(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id=?",capture,"")? == "pending"
+            run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='failed' WHERE effect_id=?",[capture.clone()])?
+            assert post_fixture(origin,path,fresh,"","")?.ends_with("409")
+            run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='pending' WHERE effect_id=?",[capture.clone()])?
             assert post_fixture(origin,path,fresh,"","")?.ends_with("200")
+            assert post_fixture(origin,path,fresh,"","")?.contains(r#""duplicate":true"#)
             let fresh_run = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='request-00000005'",[],"")?
+            assert scalar(tx,state,fresh_run,"")? == "starting"
+            let start = scalar(tx,"SELECT effect_id FROM tot_codex_starts WHERE run_id=?",fresh_run,"")?
+            assert preservable_local_start(tx,start)?
+            assert claim_effect(db,"probe","provider-turn.start",worker_now(tx)?,5000,false)?.is_none()
+            // Even if capture fails after acceptance, an unblocked outbox
+            // alone must not give the provider the user's message.
+            run_sql(tx,"SAVEPOINT failed_capture",[])?
+            run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='failed' WHERE effect_id=?",[capture.clone()])?
+            let .Some(blocked) = claim_effect_tx(tx,"probe","provider-turn.start",worker_now(tx)?,5000,false,true,"")? else {
+                assert false; return
+            }
+            let rejected: Option<CodexStart> = try load_codex_start(tx,blocked)
+            assert blocked.id == start && rejected.is_none()
+            run_sql(tx,"ROLLBACK TO failed_capture",[])?
+            run_sql(tx,"RELEASE failed_capture",[])?
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\nquick\n"
+            run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET available_at=created_at WHERE effect_id=?",[capture])?
             wait_record(tx,state,fresh_run,"completed")?
+            assert first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items c
+                JOIN orchestration_v2_projection_turn_items u ON u.thread_id=c.thread_id
+                WHERE c.run_id=? AND c.type='checkpoint' AND u.run_id=? AND u.type='user_message'
+                  AND c.ordinal<u.ordinal"#,[run.clone(),fresh_run],"")? == "1"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\nquick\nfinish\n"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
             let pause = std.text.replace(std.text.replace(fourth,"quick","pause"),"00000004","00000006")
@@ -1212,8 +1251,14 @@ test "compiled main chat recovers deliveries and pages native replies" {
             assert post_fixture(origin,stop_path,stop,"","")?.contains(r#""ok":true"#)
             assert post_fixture(origin,stop_path,exact,"","")?.ends_with("200")
             assert activity_fixture(origin,"messages?trackMessageId=$held_id","","")?.contains(r#""working":false"#)
+            hold_interrupted_capture(tx)?
             std.sys.write_text("$workspace/confirm-stop","ok")?
             wait_record(tx,status,active_id,"interrupted")?
+            let .Some(capture) = claim_effect(db,"probe","checkpoint.capture","2099-01-01T00:00:00.000Z",5000,false)? else {
+                assert false; return
+            }
+            let context = capture_context(tx,capture)?
+            assert context != "" && attr(capture.request,"runId") == run
             wait_record(local,"SELECT status FROM work WHERE id=?",active_id,"interrupted")?
             assert scalar(tx,status,held_id,"")? == "queued"
             let gate = "SELECT value->>'paused' FROM settings WHERE key=?"
@@ -1223,6 +1268,10 @@ test "compiled main chat recovers deliveries and pages native replies" {
             assert scalar(local,gate,"chat-automation:$sid","")? == "1"
             let fresh = r#"{"id":"request-00000005","text":"finish"}"#
             assert post_fixture(origin,"message",fresh,"","")?.ends_with("202")
+            assert capture_context(tx,capture)? == context
+            assert scalar(tx,status,"request-00000005","")? == "starting"
+            assert claim_effect(db,"probe","provider-turn.start",worker_now(tx)?,5000,false)?.is_none()
+            assert resolve_effect(tx,capture,"pending",worker_now(tx)?,"",0)?
             wait_record(tx,status,"request-00000005","completed")?
             wait_record(local,"SELECT status FROM work WHERE id=?","request-00000005","completed")?
             observe_automation(local,sid,stopped,true)?

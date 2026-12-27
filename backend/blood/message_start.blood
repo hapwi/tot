@@ -140,20 +140,21 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
                 status = scalar(tx,"SELECT ?->>'status'",source,"")?
             } else if thread.starts_with("tot-chat:") && key == "tot-chat:$message" {
                 if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
-                    WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
-                      AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                    WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'"#,[thread.clone(),prior.clone()],"")? == "1" {
                     status = "interrupted"
                 }
             } else if direct_bot_thread(thread) && key == "act-as:$message" {
                 if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
                     JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id)
                     WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
-                      AND i.type='run_interrupt_request' AND i.node_id=r.payload_json->>'rootNodeId'
-                      AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                      AND i.type='run_interrupt_request' AND i.node_id=r.payload_json->>'rootNodeId'"#,[thread.clone(),prior.clone()],"")? == "1" {
                     status = "interrupted"
                 }
             }
-            let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,status,"")?
+            // Accept the user's next message now. The outbox keeps its start
+            // behind the stopped run's capture, even while Git is running.
+            let after_stop = status=="interrupted" && source=="" && attr(cmd,"createdBy")=="user"
+            let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,status,"",after_stop)?
             if next == "" { fail DbError { code: 19 } }
             let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
             active.clone()
@@ -180,7 +181,8 @@ fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { 
 
 // Continuations require a settled predecessor on the same workspace and
 // native binding. A stale provider reference must never start a new session.
-fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str, status: str, queued: str) -> str
+fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str, status: str, queued: str,
+    after_stop: bool=false) -> str
     needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',
           (SELECT CASE WHEN ?8='' THEN max(ordinal)+1 ELSE max(ordinal) FILTER (WHERE run_id=?8 AND status='queued') END
@@ -192,9 +194,13 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
           AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.provider_thread_id=p.provider_thread_id
           AND a.status=?7 AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.run_id=r.run_id AND s.thread_id=t.thread_id
-        JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
+        LEFT JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
           AND c.scope_id=s.scope_id AND c.thread_id=t.thread_id AND c.run_id=r.run_id
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status=?7 AND p.provider_thread_id=?3
+          AND (c.checkpoint_id IS NOT NULL OR (?9='true' AND r.status='interrupted'
+            AND r.payload_json->>'checkpointId' IS NULL AND EXISTS (
+              SELECT 1 FROM tot_provider_jobs j WHERE j.thread_id=r.thread_id AND j.run_id=r.run_id
+                AND j.scope_id=s.scope_id AND j.effect_type='checkpoint.capture' AND j.status IN ('pending','running'))))
           AND p.provider_instance_id=?4 AND r.provider_instance_id=?4 AND t.provider_instance_id=?4
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.payload_json->>'cwd'=?5
           AND p.driver IN ('codex','claudeAgent','opencode','grok','pi','antigravity') AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
@@ -207,7 +213,7 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
               AND x.run_id=r.run_id AND t.thread_id GLOB 'tot-chat:*'),
             (SELECT r.payload_json->'modelSelection' FROM tot_worker_followups x WHERE x.thread_id=t.thread_id
               AND x.source_run=r.run_id AND x.status='started'),t.payload_json->'modelSelection')"#,
-        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone(),queued.clone()],"")?
+        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone(),queued.clone(),"$after_stop"],"")?
 }
 
 fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: str, now: str) -> str

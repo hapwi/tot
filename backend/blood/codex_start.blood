@@ -124,8 +124,11 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
                     AND c.binding=json_set(child.binding,'$.runId',r.run_id,'$.dispatch',m.message_id,'$.boundAt',c.binding->>'boundAt')
                     AND v.revision=(SELECT max(revision) FROM tot_review_revisions WHERE task_id=q.task_id)
               ))) OR (prev.status='interrupted' AND (
-                  (d.message_id IS NOT NULL AND e.command_id='tot-chat:'||d.message_id)
-                  OR (b.message_id IS NOT NULL AND e.command_id='act-as:'||b.message_id)
+                  (((d.message_id IS NOT NULL AND e.command_id='tot-chat:'||d.message_id)
+                    OR (b.message_id IS NOT NULL AND e.command_id='act-as:'||b.message_id))
+                    AND EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoints cp
+                      WHERE cp.checkpoint_id=prev.payload_json->>'checkpointId' AND cp.thread_id=prev.thread_id
+                        AND cp.run_id=prev.run_id AND cp.node_id=prev.payload_json->>'rootNodeId' AND cp.scope_id=s.scope_id))
                   OR EXISTS (
                   SELECT 1 FROM tot_codex_resumes link JOIN tot_environment env ON env.id=link.environment_id
                   WHERE link.thread_id=r.thread_id AND link.run_id=r.run_id AND link.source_run_id=prev.run_id
