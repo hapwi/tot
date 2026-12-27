@@ -85,6 +85,16 @@ fn review_wake_authorized(host: Tx, tx: Tx, plan: CodexStart) -> bool
     page!="" && scalar(tx,"SELECT ?->>'runId'",page,"")?==attr(origin,"source")
 }
 
+// Only a completed final answer may request an early review. User questions,
+// secrets and approvals stay in the existing pending-input flow.
+fn lead_question(tx: Tx, thread: str, source: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT trim(payload_json->>'text') LIKE 'Question for lead: _%'
+        FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND run_id=?
+          AND type='assistant_message' AND status='completed'
+          AND coalesce(payload_json->>'phase','final_answer')='final_answer'
+        ORDER BY ordinal DESC LIMIT 1"#,[thread.clone(),source.clone()],"")?=="1"
+}
+
 priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let id = "review:${std.Uuid.v4()?.text()}"
@@ -115,7 +125,7 @@ priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: s
 fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let rows = statement(tx,r#"SELECT q.task_id,r.run_id,b.thread_id,b.run_id,b.message_id,lead.provider_thread_id,
-        p.workspace_root,d.thread_id,b.source_id,coalesce(w.run_id,''),coalesce(a.status,'')
+        p.workspace_root,d.thread_id,b.source_id,coalesce(w.run_id,''),coalesce(a.status,''),r.status
         FROM tot_worker_results u JOIN tot_review_tasks q USING(worker_run)
         JOIN tot_delegations d ON d.run_id=q.worker_run
         JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run
@@ -126,7 +136,9 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
         LEFT JOIN tot_review_wakes w ON w.source_run=r.run_id
         LEFT JOIN orchestration_v2_projection_runs a ON a.run_id=w.run_id AND a.thread_id=w.thread_id
         WHERE u.message_id IS NULL AND u.chat_thread=? AND u.epoch=? AND b.environment_id=?
-          AND r.status='completed' AND lead.status='completed' AND lead.provider_thread_id IS NOT NULL
+          AND (r.status='completed' OR (r.status IN ('failed','cancelled','interrupted','rolled_back')
+            AND EXISTS(SELECT 1 FROM tot_thread_waits WHERE parent_run=d.parent_run AND worker_run=d.run_id)))
+          AND lead.status='completed' AND lead.provider_thread_id IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM tot_worker_followups f WHERE f.thread_id=d.thread_id AND f.status='pending')
         ORDER BY r.completed_at,r.run_id"#,[attr(session,"threadId"),attr(session,"epoch"),attr(session,"environmentId")])?
     defer { let _ = SQLite.finish(rows) }
@@ -146,6 +158,13 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
             if (status=="completed" || status=="failed" || status=="cancelled" || status=="interrupted") &&
                scalar(tx,"SELECT 1 FROM tot_local_captures WHERE run_id=?",wake,"")?=="" { continue }
         } else {
+            // Only an explicit all wait holds a ready result for its siblings.
+            // A question can still reach the lead before the group finishes.
+            if thread_wait_pending(tx,parent,source)? && !lead_question(tx,child,source)? {
+                pending=first(tx,"SELECT json_insert(?,'$[#]',?)",[pending,source],"")?
+                continue
+            }
+            if column(rows,11)?!="completed" { continue }
             let key = revision_key(host,attr(session,"environmentId"),thread,child,task)?
             let decision = setting(host,key,"null")?
             if first(host,"SELECT 1 WHERE ?1->>'runId'=?2 AND ?1->>'action' IN ('accept','blocked')",

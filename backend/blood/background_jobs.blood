@@ -21,8 +21,9 @@ fn background_recovery(host: Tx, tx: Tx) needs { SQLite, std.sys.Random } fails 
 fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
     if environment=="" || channel_environment(host,tx)?!=environment { return }
     let active: Vec<LocalProject> = []
+    let session = chat_owner(host,tx)?
     for p in local_projects(host,tx,"")? {
-        if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM tot_review_pulls WHERE project_id=?1 AND data->>'state'='open')
+        if (session!="" && recent_pull_worker(tx,p,session)?) || first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM tot_review_pulls WHERE project_id=?1 AND data->>'state'='open')
             OR EXISTS(SELECT 1 FROM settings s,json_each(s.value,'$.events') e WHERE s.key='pull-events:'||json_array(?2,?1)
                 AND e.value->>'state' IN ('open','draft'))
             OR EXISTS(SELECT 1 FROM settings s,json_each(s.value) c WHERE s.key='pull-request-cards' AND c.value->>'projectId'=?1
@@ -31,6 +32,7 @@ fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sy
         }
     }
     refresh_reviews(host,active,55000)?
+    if session!="" { watch_project_pulls(host,tx,active,session)? }
 }
 
 fn serve_background_jobs(environment: str, _enabled: bool)

@@ -1,0 +1,75 @@
+namespace tot
+
+test "worker pull watch deduplicates changes, isolates chats and distinguishes pending checks from merge readiness" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let h = Tx { db }
+        let session = r#"{"threadId":"chat","environmentId":"env","epoch":"a"}"#
+        let key = "source.tanstack.com/team/app#17"
+        let a = "1111111111111111111111111111111111111111"
+        let b = "2222222222222222222222222222222222222222"
+        let running = pull_watch_state(h,r#"{"checks":{"pending":1},"mergeState":"CLEAN","isDraft":false}"#)?
+        let failed = pull_watch_state(h,r#"{"checks":{"failed":1,"pending":1}}"#)?
+        let ready = pull_watch_state(h,r#"{"checks":{"failed":0,"pending":0},"mergeState":"CLEAN","isDraft":false}"#)?
+        assert running=="Checks running" && failed=="Checks failed" && ready=="Forge reports ready to merge"
+        assert pull_watch_state(h,r#"{"review":"changes-requested","mergeState":"CLEAN","isDraft":false}"#)?=="Changes requested"
+        record_pull_watch(h,session,"p",key,a,running)?
+        record_pull_watch(h,session,"p",key,a,failed)?
+        record_pull_watch(h,session,"p",key,a,failed)?
+        assert first(h,"SELECT count(*) FROM messages WHERE id GLOB 'pull-watch-*'",[],"")?=="1"
+        assert pull_watch_context(h,"p",session)?.contains("Checks failed")
+        assert pull_watch_context(h,"other",session)?==""
+        assert pull_watch_context(h,"p",session.replace("chat","another"))?==""
+        record_pull_watch(h,session,"p",key,b,ready)?
+        assert pull_watch_context(h,"p",session)?.contains("22222222")
+        assert first(h,"SELECT count(*) FROM messages WHERE id GLOB 'pull-watch-*'",[],"")?=="2"
+        run_sql(h,"UPDATE settings SET value=json_set(value,'$.seen',0) WHERE key GLOB 'pull-watch:*'",[])?
+        assert pull_watch_context(h,"p",session)?==""
+        watch_project_pulls(h,h,[],session)?
+    }
+}
+
+test "worker notifications require the actual branch head, matching origin and current chat" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-pr-watch",|dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            assert checkout_git(root,["remote","add","origin","https://github.com/team/project.git"]).is_some()
+            assert checkout_git(root,["branch","worker-pr"]).is_some()
+            let head = worktree_ref(root,"HEAD")
+            let h = Tx { db: SQLite.open(c":memory:") }
+            defer { let _ = SQLite.close(h.db) }
+            initialize(h.db)?
+            init_execution(h.db)?
+            init_reviews(h.db)?
+            pending_owner_fixture(h)?
+            let _ = pending_project_fixture(h)?
+            let p = LocalProject { entry: MainProject { id:"p",title:"Project" }, root:root.clone() }
+            run_sql(h,"UPDATE settings SET value=json_set(value,'$.state','idle') WHERE key='chat-session:s'",[])?
+            run_sql(h,"UPDATE settings SET value=json_set(value,'$.projects[0].workspaceRoot',?) WHERE key='discovery'",[root.clone()])?
+            run_sql(h,"UPDATE projection_projects SET workspace_root=? WHERE project_id='p'",[root.clone()])?
+            run_sql(h,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+            run_sql(h,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.branch','worker-pr','$.worktreePath','/owned') WHERE thread_id='worker'",[])?
+            run_sql(h,"INSERT INTO tot_worker_checkouts VALUES('lead','job','hash','worker',?,1)",[root.clone()])?
+            run_sql(h,"INSERT INTO tot_worktree_bases(thread_id,commit_id,branch,source,origin_hash) VALUES('worker',?,'main','origin',?)",[head.clone(),digest(worktree_origin(root))])?
+            run_sql(h,r#"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child','{"route":"child","runId":"child","originId":"source"}')"#,[])?
+            run_sql(h,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+            let session = chat_owner(h,h)?
+            let data = r#"[{"number":17,"state":"OPEN","headRefName":"worker-pr","headRefOid":"HEAD","mergeStateStatus":"DIRTY"}]"#
+            let repo = r#"{"nameWithOwner":"team/project"}"#
+            save_pulls(h,p,repo,data.replace("HEAD","1111111111111111111111111111111111111111"),false)?
+            watch_project_pulls(h,h,[p.clone()],session)?
+            assert pull_watch_context(h,"p",session)?==""
+            save_pulls(h,p,repo,data.replace("HEAD",head),false)?
+            watch_project_pulls(h,h,[p.clone()],session)?
+            assert pull_watch_context(h,"p",session)?.contains("Merge conflict")
+            assert checkout_git(root,["remote","set-url","origin","https://source.tanstack.com/team/project.git"]).is_some()
+            save_pulls(h,p,repo,data.replace("HEAD",head).replace("DIRTY","CLEAN"),false)?
+            watch_project_pulls(h,h,[p.clone()],session)?
+            assert pull_watch_context(h,"p",session)?.contains("Merge conflict")
+        })?
+    }
+}

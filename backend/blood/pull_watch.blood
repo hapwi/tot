@@ -1,0 +1,134 @@
+namespace tot
+
+// Watch only worktrees registered to this chat generation. Never infer a
+// project from a branch name alone or follow the checkout's build mirror.
+fn recent_pull_worker(tx: Tx, p: LocalProject, session: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM tot_worker_results u JOIN tot_delegations d ON d.run_id=u.worker_run
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        WHERE t.project_id=?1 AND u.chat_thread=?2->>'threadId' AND u.epoch=?2->>'epoch'
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'worktreePath' IS NOT NULL
+          AND julianday(t.updated_at)>julianday('now','-1 hour') LIMIT 1"#,[p.entry.id.clone(),session.clone()],"")?=="1"
+}
+
+priv fn pull_watch_workers(tx: Tx, p: LocalProject, session: str, origin: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(json_object('branch',t.payload_json->>'branch','thread',d.thread_id,
+            'binding',json(coalesce(c.binding,d.binding))))
+        FROM tot_worker_results u JOIN tot_delegations d ON d.run_id=u.worker_run
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN tot_worker_checkouts k ON k.thread_id=t.thread_id
+        JOIN tot_worktree_bases b ON b.thread_id=t.thread_id
+        WHERE t.project_id=?1 AND u.chat_thread=?2->>'threadId' AND u.epoch=?2->>'epoch'
+          AND d.environment_id=?2->>'environmentId' AND d.binding->>'route'='child'
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+          AND k.verified=1 AND k.workspace_root=?3 AND b.origin_hash=?4 AND b.retired_at IS NULL"#,
+        [p.entry.id.clone(),session.clone(),p.root.clone(),origin.clone()],"[]")?
+}
+
+// Source list responses omit CI. Fetch only an exact managed PR and reject
+// the snapshot if a push or close raced the list.
+priv fn source_watch(host: Tx, root: str, repo: str, pull: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError } {
+    let number = scalar(host,"SELECT ?->>'$.ref.number'",pull,"")?
+    let out = run_tool("src",["pr","view",number,"--repo",repo.clone(),"--json",
+        "number,state,headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup"],root,.None,[("NO_COLOR","1")],12000000000,2097152)
+    if out.code!=0 || !out.out.trim().starts_with("{") || scalar(host,"SELECT json_valid(?)",out.out,"")?!="1" { return "" }
+    first(host,"""
+        WITH ${pull_rows_sql()} SELECT json_set(?2,'$$.review',data->>'review','$$.checks',json(data->'checks'),
+            '$$.mergeState',v->>'mergeStateStatus') FROM summary WHERE v->>'headRefOid'=?2->>'headSha'
+            AND v->>'number'=?2->>'$$.ref.number' AND upper(v->>'state')='OPEN'
+            AND json_type(v,'$$.statusCheckRollup')='array'
+        """,["[${out.out}]",pull.clone()],"")?
+}
+
+fn pull_watch_state(host: Tx, pull: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT CASE
+        WHEN ?1->>'review'='changes-requested' THEN 'Changes requested'
+        WHEN ?1->>'$.checks.failed'>0 THEN 'Checks failed'
+        WHEN ?1->>'mergeState'='DIRTY' THEN 'Merge conflict'
+        WHEN ?1->>'$.checks.pending'>0 THEN 'Checks running'
+        WHEN ?1->>'mergeState'='CLEAN' AND ?1->'isDraft'='false' THEN 'Forge reports ready to merge'
+        WHEN ?1->>'review'='approved' THEN 'Review approved'
+        WHEN ?1->>'$.checks.total'>0 AND ?1->>'$.checks.passed'=?1->>'$.checks.total' THEN 'No failing checks'
+        ELSE '' END"#,pull,"")?
+}
+
+fn pull_watch_context(host: Tx, project: str, session: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT group_concat(line,char(10)) FROM (
+        SELECT value->>'line' line FROM settings WHERE key GLOB 'pull-watch:*'
+        AND value->>'project'=?1 AND value->>'chat'=?2->>'threadId' AND value->>'epoch'=?2->>'epoch'
+        AND value->>'env'=?2->>'environmentId' AND value->>'seen'>unixepoch()-120
+        ORDER BY value->>'seen' DESC LIMIT 3) HAVING count(*)>0"#,[project.clone(),session.clone()],"")?
+}
+
+// State and the notice commit together. A busy chat defers delivery until
+// the next fresh observation. Never replay a stale alert from a queue.
+fn record_pull_watch(host: Tx, session: str, project: str, key: str, head: str, state: str)
+    needs { SQLite } fails { DbError } {
+    if state=="" || !full_commit(head) { return }
+    let id = "pull-watch:${digest(first(host,"SELECT json_array(?1->>'environmentId',?1->>'threadId',?1->>'epoch',?2,?3)",
+        [session.clone(),project.clone(),key.clone()],"")?)}"
+    let prior = setting(host,id,"{}")?
+    let line = "$key · ${head[0..8]} · $state"
+    let next = first(host,r#"SELECT json_object('env',?1->>'environmentId','chat',?1->>'threadId','epoch',?1->>'epoch',
+        'project',?2,'line',?3,'head',?4,'state',?5,'seen',unixepoch(),'sequence',coalesce(?6->>'sequence',0)+
+        (?6->>'head' IS NOT ?4 OR ?6->>'state' IS NOT ?5))"#,
+        [session.clone(),project.clone(),line.clone(),head.clone(),state.clone(),prior.clone()],"")?
+    if state!="Checks running" && first(host,"SELECT 1 WHERE ?1->>'sequence' IS NOT ?2->>'sequence' AND (?1->>'sequence' IS NOT NULL OR ?2->>'state' IN ('Checks failed','Changes requested','Merge conflict'))",
+        [prior,next.clone()],"")?=="1" {
+        let event = digest("$id:$next")
+        run_sql(host,"INSERT OR IGNORE INTO messages VALUES(?,'__workspace__','assistant',?,NULL,?)",
+            ["pull-watch-$event",line,worker_now(host)?])?
+    }
+    save_setting(host,id,next)?
+}
+
+fn watch_project_pulls(host: Tx, tx: Tx, active: Vec<LocalProject>, session: str)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let chat = std.json.decode<std.json.Value>(session)?
+    let env = attr(chat,"environmentId")
+    let sid = attr(chat,"id")
+    if !main_chat_idle(host,tx,chat)? || !local_work_enabled(host)? || marked(host,"chat-pending-selection:$sid")? ||
+       scalar(host,"SELECT 1 WHERE ?->>'paused'=1",setting(host,"chat-automation:$sid","{}")?,"")?=="1" { return }
+    for p in active {
+        let project = p.entry.id
+        let origin = pull_origin(p.root)
+        if origin.0=="" { continue }
+        let hash = digest(worktree_origin(p.root))
+        let workers = pull_watch_workers(tx,p,session,hash)?
+        if workers=="[]" { continue }
+        let matches = first(host,r#"SELECT json_group_array(json_object('key',r.key,'pull',json(r.data),'worker',json(w.value)))
+            FROM tot_review_pulls r JOIN tot_review_projects j USING(project_id)
+            JOIN json_each(?1) w ON w.value->>'branch'=r.data->>'headBranch'
+            WHERE r.project_id=?2 AND j.error='' AND r.observed>(unixepoch()-90)*1000
+            AND r.data->>'state'='open' AND r.data->>'$.ref.host'=?3 AND lower(r.data->>'$.ref.repository')=lower(?4)"#,
+            [workers.clone(),project.clone(),origin.0.clone(),origin.1.clone()],"[]")?
+        let list = std.json.decode<std.json.Value>(matches)?
+        for i in 0u64..list.len() {
+            let row = list.at(i) ?? continue
+            let worker = member(row,"worker")
+            let thread = attr(worker,"thread")
+            let owner = member(worker,"binding")
+            let run = attr(owner,"runId")
+            let branch = "refs/heads/${attr(worker,"branch")}"
+            let pull = member(row,"pull")
+            let head = attr(pull,"headSha")
+            if !full_commit(head) || worktree_ref(p.root,branch)!=head { continue }
+            let data = if origin.0=="source.tanstack.com" {
+                source_watch(host,p.root,origin.1,std.json.encode(pull))?
+            } else { std.json.encode(pull) }
+            if data=="" || pull_origin(p.root)!=origin || worktree_ref(p.root,branch)!=head { continue }
+            let state = pull_watch_state(host,data)?
+            transaction(host.db,true,|mut h: Tx| -> () {
+                if chat_owner(h,tx)?!=session || !local_work_enabled(h)? || !main_chat_idle(h,tx,chat)? || !worker_continuation_allowed(h,owner)? ||
+                   marked(h,"closed-worker:$env:$thread")? || marked(h,"dismissed-worker:$env:$thread")? ||
+                   marked(h,"stopped-run:$run")? || marked(h,"chat-pending-selection:$sid")? ||
+                   scalar(h,"SELECT 1 WHERE ?->>'paused'=1",setting(h,"chat-automation:$sid","{}")?,"")?=="1" ||
+                   main_project_root(h,tx,project)?!=p.root ||
+                   first(h,"SELECT 1 FROM tot_review_pulls WHERE key=? AND project_id=? AND data=? AND observed>(unixepoch()-90)*1000",
+                       [attr(row,"key"),project.clone(),std.json.encode(pull)],"")?=="" || pull_watch_workers(tx,p,session,hash)?!=workers { return }
+                record_pull_watch(h,session,project,attr(row,"key"),head,state)?
+            })?
+        }
+    }
+}

@@ -1,0 +1,170 @@
+namespace tot
+
+priv fn wait_fixture(tx: Tx) -> CodexStart needs { SQLite, std.sys.Host } fails { DbError, std.json.Bad, std.Malformed } {
+    initialize(tx.db)?
+    init_execution(tx.db)?
+    pending_owner_fixture(tx)?
+    let message = pending_project_fixture(tx)?
+    let lead = "tot-project-bot:p"
+    let plan = CodexStart { thread: lead.clone(), run: "lead", binding: lead.clone(), message,
+        mode: "approval-required", cwd: "/p", instance: "codex", interaction: "default", model: "offline",
+        effort: "", native: "", text: "request" }
+    assert main_tools(tx)?.contains("tot_thread_wait") && project_tools(tx)?.contains("tot_thread_wait")
+    assert !worker_tools().contains("tot_thread_wait")
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('second','p','Task','codex',
+        'approval-required','default','second','now','now',NULL,NULL,'{}','codex')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('other','second',1,'codex','codex','second','running','now',NULL,'{}')"#,[])?
+    for run in ["child","other"] {
+        let thread = if run=="child" { "worker" } else { "second" }
+        run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead',?1,'hash',?2,?1,json_object('messageId',?1))"#,[run.clone(),thread.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES(?,'tot-chat:s','epoch',NULL)",[run.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES(?1,?2,?1,?2,'user',0,'now','now','{"text":"work"}')"#,[run.clone(),thread])?
+    }
+    plan
+}
+
+test "explicit all groups only this lead's workers and releases on terminal outcomes" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let plan = wait_fixture(tx)?
+        let args = std.json.decode<std.json.Value>(r#"{"mode":"all"}"#)?
+        let receipt = thread_wait(tx,tx,plan,args)?
+        assert receipt.contains("waiting") && receipt.contains("child") && receipt.contains("other")
+        assert thread_wait(tx,tx,plan,args)?==receipt
+        assert !wait_for_workers(tx,"tot-project-bot:else","lead","env")?.starts_with("{")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='child'",[])?
+        assert thread_wait_pending(tx,"lead")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='lead'",[])?
+        let session = std.json.decode<std.json.Value>(chat_owner(tx,tx)?)?
+        assert schedule_review(tx,tx,session)?==r#"["child"]"#
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='failed' WHERE run_id='child'",[])?
+        assert schedule_review(tx,tx,session)?==r#"["child"]"#
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='lead'",[])?
+        for status in ["failed","cancelled","interrupted","completed"] {
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=? WHERE run_id='other'",[status.clone()])?
+            assert !thread_wait_pending(tx,"lead")?
+            let done = thread_wait(tx,tx,plan,args)?
+            assert done.contains("finished") && done.contains(status)
+        }
+    }
+}
+
+test "main wait tracks undelivered handoffs on the current human request" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let _ = pending_project_fixture(tx)?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('main','tot-chat:s','run',
+            'root',NULL,'binding','root',1,1,'now','{"cwd":"/chat"}')"#,[])?
+        let plan = CodexStart { thread: "tot-chat:s", run: "run", message: "msg", instance: "codex",
+            binding: "binding", model: "offline", native: "", cwd: "/chat", effort: "", mode: "approval-required",
+            interaction: "default", text: "request" }
+        let args = std.json.decode<std.json.Value>("{}")?
+        sync_chat(tx,tx,std.json.decode<std.json.Value>(chat_owner(tx,tx)?)?)?
+        assert main_tool_request(tx,tx,plan)?=="request"
+        assert !thread_wait(tx,tx,plan,args)?.starts_with("{")
+        run_sql(tx,"INSERT INTO tot_project_handoffs VALUES('source','msg','msg','lead',NULL)",[])?
+        assert thread_wait(tx,tx,plan,args)?.contains("waiting")
+        run_sql(tx,"UPDATE tot_project_handoffs SET report='msg'",[])?
+        assert !thread_wait(tx,tx,plan,args)?.starts_with("{")
+    }
+}
+
+test "default and explicit any release the first worker while its sibling continues" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let plan = wait_fixture(tx)?
+        for raw in ["{}",r#"{"mode":"any"}"#] {
+            let args = std.json.decode<std.json.Value>(raw)?
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='child'",[])?
+            assert thread_wait(tx,tx,plan,args)?.contains("waiting")
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='child'",[])?
+            assert !thread_wait_pending(tx,"lead","child")?
+            assert thread_wait_pending(tx,"lead","other")?
+            assert thread_wait(tx,tx,plan,args)?.contains("finished")
+        }
+    }
+}
+
+test "selected worker can finish independently of its sibling" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let plan = wait_fixture(tx)?
+        let args = std.json.decode<std.json.Value>(r#"{"runIds":["child"]}"#)?
+        let first_wait = thread_wait(tx,tx,plan,args)?
+        assert first_wait.contains("waiting") && !first_wait.contains("other")
+        for invalid in [r#"{"runIds":["child","unknown"]}"#,r#"{"runIds":["child","child"]}"#,r#"{"mode":"bad"}"#] {
+            assert !thread_wait(tx,tx,plan,std.json.decode<std.json.Value>(invalid)?)?.starts_with("{")
+        }
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='child'",[])?
+        assert !thread_wait_pending(tx,"lead")?
+    }
+}
+
+test "a checkpoint in flight holds completed workers" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let plan = wait_fixture(tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id IN ('child','other')",[])?
+        run_sql(tx,"INSERT INTO tot_local_captures VALUES('effect','worker','child')",[])?
+        let args = std.json.decode<std.json.Value>(r#"{"mode":"all"}"#)?
+        assert thread_wait(tx,tx,plan,args)?.contains("waiting")
+        run_sql(tx,"DELETE FROM tot_local_captures",[])?
+        assert !thread_wait_pending(tx,"lead")?
+    }
+}
+
+test "a finite command can outlive its worker turn" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let plan = wait_fixture(tx)?
+        terminal_init(tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id IN ('child','other')",[])?
+        run_sql(tx,"INSERT INTO tot_terminals(thread,generation,interactive,status) VALUES('worker','g',0,'running')",[])?
+        run_sql(tx,"INSERT INTO tot_terminal_calls VALUES('child','call','id','{}','g')",[])?
+        let args = std.json.decode<std.json.Value>(r#"{"untilCommandsFinish":true,"runIds":["child"]}"#)?
+        assert thread_wait(tx,tx,plan,args)?.contains("waiting")
+        run_sql(tx,"UPDATE tot_terminals SET status='exited'",[])?
+        assert !thread_wait_pending(tx,"lead")?
+    }
+}
+
+test "wait receipt identifies the current continuation after a restart" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let plan = wait_fixture(tx)?
+        let args = std.json.decode<std.json.Value>(r#"{"runIds":["child"]}"#)?
+        let _ = thread_wait(tx,tx,plan,args)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id IN ('child','other')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('resume','worker',2,'codex','codex','worker','running','now',NULL,'{}')",[])?
+        run_sql(tx,"INSERT INTO tot_codex_resumes VALUES('child','env','worker','resume','again','{}')",[])?
+        run_sql(tx,"INSERT INTO tot_worker_continuations VALUES('child','resume','{}')",[])?
+        let receipt = thread_wait(tx,tx,plan,args)?
+        assert receipt.contains("waiting") && receipt.contains("resume")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='resume'",[])?
+        assert !thread_wait_pending(tx,"lead")?
+    }
+}

@@ -87,7 +87,7 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
             'state',CASE d->>'status' WHEN 'draft' THEN 'open' ELSE d->>'status' END,'isDraft',json(CASE WHEN d->>'status'='draft' THEN 'true' ELSE 'false' END),
             'headSha',nullif(v->>'headRefOid',''),'headBranch',d->>'headBranch','baseBranch',d->>'baseBranch','additions',d->'additions','deletions',d->'deletions',
             'changedFiles',coalesce(v->>'changedFiles',0),'createdAt',d->>'createdAt','updatedAt',d->>'updatedAt','mergedAt',d->>'mergedAt','checks',json(d->'checks'),
-            'mergeability',CASE v->>'mergeable' WHEN 'MERGEABLE' THEN 'mergeable' WHEN 'CONFLICTING' THEN 'conflicting' ELSE 'unknown' END,
+            'review',d->>'review','mergeState',v->>'mergeStateStatus','mergeability',CASE v->>'mergeable' WHEN 'MERGEABLE' THEN 'mergeable' WHEN 'CONFLICTING' THEN 'conflicting' ELSE 'unknown' END,
             'autoMerge',json(CASE WHEN json_type(v,'$$.autoMergeRequest')='object' THEN 'true' ELSE 'false' END),
             'behind',json(CASE WHEN v->>'mergeStateStatus'='BEHIND' THEN 'true' ELSE 'false' END),
             'canMerge',json(CASE WHEN ?2->>'viewerPermission' IN ('ADMIN','MAINTAIN','WRITE') THEN 'true' ELSE 'false' END),

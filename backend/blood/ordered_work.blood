@@ -27,7 +27,7 @@ priv fn ordered_page(host: Tx, plan: str, target: str, args: str) -> str
             continue
         }
         items = first(host,r#"SELECT json_insert(?1,'$[#]',json_object('id',?2->>'id','title',?2->>'title',
-            'gate',?2->>'gate','completion',?2->>'completion','workId',?2->>'workId','revision',?2->>'revision'))"#,
+            'dependsOn',?2->'dependsOn','gate',?2->>'gate','completion',?2->>'completion','workId',?2->>'workId','revision',?2->>'revision'))"#,
             [items,item],"")?
     }
     first(host,r#"SELECT json_object('version',?1->>'version','hiddenFinishedCount',CAST(?2 AS INTEGER),
@@ -78,6 +78,12 @@ priv fn order_item(host: Tx, raw: str, old: str, same_position: bool) -> str
     let normalized = first(host,r#"SELECT json_set(CASE WHEN ?1='[]' THEN '{}' ELSE json_object('projectIds',json(?1)) END,
         '$.id',?2,'$.title',?3,'$.request',?4,'$.finishCriteria',?5,'$.gate',?6,'$.completion',?7,'$.workId',nullif(?8,''))"#,
         [projects,id,title.trim(),request.trim(),criteria.trim(),gate,completion,work],"")?
+    if item.get_view("dependsOn").is_some() {
+        normalized = first(host,"SELECT json_set(?1,'$.dependsOn',?2->'dependsOn')",[normalized,raw.clone()],"")?
+    } else if scalar(host,"SELECT json_type(?,'$.dependsOn') IS NOT NULL",old,"")?=="1" {
+        // Never silently drop prerequisites on plan replacement.
+        return ""
+    }
     if same_position && first(host,r#"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM json_each(?1) j
         WHERE j.value IS NOT json_extract(?2,'$.'||j.key))"#,[normalized.clone(),old.clone()],"")?=="1" { return old.clone() }
     first(host,"SELECT json_set(?1,'$.revision',coalesce(?2->>'revision',0)+1,'$.delivery',NULL)",[normalized,old.clone()],"")?
@@ -133,6 +139,15 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value) -> s
             entry = order_item(host,entry,old,same)?
             if entry=="" { return "" }
         }
+        // References only point backward. No cycles, unknown IDs, repeated
+        // edges or ambiguous mixtures of sequential and explicit ordering.
+        if first(host,r#"SELECT 1 WHERE
+            (json_array_length(?2)>0 AND json_type(?1,'$.dependsOn') IS NOT json_type(?2,'$[0].dependsOn'))
+            OR json_type(?1,'$.dependsOn')!='array'
+            OR json_array_length(?1,'$.dependsOn')!=(SELECT count(DISTINCT value) FROM json_each(?1,'$.dependsOn'))
+            OR EXISTS(SELECT 1 FROM json_each(?1,'$.dependsOn') d WHERE d.type!='text'
+                OR NOT EXISTS(SELECT 1 FROM json_each(?2) p WHERE p.value->>'id'=d.value))"#,
+            [entry.clone(),items.clone()],"")?=="1" { return "" }
         items = first(host,"SELECT json_insert(?1,'$[#]',json(?2))",[items,entry],"")?
     }
     if first(host,r#"SELECT 1 FROM json_each(?1,'$.items') o WHERE NOT EXISTS(
@@ -157,6 +172,70 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value) -> s
     }
     save_setting(host,key,result)?
     result
+}
+
+priv fn dependencies_met(host: Tx, item: str, verified: str) -> bool needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT 1 FROM json_each(?1,'$.dependsOn') d
+        WHERE d.value NOT IN (SELECT value FROM json_each(?2)) LIMIT 1"#,[item.clone(),verified.clone()],"")?==""
+}
+
+priv fn ordered_state(host: Tx, tx: Tx, env: str, raw: str, graph: bool) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let item = std.json.decode<std.json.Value>(raw)?
+    let gate = attr(item,"gate")
+    let id = attr(item,"id")
+    let work = attr(item,"workId")
+    let target = if work=="" { "ordered:$id" } else { owner_id(host,work)? }
+    if task_dismissed(host,target)? || marked(host,"task-closed:$target")? { return "" }
+    let done = attr(item,"completion")=="outcome" && (task_accepted(host,target)? ||
+        (work=="" && gate=="continue" && ordered_direct_done(host,raw)?))
+    if graph {
+        if gate!="continue" && gate!="check" { return "" }
+        if work!="" {
+            // A previous acceptance must never mask a later failure or hold.
+            if first(host,r#"SELECT 1 FROM work WHERE id=?1 AND status='completed'
+                AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('provider-outcome:'||?1,'task-lifecycle:'||?1)
+                  AND value->>'status' IN ('blocked','failed','cancelled','interrupted','rolled_back'))
+                AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE value->>'status' IS NOT 'completed')"#,
+                [work.clone(),setting(host,"workers:$work","[]")?],"")?!="1" { return "" }
+            done = ordered_item_assessed(host,raw)?
+        }
+    }
+    let stopped = gate=="stopped"
+    if work!="" {
+        let workers = setting(host,"workers:$work","[]")?
+        if marked(host,"task-resumption:$work")? || task_live(host,target)? ||
+           first(host,r#"SELECT 1 FROM work w WHERE w.id=?1 AND json_array_length(?2)>0
+             AND coalesce((SELECT value->>'$' FROM settings WHERE key='work-worker-environment:'||w.id),
+               (SELECT value->>'$' FROM settings WHERE key='work-environment:'||w.id))=?3
+             AND NOT EXISTS(SELECT 1 FROM json_each(?2) j WHERE j.value->>'environmentId' IS NOT ?3
+               OR coalesce(j.value->>'status','') NOT IN ('completed','failed','interrupted','cancelled')
+               OR NOT EXISTS(SELECT 1 FROM settings s,json_each(s.value,'$.projects') p
+                 WHERE s.key='discovery' AND p.value->>'id'=j.value->>'projectId')
+               OR EXISTS(SELECT 1 FROM settings s,json_each(s.value) p WHERE s.key='pending-input-records'
+                 AND p.value->>'environmentId'=?3 AND p.value->>'threadId'=j.value->>'threadId'
+                 AND p.value->>'status' IN ('pending','unverified')))"#,
+             [work.clone(),workers.clone(),env.clone()],"")?!="1" { return "" }
+        if marked(host,"stop:$target")? || marked(host,"stop:$work")? || scalar(host,r#"SELECT 1 FROM json_each(?1) j
+            WHERE j.value->>'status' IN ('interrupted','cancelled','rolled_back')
+            OR EXISTS(SELECT 1 FROM settings WHERE key='stopped-run:'||(j.value->>'runId')) LIMIT 1"#,workers,"")?=="1" { stopped=true }
+        if done && stopped { return "" }
+        if !done && !stopped && scalar(host,"SELECT 1 FROM work WHERE id=? AND status IN ('blocked','failed')",work,"")?!="1" { return "" }
+        if first(tx,r#"SELECT 1 FROM json_each(?1) j WHERE NOT EXISTS(
+            SELECT 1 FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
+            WHERE t.thread_id=j.value->>'threadId' AND t.project_id=j.value->>'projectId'
+              AND t.deleted_at IS NULL AND t.archived_at IS NULL AND r.run_id=j.value->>'runId'
+              AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs a WHERE a.thread_id=t.thread_id
+                AND a.status IN ('queued','running','starting','preparing','waiting'))
+              AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id)
+              AND (r.status='completed' OR (?2='false' AND r.status IN ('failed','interrupted','cancelled')))
+              AND NOT EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=t.thread_id AND status IN ('pending','answering','sent'))
+          ) LIMIT 1"#,[workers,"$done"],"")?=="1" { return "" }
+    }
+    if done { return "done" }
+    if stopped { return "stopped" }
+    if gate=="continue" || gate=="check" { return gate }
+    ""
 }
 
 // The read-only poll and the dispatch transaction use the same eligibility
@@ -188,6 +267,8 @@ fn ordered_candidate(host: Tx, tx: Tx, session: std.json.Value) -> str
           AND m.payload_json->>'createdBy'='user' AND m.payload_json->>'notification' IS NULL
           AND instr(m.payload_json->>'text',?3->>'$.source.evidence')>0"#,[source,thread.clone(),plan.clone()],"")?!="1" { return "" }
     let prior = "null"
+    let graph = scalar(host,"SELECT coalesce(json_type(?,'$.items[0].dependsOn'),'')",plan,"")?=="array"
+    let verified = "[]"
     let rows = statement(host,"SELECT key,value FROM json_each(?,'$.items') ORDER BY key",[plan.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
@@ -196,53 +277,31 @@ fn ordered_candidate(host: Tx, tx: Tx, session: std.json.Value) -> str
         let gate = attr(item,"gate")
         if gate=="cancelled" { continue }
         let id = attr(item,"id")
-        let work = attr(item,"workId")
-        let target = if work=="" { "ordered:$id" } else { owner_id(host,work)? }
-        if task_dismissed(host,target)? || marked(host,"task-closed:$target")? { return "" }
-        let done = attr(item,"completion")=="outcome" && (task_accepted(host,target)? ||
-            (work=="" && gate=="continue" && ordered_direct_done(host,raw)?))
-        let stopped = gate=="stopped"
-        if work!="" {
-            let workers = setting(host,"workers:$work","[]")?
-            if marked(host,"task-resumption:$work")? || task_live(host,target)? ||
-               first(host,r#"SELECT 1 FROM work w WHERE w.id=?1 AND json_array_length(?2)>0
-                 AND coalesce((SELECT value->>'$' FROM settings WHERE key='work-worker-environment:'||w.id),
-                   (SELECT value->>'$' FROM settings WHERE key='work-environment:'||w.id))=?3
-                 AND NOT EXISTS(SELECT 1 FROM json_each(?2) j WHERE j.value->>'environmentId' IS NOT ?3
-                   OR coalesce(j.value->>'status','') NOT IN ('completed','failed','interrupted','cancelled')
-                   OR NOT EXISTS(SELECT 1 FROM settings s,json_each(s.value,'$.projects') p
-                     WHERE s.key='discovery' AND p.value->>'id'=j.value->>'projectId')
-                   OR EXISTS(SELECT 1 FROM settings s,json_each(s.value) p WHERE s.key='pending-input-records'
-                     AND p.value->>'environmentId'=?3 AND p.value->>'threadId'=j.value->>'threadId'
-                     AND p.value->>'status' IN ('pending','unverified')))"#,
-                 [work.clone(),workers.clone(),env.clone()],"")?!="1" { return "" }
-            if marked(host,"stop:$target")? || marked(host,"stop:$work")? || scalar(host,r#"SELECT 1 FROM json_each(?1) j
-                WHERE j.value->>'status' IN ('interrupted','cancelled','rolled_back')
-                OR EXISTS(SELECT 1 FROM settings WHERE key='stopped-run:'||(j.value->>'runId')) LIMIT 1"#,workers,"")?=="1" { stopped=true }
-            if done && stopped { return "" }
-            if !done && !stopped && scalar(host,"SELECT 1 FROM work WHERE id=? AND status IN ('blocked','failed')",work,"")?!="1" { return "" }
-            if first(tx,r#"SELECT 1 FROM json_each(?1) j WHERE NOT EXISTS(
-                SELECT 1 FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
-                WHERE t.thread_id=j.value->>'threadId' AND t.project_id=j.value->>'projectId'
-                  AND t.deleted_at IS NULL AND t.archived_at IS NULL AND r.run_id=j.value->>'runId'
-                  AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs a WHERE a.thread_id=t.thread_id
-                    AND a.status IN ('queued','running','starting','preparing','waiting'))
-                  AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id)
-                  AND (r.status='completed' OR (?2='false' AND r.status IN ('failed','interrupted','cancelled')))
-                  AND NOT EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=t.thread_id AND status IN ('pending','answering','sent'))
-              ) LIMIT 1"#,[workers,"$done"],"")?=="1" { return "" }
-        }
-        if done {
-            prior = scalar(host,"SELECT json_object('title',?1->>'title','completion',?1->>'completion','workId',?1->>'workId')",raw,"")?
+        if graph && !dependencies_met(host,raw,verified)? { continue }
+        let state = ordered_state(host,tx,env,raw,graph)?
+        if state=="done" {
+            if graph {
+                verified = first(host,"SELECT json_insert(?,'$[#]',?)",[verified,id.clone()],"")?
+            } else {
+                prior = scalar(host,"SELECT json_object('title',?1->>'title','completion',?1->>'completion','workId',?1->>'workId')",raw,"")?
+            }
             continue
         }
-        if (gate!="continue" && gate!="check" && gate!="stopped") || (stopped && prior=="null") ||
-           scalar(host,"SELECT 1 WHERE ?->>'delivery' IS NOT NULL",raw,"")?=="1" { return "" }
+        if state=="" || (state=="stopped" && prior=="null") ||
+           scalar(host,"SELECT 1 WHERE ?->>'delivery' IS NOT NULL",raw,"")?=="1" {
+            if graph { continue }
+            return ""
+        }
+        if graph {
+            prior = first(host,r#"SELECT json_group_array(json_object('id',value->>'id','title',value->>'title',
+                'completion',value->>'completion','workId',value->>'workId')) FROM json_each(?1,'$.items')
+                WHERE value->>'id' IN (SELECT value FROM json_each(?2,'$.dependsOn'))"#,[plan.clone(),raw.clone()],"[]")?
+        }
         let token = digest(first(host,"SELECT json_array(?1,?2,?3,?4->>'revision')",[sid,epoch,id,raw.clone()],"")?)
-        let action = if gate=="continue" && !stopped { "continue" } else { "ask" }
+        let action = if state=="continue" { "continue" } else { "ask" }
         return first(host,r#"SELECT json_object('index',?1,'event',json_object('key',?2,'kind','ordered-next',
             'itemId',?3->>'id','revision',?3->>'revision','title',?3->>'title','request',?3->>'request',
-            'finishCriteria',?3->>'finishCriteria','workId',?3->>'workId','prerequisite',json(?4),'action',?5))"#,
+            'finishCriteria',?3->>'finishCriteria','projectIds',?3->'projectIds','workId',?3->>'workId','prerequisite',json(?4),'action',?5))"#,
             [column(rows,0)?,token,raw,prior,action],"")?
     }
     ""
@@ -316,13 +375,21 @@ priv fn ordered_item_assessed(host: Tx, item: str) -> bool needs { SQLite } fail
     completion != "shipment" && !marked(host,"release-required:$work_id")?
 }
 
-fn ordered_next_item(host: Tx, plan: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn ordered_next_item(host: Tx, plan: str, target: str="") -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let verified = "[]"
     let rows = statement(host,"SELECT value FROM json_each(?,'$.items') ORDER BY key",[plan.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let item = column(rows,0)?
-        if scalar(host,"SELECT ?->>'gate'",item,"")? == "cancelled" { continue }
-        if !ordered_item_assessed(host,item)? { return item }
+        let gate = scalar(host,"SELECT ?->>'gate'",item,"")?
+        if gate=="cancelled" { continue }
+        if scalar(host,"SELECT coalesce(json_type(?,'$.dependsOn'),'')",item,"")?=="array" {
+            if (gate!="continue" && gate!="check") || !dependencies_met(host,item,verified)? { continue }
+            let id = scalar(host,"SELECT ?->>'id'",item,"")?
+            if ordered_item_assessed(host,item)? {
+                verified = first(host,"SELECT json_insert(?,'$[#]',?)",[verified,id],"")?
+            } else if target==id || (target=="" && scalar(host,"SELECT coalesce(?->>'delivery','')",item,"")?=="") { return item }
+        } else if !ordered_item_assessed(host,item)? { return item }
     }
     ""
 }
@@ -333,7 +400,7 @@ fn assert_ordered_continuation(host: Tx, source_work_id: str) -> bool
     if raw == "" || raw == "null" { return true }
     let control = std.json.decode<std.json.Value>(raw)?
     let plan = setting(host,"ordered-work",r#"{"version":0,"items":[]}"#)?
-    let item = ordered_next_item(host,plan)?
+    let item = ordered_next_item(host,plan,attr(control,"itemId"))?
     if item == "" { return false }
     if scalar(host,"SELECT ?->>'version'",plan,"")? != scalar(host,"SELECT ?->>'version'",raw,"")? { return false }
     if scalar(host,"SELECT ?->>'id'",item,"")? != attr(control,"itemId") { return false }
@@ -416,14 +483,35 @@ fn control_turn_active(host: Tx, tx: Tx, plan: CodexStart, kind: str="request-co
         [plan.message.clone(),plan.thread.clone(),epoch,plan.run.clone(),plan.binding.clone(),plan.cwd.clone(),kind.clone(),review.clone()],"")? == "1"
 }
 
-fn ordered_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str
+fn ordered_tool_request(host: Tx, tx: Tx, plan: CodexStart, project: str="") -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let raw_ctrl = setting(host,"ordered-control:${plan.message}","")?
     if raw_ctrl == "" || raw_ctrl == "null" || !plan.message.starts_with("ordered-") ||
        !control_turn_active(host,tx,plan)? || !assert_ordered_continuation(host,plan.message)? { return "" }
     let item_id = scalar(host,"SELECT coalesce(?->>'itemId','')",raw_ctrl,"")?
-    first(host,"SELECT i.value->>'request' FROM settings s,json_each(s.value,'$.items') i WHERE s.key='ordered-work' AND i.value->>'id'=?1 LIMIT 1",
-        [item_id],"")?
+    let order = setting(host,"ordered-work","{}")?
+    let env = connected_environment(host)?
+    let verified = "[]"
+    let rows = statement(host,"SELECT value FROM json_each(?,'$.items') ORDER BY key",[order])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let raw = column(rows,0)?
+        let item = std.json.decode<std.json.Value>(raw)?
+        let id = attr(item,"id")
+        // Recheck the actual worker runs at dispatch, including after a restart.
+        if item.get_view("dependsOn").is_some() {
+            if !dependencies_met(host,raw,verified)? { continue }
+            if id!=item_id && ordered_state(host,tx,env,raw,true)?=="done" {
+                verified = first(host,"SELECT json_insert(?,'$[#]',?)",[verified,id.clone()],"")?
+            }
+        }
+        if id==item_id {
+            if project!="" && first(host,r#"SELECT 1 WHERE json_array_length(?1,'$.projectIds')>0
+                AND ?2 NOT IN (SELECT value FROM json_each(?1,'$.projectIds'))"#,[raw,project.clone()],"")?=="1" { return "" }
+            return attr(item,"request")
+        }
+    }
+    ""
 }
 
 // Only native assignments bound to this plan belong in the task's worker list.

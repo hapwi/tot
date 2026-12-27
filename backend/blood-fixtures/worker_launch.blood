@@ -2,7 +2,7 @@ namespace worker_fixture
 
 fn project_tools(p: Peer) {
     let expected: Vec<str> = ["tot_thread_start","tot_project_review","tot_terminal","tot_project_files","t3_thread_organize",
-        "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills"]
+        "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills","tot_thread_wait"]
     assert p.tools == expected
 }
 
@@ -17,7 +17,7 @@ fn direct(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoE
         return
     }
     let expected: Vec<str> = ["tot_projects","tot_project_handoff","tot_open","tot_open_receipt","tot_terminal","tot_requests",
-        "tot_task_activity","tot_worker_control","tot_routine","tot_act_as","tot_groups","tot_attach_file","tot_skills","tot_request_secret"]
+        "tot_task_activity","tot_worker_control","tot_routine","tot_act_as","tot_groups","tot_attach_file","tot_skills","tot_request_secret","tot_thread_wait"]
     assert p.main_chat && p.tools == expected
     let listing = call(mut p,1,"tot_projects",empty,true)?.get("projects")?
     let project = listing.at(0)?

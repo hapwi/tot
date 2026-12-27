@@ -34,7 +34,7 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
           WHEN d.d->>'state'='rejected' THEN CASE WHEN d.d->>'headSha' IS p.data->>'headSha' THEN 'changes-requested' ELSE 'updated' END
           ELSE 'needs-review' END AS status
         FROM tot_review_pulls p LEFT JOIN decisions d USING(key) WHERE p.data->>'$.ref.host'='github.com'),
-    items AS (SELECT j.key,j.project_id,j.status,j.data->>'updatedAt' AS updated,j.data->>'state' AS state,j.d,json_set(json_remove(j.data,'$.behind','$.canMerge','$.method','$.createdAt'),
+    items AS (SELECT j.key,j.project_id,j.status,j.data->>'updatedAt' AS updated,j.data->>'state' AS state,j.d,json_set(json_remove(j.data,'$.behind','$.canMerge','$.method','$.createdAt','$.review','$.mergeState'),
         '$.key',j.key,'$.status',j.status,'$.decision',json(j.d),
         '$.blockers',json((SELECT json_group_array(json_object('kind',kind,'text',text,'blocking',json(blocking))) FROM (
             SELECT 'conflicts' kind,'Conflicts with '||(j.data->>'baseBranch') text,'true' blocking WHERE j.data->>'mergeability'='conflicting'

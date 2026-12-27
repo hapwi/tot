@@ -6,7 +6,8 @@ fn delegate_schema() -> str {
     r#"[{"type":"function","name":"tot_thread_start",
         "description":"Open the project's persistent implementation thread. Use for requested changes, migrations, builds, tests and fixes, even a single command. Reuse clientRequestId for retries. To continue existing work use tot_worker_control instead.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId"],
-          "properties":{"task":{"type":"string"},"title":{"type":"string"},"clientRequestId":{"type":"string"},
+          "properties":{"task":{"type":"string","description":"The worker receives this as its assignment. Address it directly. Give the concrete result, relevant context, decisions it owns, behavior to preserve, limits, checks and expected handoff. Scale detail to the work. Keep review metadata in outcome."},
+            "title":{"type":"string","description":"Short, distinct name for this assignment in the project."},"clientRequestId":{"type":"string"},
             "isolation":{"type":"string","enum":["shared","worktree"],"description":"Independent work defaults to an isolated worktree from the remote default branch. Omit to honor project preferences. Use shared only when the user wants the registered checkout."},
             "baseRef":{"type":"string","description":"For stacked work only, an existing local branch or full commit. Omit for independent tasks."},
             "readOnly":{"type":"boolean","description":"Set true for inspection only. Defaults to the current grant."},
@@ -17,8 +18,8 @@ fn delegate_schema() -> str {
 }
 
 fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    first(tx,"SELECT json_array(json_set(?1->0,'$.inputSchema.properties.outcome',json(?10)),json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9))",
-        [delegate_schema(),REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL,ORGANIZE_TOOL,APPLY_WORKER_TOOL,WORKER_CONTROL_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,OUTCOME_SCHEMA],"")?
+    first(tx,"SELECT json_array(json_set(?1->0,'$.inputSchema.properties.outcome',json(?10)),json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?11))",
+        [delegate_schema(),REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL,ORGANIZE_TOOL,APPLY_WORKER_TOOL,WORKER_CONTROL_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,OUTCOME_SCHEMA,THREAD_WAIT_TOOL],"")?
 }
 
 // Project handoffs use a registered ID. Only explicit registration accepts a path.
@@ -29,7 +30,7 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"},"target":{"type":"object"}},"required":["requestId","target"],"additionalProperties":false}')),
         json_object('name','tot_open_receipt','description','Read the actual acknowledgement for this request.',
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')),
-        json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?10),json(?11))"#,[PROJECT_HANDOFF_TOOL,TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL,WORKER_CONTROL_TOOL,ROUTINE_TOOL,PERSONA_TOOL,GROUP_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,SECRET_TOOL,PROJECTS_TOOL],"")?
+        json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?10),json(?11),json(?13))"#,[PROJECT_HANDOFF_TOOL,TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL,WORKER_CONTROL_TOOL,ROUTINE_TOOL,PERSONA_TOOL,GROUP_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,SECRET_TOOL,PROJECTS_TOOL,THREAD_WAIT_TOOL],"")?
 }
 
 // A resumed Codex session can keep its original tools and developer message.
@@ -77,7 +78,7 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     if direct {
         // Saved ordered work and routines can replay their exact worker
         // dispatch. Interactive chat always goes through the project lead.
-        original = ordered_tool_request(host,tx,plan)?
+        original = ordered_tool_request(host,tx,plan,project)?
         if original == "" { original = routine_tool_request(host,tx,plan)? }
         else if !assert_ordered_continuation(host,origin)? { return "" }
         if original == "" { original = group_tool_request(host,tx,plan)? }
@@ -188,9 +189,9 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
-        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_groups" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_worker_control" || tool=="tot_request_secret"
+        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_groups" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
     } else if plan.thread.starts_with("tot-project-bot:") {
-        tool=="tot_thread_start" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker" || tool=="tot_worker_control" || tool=="tot_attach_file" || tool=="tot_skills"
+        tool=="tot_thread_start" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_attach_file" || tool=="tot_skills"
     } else if plan.thread.starts_with("tot-persona:") { tool=="tot_routine" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_request_secret" } else { tool=="tot_terminal" || tool=="tot_skills" || tool=="tot_request_secret" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
@@ -226,6 +227,10 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
         transaction(db,true,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
             if direct_bot_thread(plan.thread) && stored_json(host,"persona-request-kind:${plan.thread}:${plan.message}")?.as_str() == .Some("room-peer") { return "" }
+            if attr(params,"tool")=="tot_thread_wait" {
+                let _ = active_codex_run(tx,plan,started)?
+                return thread_wait(host,tx,plan,params.get("arguments") ?? .Null)?
+            }
             if attr(params,"tool")=="tot_skills" {
                 let _ = active_codex_run(tx,plan,started)?
                 return skills_tool(host,plan.cwd,params.get("arguments") ?? std.json.Value.Null)?

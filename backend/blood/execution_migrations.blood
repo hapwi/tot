@@ -792,7 +792,15 @@ fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } 
         upgrade_effect_outbox_constraint(tx)?
         exec_sql(tx, THREAD_SCHEMA)?
         exec_sql(tx, RUN_SCHEMA)?
+        // Rebuild only the original two-revision table. Keep command IDs,
+        // ownership, evidence and accepted revisions intact in this transaction.
+        let capped = first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_review_revisions' AND sql LIKE '%CHECK(revision BETWEEN 1 AND 2)%'",[],"")?=="1"
+        if capped { run_sql(tx,"ALTER TABLE tot_review_revisions RENAME TO tot_capped_revisions",[])? }
         exec_sql(tx, EFFECT_SCHEMA)?
+        if capped {
+            run_sql(tx,"INSERT INTO tot_review_revisions(task_id,revision,source_run,run_id,decision,prompt) SELECT task_id,revision,source_run,run_id,decision,prompt FROM tot_capped_revisions",[])?
+            run_sql(tx,"DROP TABLE tot_capped_revisions",[])?
+        }
         exec_sql(tx, FOLLOWUP_SCHEMA)?
         upgrade_legacy_blood_tables(tx)?
         migrate_legacy_v2_events_and_receipts(tx)?

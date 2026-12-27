@@ -1,0 +1,118 @@
+namespace tot
+
+const THREAD_WAIT_TOOL: str = r#"{
+    "name":"tot_thread_wait",
+    "description":"Yield for results without polling. Main chat uses {} for its combined report. Project leads use {} to review each result as it arrives, or runIds to select workers from this dispatch. Use untilCommandsFinish for finite worker commands only. End this turn when waiting. Inspect results before accepting.",
+    "inputSchema":{"type":"object","properties":{
+      "mode":{"enum":["any","all"],"description":"Defaults to any. Choose all only when the next step requires every selected result together."},
+      "runIds":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":64,"uniqueItems":true},
+      "untilCommandsFinish":{"type":"boolean"}},"additionalProperties":false}
+}"#
+
+// A provider turn must finish before the host can deliver a review. Persist
+// the barrier and yield immediately, without sleeping inside a transaction.
+fn thread_wait(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = std.json.encode(args)
+    let env = connected_environment(host)?
+    if env=="" { return "No connected project host." }
+    if plan.thread.starts_with("tot-chat:") {
+        if raw!="{}" { return "Use {} for the combined project report." }
+        if main_tool_request(host,tx,plan)?=="" { return "Wait from the original request." }
+        // ready_project_origins already joins every handoff, worker and
+        // review under this origin. A completed lead alone is insufficient.
+        return first(tx,r#"SELECT json_object('status','waiting','threads',
+            json_group_array(json_object('threadId',b.thread_id,'runId',b.run_id)),
+            'next','End this turn. The combined project report will arrive automatically.')
+            FROM tot_project_handoffs h JOIN tot_project_inputs b USING(source_id)
+            WHERE h.origin=? AND b.environment_id=? AND h.report IS NULL HAVING count(*)>0"#,
+            [plan.message.clone(),env],"No pending project handoffs for this request.")?
+    }
+    if !plan.thread.starts_with("tot-project-bot:") || lead_request(host,tx,plan)?=="" {
+        return "Wait from the project turn that started the work."
+    }
+    wait_for_workers(tx,plan.thread,plan.run,env,raw)?
+}
+
+fn wait_for_workers(tx: Tx, thread: str, parent: str, env: str, raw: str="{}") -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    // Validate the whole selection before changing any existing wait.
+    if first(tx,r#"SELECT 1 WHERE json_type(?1)='object'
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('mode','runIds','untilCommandsFinish'))
+        AND coalesce(json_type(?1,'$.untilCommandsFinish'),'false') IN ('true','false')
+        AND (json_type(?1,'$.mode') IS NULL OR ?1->>'mode' IN ('any','all'))
+        AND (json_type(?1,'$.runIds') IS NULL OR (json_type(?1,'$.runIds')='array'
+          AND json_array_length(?1,'$.runIds') BETWEEN 1 AND 64))
+        AND (SELECT count(*) FROM json_each(?1,'$.runIds'))=(
+          SELECT count(*) FROM tot_delegations d JOIN tot_worker_results u ON u.worker_run=d.run_id
+          WHERE d.parent_thread=?2 AND d.parent_run=?3 AND d.environment_id=?4 AND u.message_id IS NULL
+            AND d.run_id IN (SELECT value FROM json_each(?1,'$.runIds') WHERE type='text'))"#,
+        [raw.clone(),thread.clone(),parent.clone(),env.clone()],"")?=="" {
+        return "Choose unique worker run IDs started by this turn and a supported wait mode."
+    }
+    let rows = statement(tx,r#"SELECT d.run_id,m.message_id,m.payload_json->>'text',t.title,q.task_id IS NULL
+        FROM tot_delegations d JOIN tot_worker_results u ON u.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=d.thread_id AND m.run_id=d.run_id
+          AND m.message_id=d.binding->>'messageId'
+        LEFT JOIN tot_review_tasks q ON q.worker_run=d.run_id
+        WHERE d.parent_thread=? AND d.parent_run=? AND d.environment_id=? AND u.message_id IS NULL
+          AND (json_type(?4,'$.runIds') IS NULL OR d.run_id IN (SELECT value FROM json_each(?4,'$.runIds')))"#,
+        [thread.clone(),parent.clone(),env.clone(),raw.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    if !next_row(rows)? { return "No workers started in this turn." }
+    run_sql(tx,"DELETE FROM tot_thread_waits WHERE parent_run=?",[parent.clone()])?
+    run_sql(tx,"INSERT OR REPLACE INTO tot_wait_options VALUES(?,coalesce(?2->>'mode','any'),coalesce(?2->>'untilCommandsFinish',0))",
+        [parent.clone(),raw.clone()])?
+    loop {
+        let run = column(rows,0)?
+        // Explicitly waiting for a quick task opts it into the same
+        // completion wake as a fully specified assignment.
+        if column(rows,4)?=="1" {
+            let task = column(rows,2)?
+            let review = assignment_review(tx,column(rows,3)?,task)?
+            run_sql(tx,"INSERT INTO tot_review_tasks VALUES(?,?,?,0,?)",
+                [column(rows,1)?,run.clone(),review.clone(),outcome_prompt(tx,review,task,0)?])?
+        }
+        run_sql(tx,"INSERT OR IGNORE INTO tot_thread_waits VALUES(?,?)",[parent.clone(),run])?
+        if !next_row(rows)? { break }
+    }
+    let pending = thread_wait_pending(tx,parent)?
+    first(tx,r#"SELECT json_object('status',?2,'threads',json_group_array(json_object(
+        'threadId',d.thread_id,'runId',r.run_id,'status',r.status,'taskId',q.task_id)),
+        'next',?3) FROM tot_thread_waits w JOIN tot_delegations d ON d.run_id=w.worker_run
+        JOIN tot_review_tasks q USING(worker_run)
+        LEFT JOIN tot_worker_continuations c USING(worker_run)
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,w.worker_run)
+        WHERE w.parent_run=?1 AND d.parent_thread=?4 HAVING count(*)>0"#,
+        [parent.clone(),if pending { "waiting" } else { "finished" },
+         if pending { "End this turn. Tot will deliver reviews automatically." }
+         else { "Inspect finished tasks. Other workers may still be running and will report automatically." },thread.clone()],
+        "No workers started in this turn.")?
+}
+
+// Always resolve the current continuation. Never treat a checkpoint in flight,
+// a queued correction or an unresolved user decision as a finished result.
+fn thread_wait_pending(tx: Tx, parent: str, source: str="") -> bool needs { SQLite } fails { DbError } {
+    let commands = scalar(tx,"SELECT commands FROM tot_wait_options WHERE parent_run=?",parent,"0")?=="1"
+    let running = if commands { r#" OR EXISTS(SELECT 1 FROM tot_terminal_calls tc JOIN tot_terminals t USING(generation)
+            WHERE tc.run=r.run_id AND t.thread=r.thread_id AND t.interactive=0 AND t.status IN ('starting','running'))"# } else { "" }
+    let sql = r#"WITH selected AS (
+        SELECT r.run_id,coalesce(o.mode,'any') mode,
+          (r.status IN ('queued','preparing','starting','running','waiting')
+          OR EXISTS(SELECT 1 FROM orchestration_v2_projection_runs queued WHERE queued.thread_id=r.thread_id AND queued.status='queued')
+          OR EXISTS(SELECT 1 FROM tot_worker_followups f WHERE f.thread_id=d.thread_id AND f.status='pending')
+          OR EXISTS(SELECT 1 FROM tot_local_captures h WHERE h.run_id=r.run_id)
+          OR EXISTS(SELECT 1 FROM tot_pending_inputs i WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id
+              AND i.status IN ('pending','answering','sent')) /*commands*/) busy
+        FROM tot_thread_waits w JOIN tot_delegations d ON d.run_id=w.worker_run
+        LEFT JOIN tot_wait_options o ON o.parent_run=w.parent_run
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=w.worker_run
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,w.worker_run)
+        WHERE w.parent_run=?1)
+        SELECT max(1) FROM selected HAVING count(*)>0 AND
+          CASE WHEN ?2='' THEN CASE min(mode) WHEN 'any' THEN min(busy) ELSE max(busy) END
+          WHEN min(mode)='any' THEN max(run_id=?2 AND busy)
+          ELSE max(run_id=?2) AND max(busy) END"#
+    first(tx,sql.replace("/*commands*/",running),[parent.clone(),source.clone()],"")?=="1"
+}

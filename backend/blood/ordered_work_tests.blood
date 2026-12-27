@@ -42,3 +42,80 @@ test "ordered requests retain owners, stops, resumption evidence and retries aft
         })?
     }
 }
+
+test "ordered dependencies release independent branches and join only after both succeed" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Run A and B independently then C"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let raw = r#"{"version":0,"evidence":"Run A and B independently then C","items":[
+            {"id":"a","dependsOn":[],"title":"A","request":"A","finishCriteria":"Checked","gate":"continue","completion":"outcome"},
+            {"id":"b","dependsOn":[],"title":"B","request":"B","finishCriteria":"Checked","gate":"continue","completion":"outcome"},
+            {"id":"c","dependsOn":["a","b"],"title":"C","request":"C","finishCriteria":"Checked","gate":"continue","completion":"outcome"}]}"#
+        for bad in [r#"["a","c"]"#,r#"["a","a"]"#,r#"["missing"]"#,"null","{}"] {
+            let args = std.json.decode<std.json.Value>(raw.replace(r#"["a","b"]"#,bad))?
+            assert order_request(host,"origin-0001",words,args)?==""
+        }
+        assert order_request(host,"origin-0001",words,std.json.decode<std.json.Value>(raw)?)?!=""
+        let plan = setting(host,"ordered-work","")?
+        let current = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+        assert scalar(host,"SELECT ?->>'$.event.itemId'",ordered_candidate(host,tx,current)?,"")?=="a"
+        for gate in ["deferred","cancelled","stopped"] {
+            save_setting(host,"ordered-work",first(host,"SELECT json_set(?,'$.items[0].gate',?)",[plan.clone(),gate.clone()],"")?)?
+            assert scalar(host,"SELECT ?->>'$.event.itemId'",ordered_candidate(host,tx,current)?,"")?=="b"
+        }
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[0].delivery',json_object())",plan,"")?)?
+        assert scalar(host,"SELECT ?->>'$.event.itemId'",ordered_candidate(host,tx,current)?,"")?=="b"
+        for id in ["b","a"] {
+            save_setting(host,"task-activity:ordered:$id",scalar(host,"SELECT json_object('state','done','targetBasis',?)",direct_basis(host,id,"1")?,"")?)?
+            if id=="b" { assert ordered_candidate(host,tx,current)?=="" }
+        }
+        let ready = ordered_candidate(host,tx,current)?
+        assert scalar(host,"SELECT ?->>'$.event.itemId'",ready,"")?=="c"
+        assert scalar(host,"SELECT json_array_length(?,'$.event.prerequisite')",ready,"")?=="2"
+        for gate in ["cancelled","deferred","stopped"] {
+            save_setting(host,"ordered-work",first(host,"SELECT json_set(?,'$.items[0].gate',?)",[plan.clone(),gate.clone()],"")?)?
+            assert ordered_candidate(host,tx,current)?==""
+        }
+        save_setting(host,"ordered-work",plan)?
+        assert deliver_ordered_work(host,tx,current,worker_now(tx)?)?
+        let ctrl = scalar(host,"SELECT ?->>'$.items[2].delivery.controlWorkId'",setting(host,"ordered-work","{}")?,"")?
+        assert assert_ordered_continuation(host,ctrl)?
+        run_sql(host,"DELETE FROM settings WHERE key='task-activity:ordered:a'",[])?
+        assert !assert_ordered_continuation(host,ctrl)?
+    }
+}
+
+test "ordered cancellation holds dependent execution but releases independent work" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Cancel design, implement only after design, continue audit independently"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"Cancel design","items":[
+            {"id":"design","dependsOn":[],"title":"Design","request":"Design","finishCriteria":"Ready","gate":"cancelled","completion":"outcome"},
+            {"id":"implement","dependsOn":["design"],"title":"Implement","request":"Implement","finishCriteria":"Built","gate":"continue","completion":"outcome"},
+            {"id":"audit","dependsOn":[],"title":"Audit","request":"Audit","finishCriteria":"Report","gate":"continue","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001",words,args)?!=""
+        let current = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+        assert deliver_ordered_work(host,tx,current,worker_now(tx)?)?
+        let saved = setting(host,"ordered-work","")?
+        assert scalar(host,"SELECT json_type(?,'$.items[1].delivery')",saved,"")?=="null"
+        assert scalar(host,"SELECT ?->>'$.items[2].delivery.phase'",saved,"")?=="accepted"
+    }
+}

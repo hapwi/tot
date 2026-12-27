@@ -12,6 +12,37 @@ fn revision_key(tx: Tx, env: str, parent: str, worker: str, task: str) -> str ne
     "outcome-review:$path"
 }
 
+// The ordinary repair path stays compact. Extended retries must identify
+// new progress and point to proof in this inspection, never the worker claim.
+fn correction_decision(tx: Tx, prior: str, args: std.json.Value, revision: i64, proof: str) -> str
+    needs { SQLite } fails { DbError } {
+    let task = attr(args,"taskId")
+    let reason = attr(args,"reason")
+    if first(tx,"SELECT 1 FROM tot_review_revisions WHERE task_id=? AND lower(trim(decision->>'reason'))=lower(trim(?))",
+        [task.clone(),reason.clone()],"")?=="1" { return "" }
+    let decision = first(tx,"SELECT json_set(?,'$.action','revise','$.reason',?)",[prior.clone(),reason],"")?
+    // Content fingerprints discard transient call IDs, ordinals and read
+    // timestamps. A fresh inspection of identical output is not progress.
+    let snapshot = digest(scalar(tx,r#"SELECT json_array(?1->>'sampleHash',
+        json_group_array(DISTINCT value->>'contentHash' ORDER BY value->>'contentHash'))
+        FROM json_each(?1,'$.reads')"#,prior,"")?)
+    decision=first(tx,"SELECT json_set(?,'$.snapshot',?)",[decision.clone(),snapshot],"")?
+    if revision<2 { return decision }
+    let progress = attr(args,"progress")
+    if !review_line(progress) { return "" }
+    first(tx,r#"WITH cited AS (SELECT type,CASE WHEN value='latest-read' THEN ?1->>'$.directIds[#-1]' ELSE value END id
+        FROM json_each(?2,'$.evidenceIds'))
+        SELECT json_set(?1,'$.progress',?3,'$.progressIds',json((SELECT json_group_array(id) FROM cited)))
+        WHERE json_type(?2,'$.evidenceIds')='array' AND (SELECT count(*) FROM cited) BETWEEN 1 AND 12
+          AND NOT EXISTS(SELECT 1 FROM cited WHERE type!='text' OR id IS NULL OR id NOT IN
+            (SELECT value FROM json_each(?1,'$.evidenceIds') UNION SELECT value FROM json_each(?1,'$.directIds')))
+          AND (?4='execution' OR EXISTS(SELECT 1 FROM cited WHERE id IN (SELECT value FROM json_each(?1,'$.directIds'))))
+          AND NOT EXISTS(SELECT 1 FROM tot_review_revisions v WHERE v.task_id=?5 AND
+            (v.decision->>'snapshot'=?1->>'snapshot' OR lower(trim(v.decision->>'progress'))=lower(trim(?3)) OR EXISTS(
+              SELECT 1 FROM json_each(v.decision,'$.progressIds') WHERE value IN (SELECT id FROM cited))))"#,
+        [decision,std.json.encode(args),progress,proof.clone(),task],"")?
+}
+
 fn revise_result(host: Tx, tx: Tx, target: str, key: str, prior: str, plan: CodexStart, args: std.json.Value) -> str
     needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let item = std.json.decode<std.json.Value>(target)?
@@ -22,7 +53,7 @@ fn revise_result(host: Tx, tx: Tx, target: str, key: str, prior: str, plan: Code
     let task = attr(item,"taskId")
     let reason = attr(args,"reason")
     if attr(args,"runId")!=source || first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect'
-        AND ?1->>'runId'=?2 AND ?1->>'leadRun'=?3 AND ?4->>'revision' BETWEEN 0 AND 1"#,
+        AND ?1->>'runId'=?2 AND ?1->>'leadRun'=?3 AND ?4->>'revision'>=0"#,
         [prior.clone(),source.clone(),plan.run.clone(),target.clone()],"")?=="" { return "" }
     let owner = stored_json(host,"acting-for:$env:$thread:run:$source")?
     let origin = attr(owner,"originId")
@@ -32,9 +63,12 @@ fn revise_result(host: Tx, tx: Tx, target: str, key: str, prior: str, plan: Code
     let cwd = scalar(host,"SELECT ?->>'root'",workspace,"")?
     let worker = WorkerTarget { env: env.clone(), project, thread: thread.clone(), run: source.clone(), latest: source.clone() }
     if checkout_busy(tx,worker,cwd)? { return "" }
-    let next = if scalar(tx,"SELECT ?->>'revision'",target,"")?=="0" { 1i64 } else { 2i64 }
+    let revision = member(item,"revision").as_i64() ?? -1i64
+    if revision<0 { return "" }
+    let next = revision+1
     let command = revision_command(tx,env,task,source)?
-    let decision = first(host,"SELECT json_set(?,'$.action','revise','$.reason',?)",[prior.clone(),reason.clone()],"")?
+    let decision = correction_decision(tx,prior,args,revision,scalar(tx,"SELECT ?->>'$.plan.proof'",target,"")?)?
+    if decision=="" { return "This correction repeats a prior request or lacks new evidence of progress. Inspect the result and report the blocker if progress has stopped." }
     let prompt = outcome_prompt(tx,scalar(tx,"SELECT ?->'plan'",target,"")?,reason,next)?
     let result = revision_start(host,tx,target,command,reason)?
     if result=="" { return "" }
@@ -70,13 +104,17 @@ fn revision_retry(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> s
         JOIN tot_codex_resumes l ON l.run_id=v.run_id AND l.source_run_id=v.source_run
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         WHERE v.task_id=?1 AND v.source_run=?2 AND v.decision->>'reason'=?3 AND v.decision->>'action'='revise'
+          AND (v.revision<3 OR (v.decision->>'progress'=?9->>'progress'
+              AND json_type(?9,'$.evidenceIds')='array'
+              AND v.decision->'progressIds'=(SELECT json_group_array(CASE WHEN value='latest-read'
+                THEN v.decision->>'$.directIds[#-1]' ELSE value END) FROM json_each(?9,'$.evidenceIds'))))
           AND v.decision->>'leadRun'=?4 AND d.parent_run=?8 AND d.parent_thread=?5
           AND d.environment_id=?6 AND l.environment_id=?6 AND l.thread_id=t.thread_id AND l.command_id=?7
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND l.accepted_json->>'taskId'=?1
           AND l.accepted_json->>'runId'=v.run_id AND l.accepted_json->>'threadId'=d.thread_id
           AND c.binding=json_set(d.binding,'$.runId',v.run_id,'$.dispatch',?7,'$.boundAt',c.binding->>'boundAt')"#,
         [task.clone(),source.clone(),attr(args,"reason"),plan.run.clone(),plan.thread.clone(),env.clone(),
-            revision_command(tx,env,task,source)?,parent])?
+            revision_command(tx,env,task,source)?,parent,std.json.encode(args)])?
     defer { let _ = SQLite.finish(rows) }
     if !next_row(rows)? { return "" }
     let result = column(rows,0)?
@@ -124,7 +162,7 @@ fn revision_authorized(host: Tx, tx: Tx, plan: CodexStart, owner: std.json.Value
     let prior = setting(host,key,"null")?
     if prior==decision { return true }
     if first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect' AND
-        json_set(?1,'$.action','revise','$.reason',?2->>'reason')=?2"#,[prior,decision.clone()],"")?=="" { return false }
+        json_set(?1,'$.action','revise','$.reason',?2->>'reason')=json_remove(?2,'$.progress','$.progressIds','$.snapshot')"#,[prior,decision.clone()],"")?=="" { return false }
     save_setting(host,key,decision)?
     true
 }

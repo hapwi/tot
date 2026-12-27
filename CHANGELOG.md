@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Project leads now review results as they arrive while other workers keep going. They can wait for a whole group when results need to be considered together. You still get one combined report.
+- Tot keeps dependent tasks on hold when a prerequisite fails or is cancelled. Independent tasks can still proceed.
+- Project leads can request further corrections after two attempts when new evidence shows progress. Routine reviews can cite a single clear result automatically.
+- Tot reports changes to checks, reviews and merge readiness for pull requests tied to its worker branches.
+- Project leads now give workers clearer assignments covering the goal, what to preserve, which decisions they own and how to check the result. When you ask for competing implementations, each gets a separate thread and worktree.
 - When a project bot or persona replies with just images, Tot shows them in chat instead of saying the bot finished without a reply. You can reply directly to those images.
 - Worker threads show which project bot sent each prompt, including earlier assignments and follow-ups.
 - Project chats show prompts on the right, sender labels in the center and replies on the left. Internal review instructions and raw worker output stay out of the conversation.

@@ -1,0 +1,42 @@
+namespace tot
+
+test "default wait reviews a normal result while its sibling runs and sends one combined report" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-first", |dir: str| -> () { wh_case(dir,"wait_first")? })?
+    }
+}
+
+test "explicit all lets a worker question reach the lead while its sibling runs" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-batch", |dir: str| -> () { wh_case(dir,"wait_batch")? })?
+    }
+}
+
+fn wait_batch_case(mut h: HandoffHost, compare: bool)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let wait = if compare { r#"{"mode":"all"}"# } else { "{}" }
+    let reply = if compare { "Question for lead: Which layout should I compare?" } else { "Checkout inspected." }
+    let request = if compare { "Compare the two layouts." } else { "Check the checkout and the layout independently." }
+    let script: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"Both results received."}"#,
+        r#"{"match":"A worker finished.","reply":"Review received."}"#,
+        r#"{"match":"Project coordination context supplied by Tot","reply":"Started both.","call":{"tool":"tot_thread_start","arguments":{"title":"First","task":"Inspect checkout","clientRequestId":"one"},"then":[{"tool":"tot_thread_start","arguments":{"title":"Second","task":"HOLD compare layout","clientRequestId":"two"}},{"tool":"tot_thread_wait","arguments":WAIT}]}}"#.replace("WAIT",wait),
+        "{\"match\":\"Inspect checkout\",\"reply\":\"$reply\"}",
+        "{\"match\":\"$request\",\"reply\":\"Sent.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"$request\"},\"then\":[{\"tool\":\"tot_thread_wait\",\"arguments\":{}}]}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message","{\"id\":\"main-compare-0001\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let deadline = wh_deadline()
+    let _ = wh_event(h,"holding",0)?
+    while first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="0" { wh_pause(deadline) }
+    assert first(h.tx,"SELECT count(*) FROM tot_thread_waits",[],"")?=="2"
+    assert first(h.tx,"SELECT mode FROM tot_wait_options",[],"")? == (if compare { "all" } else { "any" })
+    assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="0"
+    std.sys.write_text("${h.root}/release","")?
+    while first(h.tx,"SELECT report FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="" { wh_pause(deadline) }
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="2"
+    assert first(h.tx,"SELECT count(DISTINCT message_id) FROM tot_worker_results",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NOT NULL",[],"")?=="2"
+    for event in wh_events(h,"tool")? { assert event.get("ok")?==.Bool(true) }
+}
