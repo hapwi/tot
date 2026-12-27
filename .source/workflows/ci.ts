@@ -20,8 +20,10 @@ const asUser = `runuser -u totci -- env HOME=/home/totci FORCE_COLOR=0 BLOOD_OBJ
 const client = (command: string) =>
   `bash scripts/ci-bun.sh bash -euc 'bun install --frozen-lockfile --ignore-scripts && ${command}'`
 
-// Source caps each PR job's egress at its permissions on main. Only build
-// downloads Blood, so the host tests and package checks share one toolchain.
+// Keep both cells under build so they inherit its Blood download permissions.
+const blood = (command: string) =>
+  `${asUser} PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19 bash scripts/ci-blood.sh ${command}`
+
 const prepare = (name: string, packages: string) => ({
   name,
   run: [
@@ -66,6 +68,8 @@ export default defineWorkflow('ci', {
     ],
   })
   .job('build', {
+    matrix: { task: ['package', 'integration'] },
+    failFast: false,
     image,
     // Compare the full PR with main, or a push with the last green revision.
     // Missing base (including a shallow checkout) or a diff error runs the job.
@@ -110,11 +114,21 @@ export default defineWorkflow('ci', {
           await ctx.sh`mkdir -p ${dir} && chown -R totci: backend/blood-fixtures/.blood`
         },
       },
-      { name: 'Build the document viewers', run: `${asUser} ${client('bun run build')}` },
       {
-        name: 'Package the Blood host and run delivery, recovery and integration tests',
+        name: 'Build the document viewers',
+        if: (ctx) => ctx.matrix.task === 'package',
+        run: `${asUser} ${client('bun run build')}`,
+      },
+      {
+        name: 'Package the Blood host and check delivery and recovery',
+        if: (ctx) => ctx.matrix.task === 'package',
+        run: blood('scripts/tot check-host'),
+      },
+      {
+        name: 'Run host integration tests',
+        if: (ctx) => ctx.matrix.task === 'integration',
         // Each integration test launches a host with its own worker pool.
-        run: `${asUser} PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19 bash scripts/ci-blood.sh bash -euc 'scripts/tot check-host && BLOOD_JOBS=4 scripts/tot suite host'`,
+        run: blood('env BLOOD_JOBS=4 scripts/tot suite host'),
       },
     ],
   })
