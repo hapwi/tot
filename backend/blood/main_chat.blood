@@ -414,7 +414,7 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             let urid = user_done_runs[ui]
             let ustate = user_done_states[ui]
             ui += 1
-            if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$uid","[]")?,"0")? == "0" {
+            if worker_count(host, uid)? == "0" {
                 let cut_off = ustate == "interrupted" && !marked(host,"stopped-run:$urid")?
                 let end_status = if cut_off { "completed" } else { ustate.clone() }
                 let mapped = retained_status(host,uid,end_status)?

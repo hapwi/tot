@@ -142,8 +142,8 @@ fn accepted_request_work(host: Tx, session: std.json.Value, row: std.json.Value)
     if attr(row,"retention") != "" || (retained && attr(row,"reason").trim() != "") { return true }
     let work_id = attr(row,"workId")
     let root = owner_id(host,work_id)?
-    if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$work_id","[]")?,"0")? != "0" ||
-       scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$root","[]")?,"0")? != "0" ||
+    if worker_count(host, work_id)? != "0" ||
+       worker_count(host, root)? != "0" ||
        marked(host,"request-progress:$root")? || marked(host,"goal:$root")? ||
        marked(host,"task-identity:$root")? || pending_reconciliation(host,work_id)? {
         return true
@@ -897,7 +897,7 @@ fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value)
             [next,delivery_msg],"")?
     }
     save_setting(host,"chat-retained-request:$target_id",next)?
-    if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$target_id","[]")?,"0")? == "0" &&
+    if worker_count(host, target_id)? == "0" &&
        scalar(host,"SELECT status FROM work WHERE id=?",target_id,"")? == "awaiting_request_review" {
         let work_status = if next_status == "addressed" { "completed" }
             else if next_status == "cancelled" { "cancelled" }

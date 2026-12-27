@@ -392,7 +392,7 @@ fn update_task_activity(host: Tx, binding_source: str, run_id: str, args: std.js
     if action == "amend" {
         let cont = continued_owner(host, source_id)?
         if !scope.resumable || scope.finished || task_id.starts_with("ordered:") || pause_basis == "" ||
-           task_id == source_id || scalar(host, "SELECT json_array_length(?)", setting(host, "workers:$source_id", "[]")?, "0")? != "0" ||
+           task_id == source_id || worker_count(host, source_id)? != "0" ||
            (cont != "" && cont != task_id) || has_worker_thread ||
            change_scope.trim() == "" || units(change_scope) > 1000 ||
            task_change_activity(host, task_id)? != "" || marked(host, "task-change:$source_id")? {
@@ -494,7 +494,7 @@ fn update_task_activity(host: Tx, binding_source: str, run_id: str, args: std.js
                 "SELECT json_object('taskId',?1,'goalWorkId',?1)", [task_id.clone()], "")?)?
         }
     }
-    if action == "idle" && scalar(host, "SELECT json_array_length(?)", setting(host, "workers:$source_id", "[]")?, "0")? == "0" &&
+    if action == "idle" && worker_count(host, source_id)? == "0" &&
        task_change_current(host, source_id, task_id)? != "" {
         save_setting(host, "task-change:$source_id", "null")?
     }

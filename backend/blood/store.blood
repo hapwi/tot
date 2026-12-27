@@ -98,6 +98,10 @@ fn setting(tx: Tx, key: str, fallback: str) -> str needs { SQLite } fails { DbEr
     } else { "SELECT value FROM settings WHERE key=?" }, key, fallback)?
 }
 
+fn worker_count(tx: Tx, work_id: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx, "SELECT json_array_length(value) FROM settings WHERE key=?", "workers:$work_id", "0")?
+}
+
 fn scalar(tx: Tx, query: str, key: str, fallback: str) -> str needs { SQLite } fails { DbError } {
     first(tx, query, [key.clone()], fallback)?
 }
