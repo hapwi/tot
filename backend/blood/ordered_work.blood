@@ -193,11 +193,11 @@ priv fn ordered_state(host: Tx, tx: Tx, env: str, raw: str, graph: bool) -> str
         if gate!="continue" && gate!="check" { return "" }
         if work!="" {
             // A previous acceptance must never mask a later failure or hold.
-            if first(host,r#"SELECT 1 FROM work WHERE id=?1 AND status='completed'
+            if scalar(host,r#"SELECT 1 FROM work WHERE id=?1 AND status='completed'
                 AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('provider-outcome:'||?1,'task-lifecycle:'||?1)
                   AND value->>'status' IN ('blocked','failed','cancelled','interrupted','rolled_back'))
-                AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE value->>'status' IS NOT 'completed')"#,
-                [work.clone(),setting(host,"workers:$work","[]")?],"")?!="1" { return "" }
+                AND NOT EXISTS(SELECT 1 FROM json_each((SELECT value FROM settings WHERE key='workers:'||?1))
+                  WHERE value->>'status' IS NOT 'completed')"#,work,"")?!="1" { return "" }
             done = ordered_item_assessed(host,raw)?
         }
     }
