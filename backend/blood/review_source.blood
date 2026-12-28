@@ -100,10 +100,14 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
         """,[rows.clone(),repository.clone(),item.entry.id.clone(),item.entry.title.clone(),forge.clone()])?
 }
 
+fn pull_events_key(host: Tx, env: str, project: str) -> str needs { SQLite } fails { DbError } {
+    "pull-events:${first(host,"SELECT json_array(?,?)",[env.clone(),project.clone()],"")?}"
+}
+
 // The list only shows a moving window, so an absent pull request is never
 // proof that it closed. Each one keeps a single event across restarts.
 priv fn save_pull_events(host: Tx, env: str, project: str) needs { SQLite } fails { DbError } {
-    let key = "pull-events:${first(host,"SELECT json_array(?,?)",[env.clone(),project.clone()],"")?}"
+    let key = pull_events_key(host,env,project)?
     let saved = setting(host,key,"")?
     let next = first(host,r#"WITH clock AS (SELECT CAST(unixepoch('now','subsec')*1000 AS INTEGER) AS ms,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS iso),
         old AS (SELECT key AS at,value->>'key' AS key,value AS e FROM json_each(coalesce(nullif(?1,'')->'events','[]'))),

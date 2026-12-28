@@ -83,7 +83,13 @@ fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Are
     }
     let _ = offline_review_list(h,false)?
     assert review_log(h,"reads")?.len()==1
-    assert offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Startup: 1"],200)?.get("pullEvents")?.len()==5
+    let env = channel_environment(h.host,h.tx)?
+    let unrelated = r#"{"events":[{"key":"unrelated","state":"open"}]}"#
+    save_setting(h.host,pull_events_key(h.host,"other",h.project)?,unrelated)?
+    save_setting(h.host,pull_events_key(h.host,env,"removed")?,unrelated)?
+    let startup = offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Startup: 1"],200)?
+    assert startup.get("activityWorkersCurrent")? == .Bool(true)
+    assert startup.get("pullEvents")? == wh_json(queue)?.get("pullEvents")?
     let detail = review_call(h,"read",1,"{}",200)?
     assert attr(detail,"body")=="Body 1" && detail.get("canMerge")? == .Bool(true) && detail.get("proof")?.len()==0
     assert detail.get("allChecks")? == wh_json(r#"[{"name":"check 0","status":"success","description":null,"url":"https://ci.example/0","required":true}]"#)?
