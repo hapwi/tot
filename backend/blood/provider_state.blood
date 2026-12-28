@@ -146,6 +146,13 @@ fn commit_provider_turn(db: u64, claim: EffectClaim, plan: CodexStart, native_tu
         let native_id = first(tx,"SELECT coalesce(payload_json->>'$.nativeThreadRef.nativeId','') FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=? AND thread_id=?",[plan.binding.clone(),plan.thread.clone()],"")?
         update_handoff_delivery(tx, HandoffDeliveryUpdate { thread: plan.thread.clone(), run_id: plan.run.clone(), native_thread: native_id, status: "inline", now: now.clone() })?
         bind_pending_interrupt(tx,plan,id,now)?
+        if plan.thread.starts_with("tot-chat:") && driver_supports_active_steering(plan.driver) {
+            // A failed promotion must leave the original queue intact and
+            // must never roll back an already-started provider turn.
+            let _: Option<()> = try transaction(db,true,|mut inner: Tx| -> () {
+                steer_ready_chat(inner,plan.thread,plan.run)?
+            })
+        }
     })?
 }
 

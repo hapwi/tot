@@ -58,6 +58,12 @@ fn promote_steer(tx: Tx, cmd: std.json.Value, queued: str, active: str, provider
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
         JOIN orchestration_v2_projection_runs r ON r.thread_id=l.thread_id AND r.run_id=?3
         WHERE l.thread_id=?1 AND l.run_id=?2"#,[thread.clone(),queued.clone(),active.clone(),now.clone()],"")?
+    if thread.starts_with("tot-chat:") {
+        // Main chat tracks provider acknowledgements by the original dispatch
+        // command. The separate promotion receipt still owns queue removal.
+        let original = first(tx,"SELECT json_set(?1,'$.commandId','tot-chat:'||(?2->>'id'))",[std.json.encode(cmd),message.clone()],"")?
+        return append_steer(tx,std.json.decode<std.json.Value>(original)?,message,active,provider,"steer",now)?
+    }
     append_steer(tx,cmd,message,active,provider,"promoted_queued_to_steer",now)?
 }
 
@@ -325,4 +331,51 @@ fn claim_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted, i
         [claim.effect,id.clone(),started.native_thread.clone(),started.native_turn.clone(),claim.prompt],"")?
     if request == "" { fail DbError { code: 19 } }
     request
+}
+
+// Drain only the eligible prefix observed behind this exact startup. Never
+// jump past an attachment, held input, other run or different instructions.
+fn steer_ready_chat(tx: Tx, thread: str, active: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE thread_id=? LIMIT 1",thread,"")?=="" { return }
+    let eligible = steer_candidates(tx,thread,active)?
+    if eligible=="[]" { return }
+    let env = first(tx,"SELECT id FROM tot_environment",[],"")?
+    loop {
+        let head = scalar(tx,r#"SELECT q.run_id FROM tot_codex_queue q
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE q.thread_id=? ORDER BY coalesce(r.payload_json->>'queuePosition',r.ordinal),r.ordinal LIMIT 1"#,thread,"")?
+        if head=="" { return }
+        let id = first(tx,r#"SELECT d.message_id FROM tot_chat_delivery d
+            JOIN tot_chat_predecessors p USING(thread_id,run_id)
+            JOIN tot_chat_delivery root ON root.thread_id=d.thread_id AND root.run_id=p.observed_run_id
+            WHERE d.thread_id=?1 AND d.run_id=?2 AND p.observed_run_id=?3 AND d.run_id IN (SELECT value FROM json_each(?4))
+              AND (SELECT guidance_id FROM tot_turn_guidance WHERE message_id=d.message_id)
+                IS (SELECT guidance_id FROM tot_turn_guidance WHERE message_id=root.message_id)
+              AND NOT EXISTS(SELECT 1 FROM tot_worker_results WHERE message_id=d.message_id)
+              AND NOT EXISTS(SELECT 1 FROM tot_background_deliveries WHERE message_id=d.message_id)"#,
+            [thread.clone(),head.clone(),active.clone(),eligible.clone()],"")?
+        if id=="" { return }
+        run_sql(tx,"DELETE FROM tot_turn_guidance WHERE message_id=?",[id])?
+        promote_chat_input(tx,env,thread,head,active)?
+    }
+}
+
+fn promote_chat_input(tx: Tx, env: str, thread: str, queued: str, target: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let id = first(tx,"SELECT message_id FROM tot_chat_delivery WHERE thread_id=? AND run_id=?",[thread.clone(),queued.clone()],"")?
+    if id=="" { fail DbError { code: 19 } }
+    if remove_queued(tx,env,thread,queued,target)?.status!=200 { fail DbError { code: 19 } }
+    // The message now belongs to the active run. Keep its original identity
+    // and device so chat reconciliation and retries see the same input.
+    run_sql(tx,r#"INSERT INTO tot_chat_steers SELECT message_id,thread_id,?,identity_hash,device_id
+        FROM tot_chat_delivery WHERE thread_id=? AND run_id=?"#,[target.clone(),thread.clone(),queued.clone()])?
+    run_sql(tx,"DELETE FROM tot_chat_delivery WHERE thread_id=? AND run_id=?",[thread.clone(),queued.clone()])?
+    // sync_chat verifies the saved owner before updating an existing work row.
+    run_sql(tx,"UPDATE work SET run_id=? WHERE id=? AND thread_id=? AND run_id=?",
+        [target.clone(),id.clone(),thread.clone(),queued.clone()])?
+    run_sql(tx,"UPDATE settings SET value=json_set(value,'$.runId',?1) WHERE key=?2 AND value->>'runId'=?3",
+        [target.clone(),"chat-retained-request:$id",queued.clone()])?
+    run_sql(tx,"UPDATE settings SET value=json_set(value,'$.runId',?1,'$.delivery','steer') WHERE key=?2 AND value->>'runId'=?3",
+        [target.clone(),"provider-input:$id",queued.clone()])?
 }
