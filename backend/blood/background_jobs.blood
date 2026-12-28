@@ -24,11 +24,11 @@ fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sy
     let session = chat_owner(host,tx)?
     for p in local_projects(host,tx,"")? {
         if (session!="" && recent_pull_worker(tx,p,session)?) || first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM tot_review_pulls WHERE project_id=?1 AND data->>'state'='open')
-            OR EXISTS(SELECT 1 FROM json_each((SELECT value FROM settings WHERE key='pull-events:'||json_array(?2,?1)),'$.events') e
+            OR EXISTS(SELECT 1 FROM json_each(?2,'$.events') e
                 WHERE e.value->>'state' IN ('open','draft'))
             OR EXISTS(SELECT 1 FROM json_each((SELECT value FROM settings WHERE key='pull-request-cards')) c
                 WHERE c.value->>'projectId'=?1 AND c.value->>'state' NOT IN ('closed','merged'))"#,
-            [p.entry.id.clone(),environment.clone()],"")?=="1" {
+            [p.entry.id.clone(),setting(host,pull_events_key(host,environment,p.entry.id)?,"{}")?],"")?=="1" {
             active.push(p.clone())
         }
     }

@@ -48,28 +48,28 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
         '$.proofCount',(SELECT count(*) FROM files f WHERE f.key=j.key)) AS item
       FROM judged j WHERE ?2='' OR j.key=?2)"#
 
-priv fn review_events(env: str) -> str {
-    let _ = env
-    r#"events AS (SELECT p.value AS project,e.value AS event FROM json_each(?3) p JOIN settings s ON s.key='pull-events:'||json_array(?4,p.value),json_each(s.value,'$.events') e),
+// Compute the JSON suffix before joining so Blood can look up each settings
+// key by index. Calling json_array in the join loads the entire settings table.
+priv const REVIEW_EVENTS: str = r#"event_projects AS (SELECT value AS project,json_array(?4,value) AS suffix FROM json_each(?3)),
+    events AS (SELECT p.project,e.value AS event FROM event_projects p JOIN settings s ON s.key='pull-events:'||p.suffix,json_each(s.value,'$.events') e),
     shared AS (SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(?1) w WHERE w.value->>'project'=project AND (w.value->>'key'=event->>'key'
           OR w.value->>'branch'=(SELECT data->>'headBranch' FROM tot_review_pulls WHERE key=event->>'key')))
         THEN json_set(event,'$.threadIds',json((SELECT json_group_array(thread ORDER BY thread) FROM (SELECT DISTINCT w.value->>'thread' AS thread FROM json_each(?1) w WHERE w.value->>'project'=project AND (w.value->>'key'=event->>'key'
           OR w.value->>'branch'=(SELECT data->>'headBranch' FROM tot_review_pulls WHERE key=event->>'key'))))))
         ELSE event END AS event FROM events)"#
-}
 
 // The saved timeline, without asking either forge.
 fn saved_pull_events(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let ids: Vec<str> = Vec.new()
     for item in local_projects(host,tx,"")? { ids.push(item.entry.id.clone()) }
-    first(host,"WITH ${review_events(env)} SELECT json_group_array(json(event)) FROM shared WHERE ?2=''",[review_workers(tx)?,"",std.json.encode(ids),env.clone()],"[]")?
+    first(host,"WITH $REVIEW_EVENTS SELECT json_group_array(json(event)) FROM shared WHERE ?2=''",[review_workers(tx)?,"",std.json.encode(ids),env.clone()],"[]")?
 }
 
 priv fn review_list(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let ids: Vec<str> = Vec.new()
     for item in local_projects(host,tx,"")? { ids.push(item.entry.id.clone()) }
     first(host,"""
-        WITH $REVIEW_ITEMS, ${review_events(env)}, known AS (SELECT value AS id FROM json_each(?3)),
+        WITH $REVIEW_ITEMS, $REVIEW_EVENTS, known AS (SELECT value AS id FROM json_each(?3)),
         gone AS (SELECT event->>'key' AS key FROM shared WHERE event->>'state'='merged'),
         queue AS (SELECT * FROM (SELECT * FROM items WHERE project_id IN (SELECT id FROM known) AND ((state='open' AND status!='draft')
               OR (state!='open' AND d IS NOT NULL AND julianday(updated)>julianday('now','-7 days'))) ORDER BY updated DESC LIMIT 60)
@@ -100,13 +100,13 @@ priv fn review_activity(host: Tx, tx: Tx, env: str) -> str
     for item in local_projects(host,tx,"")? {
         ids.push(item.entry.id.clone())
         if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM json_each(?1) w WHERE w.value->>'project'=?2 AND julianday(w.value->>'at')>julianday('now','-1 hour'))
-            OR EXISTS(SELECT 1 FROM settings s,json_each(s.value,'$.events') e WHERE s.key='pull-events:'||json_array(?3,?2)
-              AND e.value->>'state' IN ('open','draft') AND julianday(e.value->>'updatedAt')>julianday('now','-1 hour'))"#,
-            [workers.clone(),item.entry.id.clone(),env.clone()],"")?=="1" { active.push(item.clone()) }
+            OR EXISTS(SELECT 1 FROM json_each(?3,'$.events') e
+              WHERE e.value->>'state' IN ('open','draft') AND julianday(e.value->>'updatedAt')>julianday('now','-1 hour'))"#,
+            [workers.clone(),item.entry.id.clone(),setting(host,pull_events_key(host,env,item.entry.id)?,"{}")?],"")?=="1" { active.push(item.clone()) }
     }
     refresh_reviews(host,active,55000)?
     first(host,"""
-        WITH ${review_events(env)} SELECT json_group_array(json(event)) FROM shared WHERE ?2='' AND (event->'threadIds' IS NOT NULL
+        WITH $REVIEW_EVENTS SELECT json_group_array(json(event)) FROM shared WHERE ?2='' AND (event->'threadIds' IS NOT NULL
           OR julianday(event->>'updatedAt')>julianday('now','-1 hour') OR julianday(event->>'activityAt')>julianday('now','-1 hour'))
         """,[workers,"",std.json.encode(ids),env.clone()],"[]")?
 }

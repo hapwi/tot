@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.
 - Tot uses less CPU while idle. Phone alerts check new replies and worker results without scanning old conversations, and desktop update checks no longer refresh chat and projects.
 - The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
 - Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
