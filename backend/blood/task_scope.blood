@@ -17,44 +17,49 @@ const TASK_WORK: str = r#", owned AS (
         (SELECT value->>'$' FROM settings WHERE key='request-association:'||w.id),w.id)=?1
 )"#
 
+priv const TASK_ROWS: str = "SELECT json_group_array(json_object('id',id,'project_id',project_id) ORDER BY position) FROM owned"
+
 fn task_rows(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
-    let rows = r#"SELECT json_group_array(json_object('id',id,'project_id',project_id) ORDER BY position)
-        FROM owned"#
-    scalar(host,"$TASK_CANDIDATES$TASK_WORK $rows",id,"[]")?
+    scalar(host,"$TASK_CANDIDATES$TASK_WORK $TASK_ROWS",id,"[]")?
 }
 
 // Accepted private research follows the matching session and child identity.
 // Its scope includes the child thread but no run ID. A retained request alone
 // neither starts work nor adds another worker to the scope.
-priv const TASK_WORKERS: str = r#", related AS (
+priv const TASK_RELATED: str = r#", related AS (
     SELECT key,value FROM settings WHERE key>='chat-child-receipt:' AND key<'chat-child-receipt;'
       AND value->>'accepted'=1 AND value->>'sourceWorkId' IN (SELECT id FROM owned)
+)"#
+
+priv const TASK_WORKERS: str = r#", receipt_info AS (
+    SELECT key,value->>'sourceWorkId' work_id,value->>'sessionId' session_id,value->>'taskId' task_id,
+        value->>'environmentId' env,value->>'threadId' thread,value->>'childThreadId' child_id,
+        coalesce(value->>'$.result.structuredContent.status',
+            CASE WHEN json_type(value,'$.projectionResult') IS NULL THEN 'queued' ELSE 'completed' END) status
+    FROM related
 ), receipts AS (
-    SELECT key,value,(SELECT value FROM settings WHERE key='chat-session:'||(r.value->>'sessionId')) session,
-        (SELECT value FROM settings WHERE key='chat-native-child:'||(r.value->>'sessionId')||':'||(r.value->>'taskId')) child
-    FROM related r
+    SELECT r.*,(SELECT value FROM settings WHERE key='chat-session:'||r.session_id) session,
+        (SELECT value FROM settings WHERE key='chat-native-child:'||r.session_id||':'||r.task_id) child
+    FROM receipt_info r
 ), workers AS (
     SELECT w.id work_id,0 source,j.key position,j.value->>'status' status,
         json_array(j.value->>'environmentId',j.value->>'threadId',j.value->>'runId') identity
     FROM owned w,json_each(w.assignments) j
     UNION ALL
-    SELECT w.id,1,r.key,coalesce(r.child->>'status',r.value->>'$.result.structuredContent.status',
-        CASE WHEN json_type(r.value,'$.projectionResult') IS NULL THEN 'queued' ELSE 'completed' END),
-        json_array(r.value->>'environmentId',r.value->>'childThreadId')
-    FROM receipts r JOIN owned w ON w.id=r.value->>'sourceWorkId'
-    WHERE r.session->>'environmentId'=r.value->>'environmentId' AND r.session->>'threadId'=r.value->>'threadId'
-      AND (r.child IS NULL OR (r.child->>'id'=r.value->>'taskId'
-        AND r.child->>'environmentId'=r.value->>'environmentId' AND r.child->>'threadId'=r.value->>'threadId'))
+    SELECT w.id,1,r.key,coalesce(r.child->>'status',r.status),json_array(r.env,r.child_id)
+    FROM receipts r JOIN owned w ON w.id=r.work_id
+    WHERE r.session->>'environmentId'=r.env AND r.session->>'threadId'=r.thread
+      AND (r.child IS NULL OR (r.child->>'id'=r.task_id AND r.child->>'environmentId'=r.env AND r.child->>'threadId'=r.thread))
 )"#
 
+priv const TASK_LIVE: str = "SELECT 1 FROM workers WHERE status IN ('preparing','queued','starting','running','waiting') LIMIT 1"
+
 fn task_live(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
-    let live = "SELECT 1 FROM workers WHERE status IN ('preparing','queued','starting','running','waiting') LIMIT 1"
-    scalar(host,"$TASK_CANDIDATES$TASK_WORK $TASK_WORKERS $live",id,"")? == "1"
+    scalar(host,"$TASK_CANDIDATES$TASK_WORK$TASK_RELATED$TASK_WORKERS $TASK_LIVE",id,"")? == "1"
 }
 
-fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
-    // The nested array layout and item order are part of persisted receipt hashes.
-    let scope = r#", included AS (
+// The nested array layout and item order are part of persisted receipt hashes.
+priv const TASK_SCOPE: str = r#", included AS (
         SELECT w.* FROM owned w
         WHERE coalesce((SELECT value->>'$' FROM settings WHERE key='work-kind:'||w.id),'') NOT GLOB '*control'
     ), plan AS (
@@ -69,11 +74,17 @@ fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
         FROM (SELECT * FROM included ORDER BY position) w)),
         json((SELECT json_group_array(json_array(value->>'id',value->>'request',value->>'finishCriteria',
             value->>'completion',value->>'revision')) FROM plan)))"#
-    digest(scalar(host,"$TASK_CANDIDATES$TASK_WORK $TASK_WORKERS $scope",id,"")?)
+
+fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
+    digest(scalar(host,"$TASK_CANDIDATES$TASK_WORK$TASK_RELATED$TASK_WORKERS$TASK_SCOPE",id,"")?)
+}
+
+fn task_receipt_basis(host: Tx, key: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,"SELECT coalesce(value->>'scopeBasis','') FROM settings WHERE key=?",key,"")?
 }
 
 priv fn valid_task_receipt(host: Tx, id: str, key: str) -> bool needs { SQLite } fails { DbError } {
-    let basis = scalar(host,"SELECT coalesce(value->>'scopeBasis','') FROM settings WHERE key=?",key,"")?
+    let basis = task_receipt_basis(host,key)?
     basis != "" && basis == task_scope(host,id)? && !task_live(host,id)?
 }
 
@@ -83,4 +94,41 @@ fn task_accepted(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
 
 fn task_dismissed(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
     valid_task_receipt(host,id,"task-dismissal:$id")?
+}
+
+// Collect reverse links once inside the snapshot transaction. Keep only IDs
+// and keys, never the full child results. TASK_WORK still checks precedence.
+fn flight_links(host: Tx) -> Map<str,str> needs { SQLite } fails { DbError } {
+    let rows = prepare(host,r#"WITH links(owner,kind,id) AS (
+        SELECT value->>'$',0,substr(key,11) FROM settings WHERE key>='work-goal:' AND key<'work-goal;'
+        UNION ALL SELECT value->>'ownerRequestId',0,substr(key,15) FROM settings WHERE key>='request-owner:' AND key<'request-owner;'
+        UNION ALL SELECT value->>'$',0,substr(key,21) FROM settings WHERE key>='request-association:' AND key<'request-association;'
+        UNION ALL SELECT coalesce(
+            (SELECT value->>'$' FROM settings WHERE key='work-goal:'||c.work),
+            (SELECT value->>'ownerRequestId' FROM settings WHERE key='request-owner:'||c.work),
+            (SELECT value->>'$' FROM settings WHERE key='request-association:'||c.work),c.work),1,substr(c.key,20)
+        FROM (SELECT key,value->>'sourceWorkId' work FROM settings WHERE key>='chat-child-receipt:'
+            AND key<'chat-child-receipt;' AND value->>'accepted'=1) c
+    ) SELECT owner,json_group_array(json_array(kind,id)) FROM links WHERE owner IS NOT NULL GROUP BY owner"#)?
+    defer { let _ = SQLite.finish(rows) }
+    let links: Map<str,str> = Map.new()
+    while next_row(rows)? { links.insert(column(rows,0)?,column(rows,1)?) }
+    links
+}
+
+struct FlightProof { rows: str, basis: str, live: bool }
+
+fn flight_proof(host: Tx, id: str, links: str) -> FlightProof needs { SQLite } fails { DbError } {
+    let candidates = r#"WITH candidates(id) AS (
+        SELECT ?1 UNION SELECT value->>1 FROM json_each(?2) WHERE value->>0=0
+    )"#
+    let related = r#", related AS (
+        SELECT s.key,s.value FROM json_each(?2) j JOIN settings s ON s.key='chat-child-receipt:'||(j.value->>1)
+        WHERE j.value->>0=1 AND s.value->>'accepted'=1 AND s.value->>'sourceWorkId' IN (SELECT id FROM owned)
+    )"#
+    let query = "$candidates$TASK_WORK$related$TASK_WORKERS$TASK_SCOPE,($TASK_ROWS),EXISTS($TASK_LIVE)"
+    let rows = statement(host,query,[id.clone(),links.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    if !next_row(rows)? { fail DbError { code: 1 } }
+    FlightProof { rows:column(rows,1)?,basis:digest(column(rows,0)?),live:column(rows,2)?=="1" }
 }

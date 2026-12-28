@@ -395,3 +395,29 @@ test "updates host notice projection handles waiting-for-provider-session and st
     let v_done = std.json.decode<std.json.Value>(r#"{"instanceId":"h1","backendVersion":"1.1.0","appVersion":"1.1.0","request":{"id":"r1","version":"1.1.0","phase":"completed"}}"#)?
     assert attr(updates_host_notice_from_view(v_done).get("request") ?? std.json.Value.Null, "phase") == "completed"
 }
+
+test "local controller heartbeat renews the host notice without refreshing chat or projects" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let endpoint = "http://127.0.0.1:4317"
+        let path = "/api/host-app-update"
+        let body = r#"{"action":"controller","id":"desktop","instanceId":"host","version":"2.30.2"}"#
+        assert updates_local_heartbeat(updates_test_post(path,194u32,body,"")?,endpoint)
+        assert !updates_local_heartbeat(updates_test_post(path,194u32,body,"X-Forwarded-For: 127.0.0.1\r\n")?,endpoint)
+        for input in [r#"{"action":"request"}"#,r#"{"action":"controller","localTarget":"2.30.3"}"#,
+            r#"{"action":"controller","requestId":"stage"}"#,r#"{"action":"controller","phase":"installing"}"#,"{"] {
+            assert !updates_local_heartbeat(updates_test_post(path,194u32,input,"")?,endpoint)
+        }
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        updates_test_setup_db(db,"host")?
+        let tx = Tx { db }
+        let rel = UpdatesHostReleaseInfo { version: "2.30.2", source_commit: .None }
+        assert updates_test_ctrl(tx,db,body,rel,1000)?.is_ok()
+        let before = live_changes(tx)?
+        assert updates_test_ctrl(tx,db,body,rel,3000)?.is_ok()
+        let after = live_changes(tx)?
+        assert after.updates!=before.updates && after.main==before.main && after.projects==before.projects
+        assert after.activity==before.activity && after.pulls==before.pulls
+        assert first(tx,"SELECT seen_at FROM tot_update_ephemeral",[],"")?=="3000"
+    }
+}

@@ -49,14 +49,14 @@ fn flight_items(host: Tx, tx: Tx, env: str, routes: str, controls: bool) -> str
             WHEN 'queued' THEN 4 WHEN 'blocked' THEN 5 WHEN 'failed' THEN 6 WHEN 'partial' THEN 7
             WHEN 'ready-to-test' THEN 8 ELSE 9 END,item->>'updatedAt' DESC"#,[tasks])?
     defer { let _ = SQLite.finish(rows) }
+    let links = flight_links(host)?
     let items: Vec<std.json.Value> = Vec.new()
     while next_row(rows)? {
         let task = column(rows,0)?
         let id = column(rows,2)?
-        if task_dismissed(host,id)? || task_accepted(host,id)? { continue }
         let title = column(rows,1)?
         if title != "" { task = first(host,"SELECT json_set(?,'$.title',?)",[task,flight_plain(title)?],"")? }
-        let item = flight_item(host,task,pending,env,routes,controls)?
+        let item = flight_item(host,task,pending,env,routes,controls,.Some(links.get(id) ?? "[]"))?
         if item != "" { items.push(std.json.decode<std.json.Value>(item)?) }
     }
     std.json.encode(items)

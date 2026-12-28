@@ -1343,6 +1343,17 @@ priv fn updates_policy_http(db: u64, req: http.Request, endpoint: str, instance:
     })?
 }
 
+// A local heartbeat only renews a lease. Use the listener's connection so
+// it can distinguish that write from changes to a conversation. Downloads,
+// install requests and phase transitions still run on the slow workers.
+fn updates_local_heartbeat(req: http.Request, endpoint: str) -> bool {
+    if req.route_id()!=194u32 || req.body_bytes().len>8192 || !updates_is_host_control(req,endpoint) { return false }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return false }
+    let root = doc.root()
+    root.is_object() && field(root,"action")=="controller" &&
+        root.get("localTarget").is_none() && root.get("requestId").is_none() && root.get("phase").is_none()
+}
+
 // Handles GET/POST /api/host-app-update (193, 194) and POST /api/host-app-update-stage (195).
 priv fn updates_host_app_http(db: u64, execution: u64, req: http.Request, endpoint: str,
     instance: str, release: str, hostname: str, now: i64) -> http.Response

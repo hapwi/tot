@@ -62,11 +62,27 @@ test "in flight receipts bind child assignments and plan revisions but exclude c
         save_setting(tx,"ordered-work",r#"{"items":[{"id":"plan","workId":"child","request":"Fix","finishCriteria":"Verify","completion":"outcome","revision":3}]}"#)?
         let basis = "539f79edf4eeae8fde97a1d66322f2bf19bb141d8f968cc83b1e64c169770aea"
         assert task_scope(tx,"root")? == basis
+        let links = flight_links(tx)?
+        let proof = flight_proof(tx,"root",links.get("root") ?? "[]")?
+        assert proof.basis == basis && proof.live
+        assert proof.rows == task_rows(tx,"root")?
         save_setting(tx,"task-user-acceptance:root",scalar(tx,"SELECT json_object('scopeBasis',?)",basis,"")?)?
         assert !task_accepted(tx,"root")?
         run_sql(tx,"UPDATE settings SET value=json_set(value,'$[0].status','completed') WHERE key='workers:child'",[])?
         assert task_accepted(tx,"root")?
+        assert !flight_proof(tx,"root",links.get("root") ?? "[]")?.live
         run_sql(tx,"UPDATE settings SET value=json_set(value,'$.items[0].revision',4) WHERE key='ordered-work'",[])?
         assert !task_accepted(tx,"root")?
+
+        // A lower-priority association cannot steal a live research child.
+        save_setting(tx,"request-association:child",std.json.encode("other"))?
+        save_setting(tx,"chat-session:s",r#"{"threadId":"main","environmentId":"env"}"#)?
+        save_setting(tx,"chat-child-receipt:1",r#"{"sourceWorkId":"child","accepted":true,"sessionId":"s",
+            "taskId":"research","threadId":"main","environmentId":"env","childThreadId":"private"}"#)?
+        let updated = flight_links(tx)?
+        let research = flight_proof(tx,"root",updated.get("root") ?? "[]")?
+        assert research.live && research.basis == task_scope(tx,"root")?
+        let other = flight_proof(tx,"other",updated.get("other") ?? "[]")?
+        assert !other.live && other.rows == "[]" && other.basis == task_scope(tx,"other")?
     }
 }

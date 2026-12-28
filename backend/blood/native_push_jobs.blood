@@ -62,31 +62,54 @@ fn collect_push(host: Tx, tx: Tx, now: i64) needs { SQLite } fails { DbError, st
         'routineRunId',id,'routineId',routine_id,'at',value->>'finishedAt','environmentId','','threadId',''))
         FROM tot_routine_runs WHERE json_extract(value,'$.finishedAt')>=CAST(? AS INTEGER)
         AND value->>'status' IN ('succeeded','failed') AND NOT EXISTS(SELECT 1 FROM push_events e WHERE e.id='routine:'||tot_routine_runs.id)"#,floor,"[]")?
+    let cursor = setting(host,"native-push-through","0")?
+    let through = cursor.clone()
     if env!="" {
-        let owner = chat_owner(host,tx)?
+        // Tail committed changes, including an assistant reply finalized
+        // after its run. Multiple updates to one run need just one lookup.
+        let runs: Vec<str> = []
+        {
+            let rows = statement(tx,r#"SELECT sequence,
+                CASE WHEN aggregate_kind='thread' AND event_type IN ('run.created','run.updated','message.updated')
+                    THEN coalesce(metadata_json->>'runId',CASE WHEN event_type='message.updated' THEN payload_json->>'runId' ELSE payload_json->>'id' END,'')
+                    ELSE '' END
+                FROM orchestration_events WHERE sequence>CAST(? AS INTEGER) ORDER BY sequence LIMIT 256"#,[cursor.clone()])?
+            defer { let _ = SQLite.finish(rows) }
+            while next_row(rows)? {
+                through = column(rows,0)?
+                let run = column(rows,1)?
+                if run!="" && !runs.contains(run) { runs.push(run) }
+            }
+        }
+        let owner = if runs.is_empty() { "" } else { chat_owner(host,tx)? }
         events = first(tx,r#"WITH observed AS (
             SELECT json_object('kind',CASE WHEN d.thread_id IS NULL THEN 'reply' ELSE r.status END,
                 'id',json_array(?1,r.thread_id,r.run_id,r.status),'environmentId',?1,'threadId',r.thread_id,'runId',r.run_id,
                 'at',CAST(unixepoch(r.completed_at,'subsec')*1000 AS INTEGER)) event
-            FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+            FROM json_each(?5) changed JOIN orchestration_v2_projection_runs r ON r.run_id=changed.value
+            JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
             LEFT JOIN tot_delegations d ON d.thread_id=r.thread_id AND d.environment_id=?1 AND d.run_id=r.run_id
             WHERE t.deleted_at IS NULL AND r.status IN ('completed','failed') AND r.completed_at>=strftime('%Y-%m-%dT%H:%M:%fZ',?2/1000.0,'unixepoch')
               AND (d.thread_id IS NOT NULL OR (r.status='completed' AND r.thread_id=(?4->>'threadId')
-                AND EXISTS(SELECT 1 FROM tot_chat_delivery c JOIN orchestration_v2_projection_messages m USING(thread_id,run_id)
-                  WHERE c.run_id=r.run_id AND m.role='assistant' AND m.streaming=0 AND length(trim(m.payload_json->>'text'))>0)))
+                AND EXISTS(SELECT 1 FROM tot_chat_delivery c WHERE c.run_id=r.run_id AND c.thread_id=r.thread_id)
+                AND EXISTS(SELECT 1 FROM orchestration_v2_projection_messages m
+                  WHERE m.run_id=r.run_id AND m.thread_id=r.thread_id AND m.role='assistant' AND m.streaming=0 AND length(trim(m.payload_json->>'text'))>0)))
             UNION ALL SELECT json_object('kind','question','id',json_array(?1,thread_id,request_id,'question'),
                 'environmentId',?1,'threadId',thread_id,'requestKey',key)
               FROM tot_pending_inputs q WHERE environment_id=?1 AND status='pending' AND NOT EXISTS(SELECT 1 FROM tot_optional_inputs o WHERE o.key=q.key)
             UNION ALL SELECT value FROM json_each(?3))
-            SELECT json_group_array(json(event)) FROM observed"#,[env,floor,events,if owner=="" { "{}" } else { owner }],"[]")?
+            SELECT json_group_array(json(event)) FROM observed"#,[env,floor,events,if owner=="" { "{}" } else { owner },std.json.encode(runs)],"[]")?
     }
     // Deduplicate before opening a write transaction on idle ticks.
     events = scalar(host,r#"SELECT json_group_array(json(j.value)) FROM json_each(?) j
         WHERE NOT EXISTS(SELECT 1 FROM push_events e WHERE e.id=j.value->>'id')"#,events,"[]")?
     let list = std.json.decode<Vec<std.json.Value>>(events)?
-    if list.len()==0 { return }
+    if list.len()==0 && cursor==through { return }
     transaction(host.db,true,|mut h: Tx| -> () {
         for event in list { queue_push(h,event,now)? }
+        // Commit the cursor with the outbox. A failed enqueue or restart
+        // must leave the same batch available for another attempt.
+        if cursor!=through { run_sql(h,"UPDATE settings SET value=? WHERE key='native-push-through' AND value=?",[through.clone(),cursor.clone()])? }
     })?
 }
 

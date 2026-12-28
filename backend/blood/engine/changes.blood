@@ -5,7 +5,7 @@ namespace bsqlite
 @derive(Copy)
 pub struct ChangeCounts {
     pub chat: u64 = 0, pub projects: u64 = 0, pub activity: u64 = 0,
-    pub pulls: u64 = 0, pub terminals: u64 = 0,
+    pub pulls: u64 = 0, pub terminals: u64 = 0, pub updates: u64 = 0,
 }
 
 pub fn watch_changes(db: u64) -> Option<ChangeCounts> {
@@ -29,6 +29,7 @@ priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
             c.chat+=1; c.projects+=1; c.activity+=1; c.pulls+=1
         }
         "tot_terminals" => c.terminals+=1,
+        "tot_update_ephemeral" => c.updates+=1,
         "projection_projects" => { c.projects+=1; c.activity+=1 },
         "tot_project_handoffs" => { c.chat+=1; c.projects+=1 },
         "orchestration_v2_projection_messages" | "orchestration_v2_projection_turn_items" |
@@ -53,7 +54,7 @@ priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
             if key.starts_with("pull-request") || key.starts_with("pull-events:") || key.starts_with("review-") { c.pulls+=1 }
             c.activity+=1
         }
-        "work" | "coordinators" | "worker_wakes" | "tot_private" | "tot_update_ephemeral" | "desktop_signins" |
+        "work" | "coordinators" | "worker_wakes" | "tot_private" | "desktop_signins" |
         "tot_pending_inputs" | "tot_optional_inputs" | "tot_permission_choices" | "tot_codex_starts" |
         "tot_worker_results" | "tot_background_deliveries" | "tot_delegations" | "tot_worker_continuations" |
         "tot_worker_followups" => c.activity+=1,

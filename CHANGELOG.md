@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot uses less CPU while idle. Phone alerts check new replies and worker results without scanning old conversations, and desktop update checks no longer refresh chat and projects.
+- The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
 - Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
 - Large libraries open faster and stay responsive while Tot starts a reply, refreshes activity, or checks whether it can restart. Existing questions and worker results are preserved.
 

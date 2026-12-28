@@ -217,3 +217,48 @@ test "background jobs gate local maintenance and collect only pending mandatory 
         assert first(h,"SELECT payload->>'$.tot.requestKey' FROM native_push_deliveries",[],"")?=="q"
     }
 }
+
+test "native push starts at upgrade and checkpoints reply delivery with the outbox" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let h = Tx { db }
+        pending_owner_fixture(h)?
+        let now = "2026-01-01T00:00:00.000Z"
+        let cmd = std.json.decode<std.json.Value>(r#"{"threadId":"tot-chat:s"}"#)?
+        let done = r#"{"id":"run","threadId":"tot-chat:s","ordinal":1,"providerInstanceId":"codex","status":"completed","requestedAt":"now","completedAt":"2026-01-01T00:00:00.000Z"}"#
+        let answer = r#"{"id":"answer","threadId":"tot-chat:s","runId":"run","role":"assistant","streaming":false,"createdAt":"now","updatedAt":"now","text":"Done"}"#
+        let _ = emit_thread(h,cmd,"run.updated",done,"codex","",now)?
+        let old = emit_thread(h,cmd,"message.updated",answer,"codex","",now)?
+        init_push(h,"null")?
+        run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
+        collect_push(h,h,100)?
+        assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="0"
+        assert setting(h,"native-push-through","")?=="$old"
+
+        run_sql(h,"INSERT INTO tot_chat_delivery VALUES('next','tot-chat:s','r2','hash','')",[])?
+        let new_run = first(h,"SELECT json_set(?,'$.id','r2','$.ordinal',2)",[done],"")?
+        let completed = emit_thread(h,cmd,"run.created",new_run,"codex","",now)?
+        collect_push(h,h,100)?
+        assert setting(h,"native-push-through","")?=="$completed"
+        assert first(h,"SELECT count(*) FROM push_events",[],"")?=="0"
+        let final_reply = first(h,"SELECT json_set(?,'$.id','reply','$.runId','r2')",[answer],"")?
+        let _ = emit_thread(h,cmd,"message.updated",final_reply,"codex","",now)?
+        let last = emit_thread(h,cmd,"message.updated",final_reply,"codex","",now)?
+        run_sql(h,"CREATE TRIGGER reject_push BEFORE INSERT ON native_push_deliveries BEGIN SELECT RAISE(ABORT,'blocked'); END",[])?
+        let blocked: Option<()> = try collect_push(h,h,100)
+        assert blocked.is_none()
+        assert setting(h,"native-push-through","")?=="$completed"
+        assert first(h,"SELECT count(*) FROM push_events",[],"")?=="0"
+        run_sql(h,"DROP TRIGGER reject_push",[])?
+        init_push(h,"null")?
+        collect_push(h,h,101)?
+        assert setting(h,"native-push-through","")?=="$last"
+        assert first(h,"SELECT payload->>'$.tot.runId' FROM native_push_deliveries WHERE payload->>'$.tot.kind'='reply'",[],"")?=="r2"
+        let _ = emit_thread(h,cmd,"run.updated",new_run,"codex","",now)?
+        collect_push(h,h,102)?
+        assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="1"
+    }
+}
