@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
+- Large libraries open faster and stay responsive while Tot starts a reply, refreshes activity, or checks whether it can restart. Existing questions and worker results are preserved.
+
 - Restarting after an interrupted provider start skips unrelated history when there are no tools, partial replies or steering messages to close.
 - Tot skips unnecessary worker history checks while idle and waits longer before retrying a database resource limit.
 - Large chat histories load without holding up connection checks for linked computers.

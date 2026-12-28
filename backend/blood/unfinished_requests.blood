@@ -178,7 +178,7 @@ fn retained_status(host: Tx, work_id: str, run_status: str) -> str needs { SQLit
 
 priv fn session_requests(host: Tx, session: std.json.Value) -> Vec<str> needs { SQLite } fails { DbError } {
     let out: Vec<str> = Vec.new()
-    let rows = statement(host,r#"SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*'
+    let rows = statement(host,r#"SELECT value FROM settings WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
         AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'threadId'=?3 ORDER BY rowid"#,
         [attr(session,"id"),attr(session,"epoch"),attr(session,"threadId")])?
     defer { let _ = SQLite.finish(rows) }
@@ -321,7 +321,7 @@ fn settle_told_tasks(host: Tx, now: str) needs { SQLite } fails { DbError } {
 fn settle_finished_task_requests(host: Tx, now: str) needs { SQLite } fails { DbError, std.json.Bad } {
     let rows: Vec<str> = Vec.new()
     {
-        let stmt = prepare(host,r#"SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*'
+        let stmt = prepare(host,r#"SELECT value FROM settings WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
             AND value->>'status' IN ('pending','blocked') AND value->>'retained'=1 ORDER BY rowid"#)?
         defer { let _ = SQLite.finish(stmt) }
         while next_row(stmt)? { rows.push(column(stmt,0)?) }
@@ -433,7 +433,7 @@ fn recover_stranded_requests(host: Tx, tx: Tx, session: std.json.Value) needs { 
     let dispatching_keys: Vec<str> = Vec.new()
     let dispatching_vals: Vec<str> = Vec.new()
     {
-        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*'
+        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
             AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'phase'='dispatching'"#,
             [sid.clone(),epoch.clone()])?
         defer { let _ = SQLite.finish(stmt) }
@@ -460,9 +460,10 @@ fn recover_stranded_requests(host: Tx, tx: Tx, session: std.json.Value) needs { 
         }
     }
     if attr(session,"state") != "idle" || attr(session,"activeInputId") != "" { return }
-    let tracked = first(host,r#"SELECT coalesce(json_group_array(w.value),'[]') FROM settings s,json_each(s.value,'$.workIds') w
-        WHERE s.key GLOB 'chat-request-review:*' AND s.value->>'sessionId'=?1 AND s.value->>'epoch'=?2
-          AND s.value->>'phase'!='sent'"#,[sid.clone(),epoch.clone()],"[]")?
+    let tracked = first(host,r#"WITH outstanding AS (
+        SELECT value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;' AND value->>'sessionId'=?1
+          AND value->>'epoch'=?2 AND value->>'phase'!='sent')
+        SELECT coalesce(json_group_array(w.value),'[]') FROM outstanding s,json_each(s.value,'$.workIds') w"#,[sid.clone(),epoch.clone()],"[]")?
     for raw in session_requests(host,session)? {
         let row = std.json.decode<std.json.Value>(raw)?
         let work_id = attr(row,"workId")
@@ -510,7 +511,7 @@ fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, n
     let keys: Vec<str> = Vec.new()
     let vals: Vec<str> = Vec.new()
     {
-        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*'
+        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
             AND value->>'phase'='pending' AND value->>'sessionId'=?1 AND value->>'epoch'=?2 ORDER BY rowid"#,
             [sid.clone(),epoch.clone()])?
         defer { let _ = SQLite.finish(stmt) }
@@ -638,7 +639,7 @@ fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, n
         let other_keys: Vec<str> = Vec.new()
         let other_vals: Vec<str> = Vec.new()
         {
-            let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*'
+            let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
                 AND key!=?1 AND value->>'phase'='pending' AND value->>'sessionId'=?2 AND value->>'epoch'=?3"#,
                 [key.clone(),sid.clone(),epoch.clone()])?
             defer { let _ = SQLite.finish(stmt) }

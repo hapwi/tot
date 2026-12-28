@@ -91,8 +91,8 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
             FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?3->>'activeAttemptId' AND status='pending'"#,
             [now.clone(),native.clone(),run.clone()],"")?
         let node = first(tx,r#"SELECT json_set(payload_json,'$.status','running','$.startedAt',?1)
-            FROM orchestration_v2_projection_nodes WHERE node_id=?2->>'rootNodeId' AND run_id=?2->>'id' AND status='pending'"#,
-            [now.clone(),run.clone()],"")?
+            FROM orchestration_v2_projection_nodes WHERE node_id=?2 AND run_id=?3 AND status='pending'"#,
+            [now.clone(),scalar(tx,"SELECT ?->>'rootNodeId'",run,"")?,plan.run.clone()],"")?
         let attached = first(tx,r#"SELECT 1 FROM orchestration_v2_projection_provider_session_bindings
             WHERE provider_session_id=?1->>'id' AND thread_id=?2"#,[session.clone(),plan.thread.clone()],"")? != ""
         let event = if attached { "provider-session.updated" } else { "provider-session.attached" }
@@ -138,8 +138,8 @@ fn commit_provider_turn(db: u64, claim: EffectClaim, plan: CodexStart, native_tu
             FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?2->>'activeAttemptId' AND status='running'"#,
             [id.clone(),run.clone()],"")?
         let node = first(tx,r#"SELECT json_set(payload_json,'$.providerTurnId',?1)
-            FROM orchestration_v2_projection_nodes WHERE node_id=?2->>'rootNodeId' AND status='running'"#,
-            [id.clone(),run],"")?
+            FROM orchestration_v2_projection_nodes WHERE node_id=?2 AND status='running'"#,
+            [id.clone(),scalar(tx,"SELECT ?->>'rootNodeId'",run,"")?],"")?
         let _ = emit_thread(tx,cmd,"provider-turn.updated",turn,plan.instance,plan.driver,now)?
         let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?
         let _ = emit_thread(tx,cmd,"node.updated",node,plan.instance,"",now)?

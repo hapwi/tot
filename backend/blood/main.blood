@@ -758,6 +758,23 @@ priv fn close_handles(handles: Vec<u64>) needs { SQLite } {
     for handle in handles { let _ = SQLite.close(handle) }
 }
 
+// Prove the complete database once under the exclusive host lock. All
+// runtime writers see this same private store. Repeating the B-tree and
+// freelist walk on every other worker's WAL commit stalls the whole host.
+fn open_host_database(serve: bool) -> u64 needs { SQLite, std.sys.Fs } fails { std.sys.IoError } {
+    let checked = SQLite.open(PRIMARY_STORE)
+    if checked==0 || !serve { return checked }
+    defer { let _ = SQLite.close(checked) }
+    let identity = std.sys.Fs.lstat(PRIMARY_STORE)?.file_id()
+    if identity.is_none() { return 0 }
+    let db = SQLite.open_runtime()
+    if db==0 { return 0 }
+    let current = try std.sys.Fs.lstat(PRIMARY_STORE)
+    if current is .Ok(meta) && meta.file_id()==identity { return db }
+    let _ = SQLite.close(db)
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, SQLite.Blood, ServiceProcess, std.os.Libc } {
         try {
@@ -839,7 +856,7 @@ pub fn main() -> u8 {
                 if !bound { retire_split()? }
             }
             if archive=="1" && !std.sys.Fs.exists(PRIMARY_STORE)? { return 1u8 }
-            let db = SQLite.open(PRIMARY_STORE)
+            let db = open_host_database(!preparing && archive=="")?
             if db == 0 { return 1u8 }
             defer { let _ = SQLite.close(db) }
             {
@@ -953,7 +970,7 @@ pub fn main() -> u8 {
                 let slow_db: Vec<u64> = Vec.new()
                 defer close_handles(slow_db)
                 for _ in 0u64..(SLOW_WORKERS+1) {
-                    let handle = SQLite.open(PRIMARY_STORE)
+                    let handle = SQLite.open_runtime()
                     if handle==0 { fail DbError { code: 14 } }
                     slow_db.push(handle)
                     check_db(SQLite.exec(handle,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?

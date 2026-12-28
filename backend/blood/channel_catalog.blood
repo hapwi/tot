@@ -19,8 +19,8 @@ priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str) -> 
           ORDER BY ordinal DESC LIMIT 1
         ), reply AS (
           SELECT m.message_id FROM orchestration_v2_projection_messages m
-          JOIN tot_project_chat b ON b.thread_id=m.thread_id AND b.run_id=m.run_id
-          WHERE m.thread_id=?1 AND b.bot_id=?3 AND b.environment_id=?4 AND b.project_id=?2
+          WHERE m.thread_id=?1 AND m.run_id IN (SELECT run_id FROM tot_project_chat
+            WHERE thread_id=?1 AND bot_id=?3 AND environment_id=?4 AND project_id=?2)
             AND m.role='assistant' AND m.streaming=0 AND length(trim(m.payload_json->>'text'))>0
           ORDER BY m.updated_at DESC,m.rowid DESC LIMIT 1
         )
@@ -39,10 +39,11 @@ priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str) -> 
 
 priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, folder: str) -> str
     needs { SQLite } fails { DbError } {
+    let thread = scalar(host,"SELECT ?->>'threadId'",activity,"")?
     first(host,r#"WITH channel AS (
         SELECT ?1->>'id' project,?1->>'title' title,?1->>'$.repositoryIdentity.canonicalKey' repo,
           ?3->>'threadId' thread,?3->>'latestReplyId' reply,
-          (SELECT value FROM settings WHERE key='project-bot-model:'||?2) choice
+          nullif(?8,'') choice
     ) SELECT json_object('id',?2,'name',title,'projectId',project,'projectBot',json('true'),
         'selfSource',json(CASE WHEN repo='github.com/hapwi/tot' THEN 'true' ELSE 'false' END),
         'projectIdentity',json_object('folder',nullif(?5,''),'repository',repo),
@@ -56,11 +57,10 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
         'queued',json(coalesce(?3->'queued','false')),
         'threads',json(CASE WHEN thread IS NULL THEN '[]' ELSE json_array(json_object(
           'threadId',thread,'title','Main conversation','latestReplyId',reply,
-          'unread',json(CASE WHEN reply IS NOT NULL AND NOT EXISTS(SELECT 1 FROM settings
-            WHERE key='persona-read:'||?4||':'||thread AND value=json_quote(reply)) THEN 'true' ELSE 'false' END),
+          'unread',json(CASE WHEN reply IS NOT NULL AND ?4!=json_quote(reply) THEN 'true' ELSE 'false' END),
           'working',json(?3->'working'),'executing',json(?3->'working'))) END)) FROM channel"#,
-        [record.clone(),bot.clone(),activity.clone(),env.clone(),folder.clone(),
-         setting(host,"project-pins:$env","[]")?,setting(host,"project-message-recency:$env","{}")?],"")?
+        [record.clone(),bot.clone(),activity.clone(),setting(host,"persona-read:$env:$thread","")?,folder.clone(),
+         setting(host,"project-pins:$env","[]")?,setting(host,"project-message-recency:$env","{}")?,setting(host,"project-bot-model:$bot","")?],"")?
 }
 
 fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
@@ -95,14 +95,9 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool) -> h
     let inventory = channel_workers(host,tx,env,entries,root)?
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',(SELECT m.id FROM messages m
-          WHERE m.role='assistant' AND coalesce((SELECT value FROM settings WHERE key='message-source:'||m.id)->>'streaming',0)=0
-            AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
-                SELECT 1 FROM messages item
-                WHERE item.work_id=m.work_id AND item.text=m.text AND (SELECT value FROM settings WHERE key='message-source:'||item.id)->>'itemId' IS NOT NULL))
-          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),
+        '$.latestReplyId',(SELECT id FROM messages WHERE rowid=?6->>0),
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4),'$.groups',json(?5))"#,
-        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?)],"")?
+        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?),chat_positions(host,"null",1,true)?],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }

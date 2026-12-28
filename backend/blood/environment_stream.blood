@@ -52,8 +52,8 @@ priv fn remote_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns/10
 
 fn remote_slots(host: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
     first(host,r#"SELECT json_group_array(slot) FROM (SELECT r.value->>'slot' slot
-        FROM settings s JOIN json_each(s.value,'$.remotes') r JOIN settings a ON a.key='worker-stream-auth:'||(r.value->>'slot')
-        WHERE s.key='environment-registry' AND a.value->>'expiresAt'>cast(? AS integer)
+        FROM json_each((SELECT value FROM settings WHERE key='environment-registry'),'$.remotes') r
+        WHERE (SELECT value FROM settings WHERE key='worker-stream-auth:'||(r.value->>'slot'))->>'expiresAt'>cast(? AS integer)
         AND coalesce(r.value->>'historical',0)=0 AND r.value->>'label' IS NOT 'Previous T3 work'
         GROUP BY slot ORDER BY slot LIMIT 8)"#,["$now"],"[]")?
 }
@@ -143,7 +143,7 @@ priv fn open_remote(host: Tx, feed: RemoteFeed, slots: str)
 // by request id, rebuilding the subscriptions whenever their owners change.
 priv fn remote_lane(slot: str, slots: str)
     needs { SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    let db = SQLite.open(PRIMARY_STORE)
+    let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
     if SQLite.exec(db,"PRAGMA busy_timeout=3000")!=0 { return }
@@ -185,20 +185,20 @@ priv fn remote_lane(slot: str, slots: str)
 }
 
 fn expire_remote_grants(host: Tx, now: i64) needs { SQLite } fails { DbError } {
-    if scalar(host,"SELECT 1 FROM settings WHERE key GLOB 'worker-stream-auth:env-*' AND value->>'expiresAt'<=cast(? AS integer) LIMIT 1","$now","")?!="1" { return }
+    if scalar(host,"SELECT 1 FROM settings WHERE key>='worker-stream-auth:env-' AND key<'worker-stream-auth:env.' AND value->>'expiresAt'<=cast(? AS integer) LIMIT 1","$now","")?!="1" { return }
     transaction(host.db,true,|mut h: Tx| -> () {
         run_sql(h,r#"INSERT OR REPLACE INTO settings(key,value)
             SELECT replace(key,'worker-stream-auth:','worker-stream-state:'),
               json_object('phase','awaiting-pairing','reason','The worker read grant expired. Pair again to resume live updates.','observedAt',?1)
-            FROM settings WHERE key GLOB 'worker-stream-auth:env-*' AND value->>'expiresAt'<=cast(?2 AS integer)"#,[iso_ms(now),"$now"])?
-        run_sql(h,"DELETE FROM settings WHERE key GLOB 'worker-stream-auth:env-*' AND value->>'expiresAt'<=cast(? AS integer)",["$now"])?
+            FROM settings WHERE key>='worker-stream-auth:env-' AND key<'worker-stream-auth:env.' AND value->>'expiresAt'<=cast(?2 AS integer)"#,[iso_ms(now),"$now"])?
+        run_sql(h,"DELETE FROM settings WHERE key>='worker-stream-auth:env-' AND key<'worker-stream-auth:env.' AND value->>'expiresAt'<=cast(? AS integer)",["$now"])?
     })?
 }
 
 fn serve_environment_streams()
     needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
-    let db = SQLite.open(PRIMARY_STORE)
+    let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
     if SQLite.exec(db,"PRAGMA busy_timeout=3000")!=0 { return }

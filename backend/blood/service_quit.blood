@@ -28,14 +28,60 @@ fn native_idle(tx: Tx, instance: str, runs: str="[]") -> bool needs { SQLite } f
         OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')
             AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
                 'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))"#,[runs.clone()],"")? != "" { return false }
-    for table in ["orchestration_v2_projection_subagents","orchestration_v2_projection_runtime_requests"] {
-        if scalar(tx,"SELECT 1 FROM sqlite_schema WHERE name=?",table,"")? == "" { continue }
-        let condition = if table=="orchestration_v2_projection_subagents" {
-            "status NOT IN ('completed','failed','interrupted','cancelled','rolled_back')"
-        } else { "status='pending'" }
-        if first(tx,"SELECT 1 FROM $table WHERE $condition LIMIT 1",[],"")? != "" { return false }
+    !legacy_work_pending(tx)?
+}
+
+// Imported app-owned children have their own durable threads. Only disregard
+// a stale parent marker when both sides can be proved finished. Likewise,
+// message-backed questions survive a restart without a provider callback.
+// Never resolve a request or infer completion from a missing link.
+fn legacy_work_pending(tx: Tx) -> bool needs { SQLite } fails { DbError } {
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE name='orchestration_v2_projection_subagents'",[],"")? != "" {
+        let rows = prepare(tx,r#"SELECT thread_id,coalesce(run_id,''),coalesce(child_thread_id,''),
+                CASE WHEN origin='app_owned' AND status IN ('pending','running','waiting') THEN 1 ELSE 0 END
+            FROM orchestration_v2_projection_subagents
+            WHERE status NOT IN ('completed','failed','interrupted','cancelled','rolled_back')"#)?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let parent = column(rows,0)?
+            let child = column(rows,2)?
+            if child=="" || column(rows,3)?!="1" || !finished_run(tx,parent,column(rows,1)?)? { return true }
+            if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads
+                WHERE thread_id=?1 AND payload_json->>'$.lineage.parentThreadId'=?2
+                  AND payload_json->>'$.lineage.relationshipToParent'='subagent' AND payload_json->>'activeRunId' IS NULL
+                  AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1)
+                  AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
+                    AND status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))"#,[child,parent],"")? != "1" { return true }
+        }
     }
-    true
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE name='orchestration_v2_projection_runtime_requests'",[],"")? == "" { return false }
+    let requests = prepare(tx,r#"SELECT thread_id,coalesce(provider_turn_id,''),node_id,runtime_request_id,
+        CASE WHEN kind='user_input' AND payload_json->>'$.responseCapability.type'='message' THEN 1 ELSE 0 END
+        FROM orchestration_v2_projection_runtime_requests WHERE status='pending'"#)?
+    defer { let _ = SQLite.finish(requests) }
+    while next_row(requests)? {
+        let thread = column(requests,0)?
+        let turn = column(requests,1)?
+        if turn=="" || column(requests,4)?!="1" { return true }
+        let attempt = first(tx,r#"SELECT run_attempt_id FROM orchestration_v2_projection_provider_turns
+            WHERE provider_turn_id=?1 AND thread_id=?2 AND run_attempt_id IS NOT NULL AND completed_at IS NOT NULL
+              AND status IN ('completed','failed','interrupted','cancelled','rolled_back')"#,[turn.clone(),thread.clone()],"")?
+        if attempt=="" { return true }
+        let run = first(tx,r#"SELECT run_id FROM orchestration_v2_projection_run_attempts
+            WHERE attempt_id=?1 AND thread_id=?2 AND status IN ('completed','failed','interrupted','cancelled','rolled_back')
+              AND provider_thread_id=(SELECT provider_thread_id FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?3)"#,
+            [attempt,thread.clone(),turn.clone()],"")?
+        if !finished_run(tx,thread,run)? || first(tx,r#"SELECT 1 FROM orchestration_v2_projection_nodes
+            WHERE node_id=?1 AND runtime_request_id=?2 AND thread_id=?3 AND provider_turn_id=?4 AND run_id=?5"#,
+            [column(requests,2)?,column(requests,3)?,thread,turn,run],"")? != "1" { return true }
+    }
+    false
+}
+
+priv fn finished_run(tx: Tx, thread: str, run: str) -> bool needs { SQLite } fails { DbError } {
+    run!="" && first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs WHERE run_id=?1 AND thread_id=?2
+        AND completed_at IS NOT NULL AND status IN ('completed','failed','interrupted','cancelled','rolled_back')"#,
+        [run.clone(),thread.clone()],"")?=="1"
 }
 
 enum LeaseInput { Eof, Supervisor, DevReload }

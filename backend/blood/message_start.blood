@@ -173,10 +173,11 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
 
 fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { DbError } {
     run_sql(tx,r#"INSERT INTO tot_codex_starts(effect_id,thread_id,run_id,attempt_id)
+        WITH starts AS (
+            SELECT effect_id,thread_id,payload_json->>'runId' run_id FROM orchestration_v2_effect_outbox
+            WHERE command_id=? AND thread_id=? AND effect_type='provider-turn.start')
         SELECT e.effect_id,r.thread_id,r.run_id,r.payload_json->>'activeAttemptId'
-        FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_runs r
-        ON r.run_id=e.payload_json->>'runId' AND r.thread_id=e.thread_id
-        WHERE e.command_id=? AND e.thread_id=? AND e.effect_type='provider-turn.start'"#,[key.clone(),thread.clone()])?
+        FROM starts e JOIN orchestration_v2_projection_runs r ON r.run_id=e.run_id AND r.thread_id=e.thread_id"#,[key.clone(),thread.clone()])?
 }
 
 // Continuations require a settled predecessor on the same workspace and
@@ -187,14 +188,14 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
     first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',
           (SELECT CASE WHEN ?8='' THEN max(ordinal)+1 ELSE max(ordinal) FILTER (WHERE run_id=?8 AND status='queued') END
            FROM orchestration_v2_projection_runs WHERE thread_id=?1),'$.updatedAt',?6)
-        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_provider_threads p
+        FROM (SELECT * FROM orchestration_v2_projection_threads WHERE thread_id=?1) t JOIN (SELECT * FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?3) p
           ON p.thread_id=t.thread_id AND p.provider_thread_id=t.active_provider_thread_id
-        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.provider_thread_id=p.provider_thread_id
-        JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id
+        JOIN (SELECT * FROM orchestration_v2_projection_runs WHERE run_id=?2) r ON r.thread_id=t.thread_id AND r.provider_thread_id=p.provider_thread_id
+        JOIN (SELECT * FROM orchestration_v2_projection_run_attempts WHERE run_id=?2) a ON a.thread_id=t.thread_id AND a.run_id=r.run_id
           AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.provider_thread_id=p.provider_thread_id
           AND a.status=?7 AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
-        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.run_id=r.run_id AND s.thread_id=t.thread_id
-        LEFT JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
+        JOIN (SELECT * FROM orchestration_v2_projection_checkpoint_scopes WHERE run_id=?2) s ON s.run_id=r.run_id AND s.thread_id=t.thread_id
+        LEFT JOIN (SELECT * FROM orchestration_v2_projection_checkpoints WHERE run_id=?2) c ON c.checkpoint_id=r.payload_json->>'checkpointId'
           AND c.scope_id=s.scope_id AND c.thread_id=t.thread_id AND c.run_id=r.run_id
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status=?7 AND p.provider_thread_id=?3
           AND (c.checkpoint_id IS NOT NULL OR (?9='true' AND r.status='interrupted'

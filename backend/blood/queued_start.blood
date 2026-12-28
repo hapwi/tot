@@ -4,22 +4,22 @@ namespace tot
 // head blocks delivery, including later entries that would otherwise be ready.
 fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let data = first(tx,r#"WITH next AS (
+    let queued = r#"next AS (
         SELECT * FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued'
         ORDER BY coalesce(payload_json->>'queuePosition',ordinal),ordinal LIMIT 1
-    )
-    SELECT json_object('run',json_set(q.payload_json,'$.status','starting','$.queuePosition',NULL),
+    ), "#
+    let messages = "SELECT * FROM orchestration_v2_projection_messages WHERE run_id=(SELECT run_id FROM next)"
+    let data = first(tx,turn_inputs(messages,r#"SELECT json_object('run',json_set(q.payload_json,'$.status','starting','$.queuePosition',NULL),
         'node',json_set(n.payload_json,'$.checkpointScopeId',?3),'message',json(m.payload_json))
     FROM next q JOIN tot_codex_queue l USING(run_id,thread_id)
     JOIN orchestration_v2_projection_threads t USING(thread_id)
     JOIN projection_projects p ON p.project_id=t.project_id
-    JOIN orchestration_v2_projection_nodes n ON n.run_id=q.run_id AND n.thread_id=t.thread_id
+    JOIN (SELECT * FROM orchestration_v2_projection_nodes WHERE run_id=(SELECT run_id FROM next)) n ON n.run_id=q.run_id AND n.thread_id=t.thread_id
         AND n.node_id=q.payload_json->>'rootNodeId' AND n.status='pending'
     JOIN orchestration_v2_projection_run_attempts a ON a.run_id=q.run_id AND a.thread_id=t.thread_id
         AND a.attempt_id=q.payload_json->>'activeAttemptId' AND a.status='pending'
-    JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=q.run_id
+    JOIN checked_messages m ON m.thread_id=t.thread_id AND m.run_id=q.run_id
         AND m.message_id=l.message_id AND m.message_id=q.payload_json->>'userMessageId' AND m.node_id=n.node_id
-    JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
     WHERE ?2->>'id'=(SELECT x.run_id FROM orchestration_v2_projection_runs x
             WHERE x.thread_id=t.thread_id AND x.status!='queued'
               AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
@@ -33,14 +33,14 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
         AND t.runtime_mode=l.runtime_mode AND t.interaction_mode=l.interaction_mode
         AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
             WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
-        AND m.payload_json->>'createdBy'='user' AND (ctx_ok.ok OR EXISTS (
+        AND m.payload_json->>'createdBy'='user' AND (m.context_ok OR EXISTS (
             SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.project_id=t.project_id
               AND b.run_id=q.run_id AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)))
         AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
         AND m.payload_json->>'senderThreadId' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
         AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
             AND (r.status IN ('preparing','starting','running','waiting')
-                OR (r.status='queued' AND r.payload_json->>'queueHeld'=1)))"#,
+                OR (r.status='queued' AND r.payload_json->>'queueHeld'=1)))"#,false,queued),
         [thread.clone(),prior.run.clone(),prior.scope.clone(),prior.cwd.clone()],"")?
     if data == "" { return }
     let value = std.json.decode<std.json.Value>(data)?

@@ -4,6 +4,7 @@ namespace tot
 // between the reactor and worker tasks, while each transaction has one owner.
 shareable service SQLite {
     fn open(path: str) -> u64;
+    fn open_runtime() -> u64;
     fn open_nowait(path: str) -> (i32,u64);
     fn open_source(path: str) -> u64;
     fn backup(source: u64, target: str) -> i32;
@@ -37,23 +38,25 @@ priv fn db_status(rc: i32) -> i32 {
     rc
 }
 
-priv fn open_database(path: str, mode: u32, wait: bool) -> (i32,u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn open_database(path: str, mode: u32, wait: bool, local: bool=false) -> (i32,u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if path != ":memory:" {
         match try std.sys.Fs.lstat(path) {
             .Ok(meta) => if meta.kind!=.File { return (14,0) },
             .Err(e) => {
-                if mode!=bsqlite.ABI_WRITER || !(e.kind is .NotFound) { return (14,0) }
+                if local || mode!=bsqlite.ABI_WRITER || !(e.kind is .NotFound) { return (14,0) }
                 let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.ReadWriteCreateNoFollow,384u32) else { return (14,0) }
                 std.sys.Fs.close_quiet(move fd)
             }
         }
     }
-    let (code,db) = bsqlite.connect(path,mode,wait)
+    let (code,db) = bsqlite.connect(path,mode,wait,local)
     (db_status(code),db)
 }
 
 layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn open(path: str) -> u64 { open_database(path,bsqlite.ABI_WRITER,true).1 }
+    // Only for the primary store after startup admission under the host lock.
+    fn open_runtime() -> u64 { open_database(PRIMARY_STORE,bsqlite.ABI_WRITER,true,true).1 }
     fn open_nowait(path: str) -> (i32,u64) { open_database(path,bsqlite.ABI_WRITER,false) }
     fn open_source(path: str) -> u64 { open_database(path,bsqlite.ABI_READER,true).1 }
     fn backup(source: u64, target: str) -> i32 {

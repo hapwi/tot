@@ -1,0 +1,65 @@
+namespace bsqlite
+
+// Tot joins a small set of rows to settings by a composed key. The normal
+// join planner recognizes column = column. Materializing the whole settings
+// table once per other join can exhaust the query budget before the first row.
+@derive(Copy)
+priv enum TextProbe { Literal(ExprId), Computed(ExprId) }
+
+priv fn outer_key_part(q: Query, e: ExprId, start: u64) -> bool {
+    match q.exprs[e.raw].kind {
+        .Lit(_) => true,
+        .Col(c) => c.to_u64()<start,
+        .Bin(b) if b.op==OP_CONCAT || b.op==OP_ARROW || b.op==OP_ARROW2 =>
+            outer_key_part(q,b.lhs,start) && outer_key_part(q,b.rhs,start),
+        _ => false,
+    }
+}
+
+// Only the leading equality can drive this lookup. Keep the full ON clause
+// for the candidate, including additional filters and LEFT JOIN null padding.
+priv fn text_probe(q: Query, t: TableRef, schema: Schema, table_id: Option<u64>, source: u64, start: u64)
+    -> Option<JoinStep> fails { Error } {
+    let .Some(ti) = table_id else { return .None }
+    let table = schema.tables[ti]
+    if table.name!="settings" { return .None }
+    let .Some(on) = q.sources[source].on else { return .None }
+    let e = on
+    while q.exprs[e.raw].kind is .And(first,_) { e = first }
+    let (col,probe) = if as_col_lit_cmp(q,t,e) is .Some(c) {
+        if c.op!=CMP_EQ || !(c.coll is .Binary) || !is_text(c.lit) { return .None }
+        (c.col,TextProbe.Literal(e))
+    } else {
+        let .Bin(b) = q.exprs[e.raw].kind else { return .None }
+        if b.op!=CMP_EQ || !(comparison_coll(q,b.lhs,b.rhs) is .Binary) { return .None }
+        let .Col(c) = q.exprs[b.lhs.raw].kind else { return .None }
+        let .Bin(key) = q.exprs[b.rhs.raw].kind else { return .None }
+        if key.op!=OP_CONCAT || !outer_key_part(q,b.rhs,start) { return .None }
+        (c,TextProbe.Computed(b.rhs))
+    }
+    if col.to_u64()<start || col.to_u64()>=t.cols.len || t.cols[col].source.to_u64()!=source ||
+       !(t.cols[col].affinity is .Text) { return .None }
+    let keys = [JoinKey { left: 0, right: col-start.to_u32(), coll: .Binary,
+        mode: .Direct, matched: e, can_strip: false }]
+    let .Some(pm) = find_best_join_probe(schema,table,q.sources[source].hint,keys) else { return .None }
+    if !(pm.target is .Index { unique_full: true, .. }) { return .None }
+    let .Some(ip) = build_index_probe(schema,ti,table,keys,pm)? else { return .None }
+    ip.text_key = .Some(probe)
+    .Some(JoinStep.ProbeIndex(move ip,.All))
+}
+
+priv fn computed_probe_value(q: Query,t: TableRef,tuple: Tuple,probe: TextProbe,cap: u64,
+    mut tmp: std.bytes.Bytes,mut key_buf: std.bytes.Bytes) -> Option<Val> fails { Error } {
+    tmp.clear()
+    let row = tuple_view(tuple,t,[])
+    let v = match probe {
+        .Literal(e) => (as_col_lit_cmp(q,t,e) ?? fail Error.Corrupt).lit,
+        .Computed(e) => eval_expr(q,row,e,mut tmp)?,
+    }
+    if v is .Null { return .None }
+    if !is_text(v) { fail Error.Corrupt }
+    let data = val_bytes(v,row.buf(q,tmp))
+    if data.len>cap { fail Error.ResourceLimit }
+    key_buf.push_bytes(data)
+    .Some(byte_value(true,0,data.len.to_u32(),.Literals))
+}

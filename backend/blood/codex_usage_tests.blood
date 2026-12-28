@@ -195,6 +195,10 @@ test "run-usage sync is idempotent, recovers across restarts, and preserves exte
             ('turn-ext','ext-thread','pt-ext','n-ext','a-ext',1,'completed',?1,?1,
                 '{"id":"turn-ext","turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":888,"outputTokens":88,"hasSubagents":false}}')"#, [now.clone()])?
 
+        sync_run_usage(host, tx, "tot-chat:s1", r#"["other"]"#)?
+        assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "2"
+        sync_run_usage(host, tx, "tot-chat:s1", r#"["r-main"]"#)?
+        assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "3"
         sync_run_usage(host, tx, "")?
         // 3 local turns + 2 seeded receipts = 5 total (external thread and subagent provider thread excluded).
         assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "5"

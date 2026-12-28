@@ -27,19 +27,24 @@ fn flight_items(host: Tx, tx: Tx, env: str, routes: str, controls: bool) -> str
     let tasks = flight_tasks(host,pending)?
     // Unbound plan entries have no worker. Only checks and deferred
     // entries need attention. Stopped work stays in its original controls.
-    let rows = statement(host,r#"WITH tasks(item,title) AS (
+    let rows = statement(host,r#"WITH plan AS (
+        SELECT value,(SELECT value->>'title' FROM settings WHERE key='task-title:ordered:'||(i.value->>'id')) title
+        FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items') i
+        WHERE coalesce(i.value->>'workId','')='' AND i.value->>'gate' IN ('check','deferred')
+    ), tasks(item,title) AS (
         SELECT value,NULL FROM json_each(?1)
         UNION ALL
-        SELECT json_object('id','ordered:'||(i.value->>'id'),'title',t.value->>'title',
+        SELECT json_object('id','ordered:'||(i.value->>'id'),'title',i.title,
             'projectId',i.value->>'$.projectIds[0]','state','held',
             'label',CASE i.value->>'gate' WHEN 'check' THEN 'Asks before starting' ELSE 'On hold' END,
             'next',CASE WHEN i.value->>'gate'='deferred' THEN 'Waiting for you to resume it' END,
             'isWorking',json('false'),'blocked',json('false'),'workIds',json('[]'),'threads',json('[]')),
-            CASE WHEN t.value->>'title' IS NULL THEN coalesce(i.value->>'title','') END
-        FROM settings s JOIN json_each(s.value,'$.items') i
-        LEFT JOIN settings t ON t.key='task-title:ordered:'||(i.value->>'id')
-        WHERE s.key='ordered-work' AND coalesce(i.value->>'workId','')='' AND i.value->>'gate' IN ('check','deferred'))
-        SELECT item,coalesce(title,''),item->>'id' FROM tasks ORDER BY CASE item->>'state'
+            CASE WHEN i.title IS NULL THEN coalesce(i.value->>'title','') END
+        FROM plan i)
+        SELECT item,coalesce(title,''),item->>'id' FROM tasks
+        WHERE item->>'state' IN ('held','blocked','budget-wait','ready-to-test')
+           OR item->>'blocked'=1 OR item->>'isWorking'=1
+        ORDER BY CASE item->>'state'
             WHEN 'working' THEN 0 WHEN 'checking' THEN 1 WHEN 'needs-input' THEN 2 WHEN 'budget-wait' THEN 3
             WHEN 'queued' THEN 4 WHEN 'blocked' THEN 5 WHEN 'failed' THEN 6 WHEN 'partial' THEN 7
             WHEN 'ready-to-test' THEN 8 ELSE 9 END,item->>'updatedAt' DESC"#,[tasks])?

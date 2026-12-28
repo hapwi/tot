@@ -2,53 +2,64 @@ namespace tot
 
 // Match request-owner.ts's single-hop precedence, including associations
 // recorded before a provider accepted the work. Store.all("work") uses row order.
-const TASK_WORK: str = r#"WITH owned AS (
-    SELECT w.rowid position,w.* FROM work w
-    LEFT JOIN settings g ON g.key='work-goal:'||w.id
-    LEFT JOIN settings o ON o.key='request-owner:'||w.id
-    LEFT JOIN settings a ON a.key='request-association:'||w.id
-    WHERE coalesce(g.value->>'$',o.value->>'ownerRequestId',a.value->>'$',w.id)=?1
+const TASK_CANDIDATES: str = r#"WITH candidates(id) AS (
+    SELECT ?1
+    UNION SELECT substr(key,11) FROM settings WHERE key>='work-goal:' AND key<'work-goal;' AND value->>'$'=?1
+    UNION SELECT substr(key,15) FROM settings WHERE key>='request-owner:' AND key<'request-owner;' AND value->>'ownerRequestId'=?1
+    UNION SELECT substr(key,21) FROM settings WHERE key>='request-association:' AND key<'request-association;' AND value->>'$'=?1
+)"#
+
+const TASK_WORK: str = r#", owned AS (
+    SELECT w.rowid position,w.*,(SELECT value FROM settings WHERE key='workers:'||w.id) assignments
+    FROM candidates k JOIN work w ON w.id=k.id
+    WHERE coalesce((SELECT value->>'$' FROM settings WHERE key='work-goal:'||w.id),
+        (SELECT value->>'ownerRequestId' FROM settings WHERE key='request-owner:'||w.id),
+        (SELECT value->>'$' FROM settings WHERE key='request-association:'||w.id),w.id)=?1
 )"#
 
 fn task_rows(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
     let rows = r#"SELECT json_group_array(json_object('id',id,'project_id',project_id) ORDER BY position)
         FROM owned"#
-    scalar(host,"$TASK_WORK $rows",id,"[]")?
+    scalar(host,"$TASK_CANDIDATES$TASK_WORK $rows",id,"[]")?
 }
 
 // Accepted private research follows the matching session and child identity.
 // Its scope includes the child thread but no run ID. A retained request alone
 // neither starts work nor adds another worker to the scope.
-priv const TASK_WORKERS: str = r#", workers AS (
+priv const TASK_WORKERS: str = r#", related AS (
+    SELECT key,value FROM settings WHERE key>='chat-child-receipt:' AND key<'chat-child-receipt;'
+      AND value->>'accepted'=1 AND value->>'sourceWorkId' IN (SELECT id FROM owned)
+), receipts AS (
+    SELECT key,value,(SELECT value FROM settings WHERE key='chat-session:'||(r.value->>'sessionId')) session,
+        (SELECT value FROM settings WHERE key='chat-native-child:'||(r.value->>'sessionId')||':'||(r.value->>'taskId')) child
+    FROM related r
+), workers AS (
     SELECT w.id work_id,0 source,j.key position,j.value->>'status' status,
         json_array(j.value->>'environmentId',j.value->>'threadId',j.value->>'runId') identity
-    FROM owned w JOIN settings s ON s.key='workers:'||w.id,json_each(s.value) j
+    FROM owned w,json_each(w.assignments) j
     UNION ALL
-    SELECT w.id,1,r.key,coalesce(c.value->>'status',r.value->>'$.result.structuredContent.status',
+    SELECT w.id,1,r.key,coalesce(r.child->>'status',r.value->>'$.result.structuredContent.status',
         CASE WHEN json_type(r.value,'$.projectionResult') IS NULL THEN 'queued' ELSE 'completed' END),
         json_array(r.value->>'environmentId',r.value->>'childThreadId')
-    FROM settings r JOIN owned w ON w.id=r.value->>'sourceWorkId'
-    JOIN settings s ON s.key='chat-session:'||(r.value->>'sessionId')
-        AND s.value->>'environmentId'=r.value->>'environmentId' AND s.value->>'threadId'=r.value->>'threadId'
-    LEFT JOIN settings c ON c.key='chat-native-child:'||(r.value->>'sessionId')||':'||(r.value->>'taskId')
-    WHERE r.key GLOB 'chat-child-receipt:*' AND r.value->>'accepted'=1
-      AND (c.key IS NULL OR (c.value->>'id'=r.value->>'taskId'
-        AND c.value->>'environmentId'=r.value->>'environmentId' AND c.value->>'threadId'=r.value->>'threadId'))
+    FROM receipts r JOIN owned w ON w.id=r.value->>'sourceWorkId'
+    WHERE r.session->>'environmentId'=r.value->>'environmentId' AND r.session->>'threadId'=r.value->>'threadId'
+      AND (r.child IS NULL OR (r.child->>'id'=r.value->>'taskId'
+        AND r.child->>'environmentId'=r.value->>'environmentId' AND r.child->>'threadId'=r.value->>'threadId'))
 )"#
 
 fn task_live(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
     let live = "SELECT 1 FROM workers WHERE status IN ('preparing','queued','starting','running','waiting') LIMIT 1"
-    scalar(host,"$TASK_WORK $TASK_WORKERS $live",id,"")? == "1"
+    scalar(host,"$TASK_CANDIDATES$TASK_WORK $TASK_WORKERS $live",id,"")? == "1"
 }
 
 fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
     // The nested array layout and item order are part of persisted receipt hashes.
     let scope = r#", included AS (
-        SELECT w.* FROM owned w LEFT JOIN settings k ON k.key='work-kind:'||w.id
-        WHERE coalesce(k.value->>'$','') NOT GLOB '*control'
+        SELECT w.* FROM owned w
+        WHERE coalesce((SELECT value->>'$' FROM settings WHERE key='work-kind:'||w.id),'') NOT GLOB '*control'
     ), plan AS (
-        SELECT j.value FROM settings s,json_each(s.value,'$.items') j WHERE s.key='ordered-work'
-        AND CASE WHEN ?1 GLOB 'ordered:*' THEN 'ordered:'||(j.value->>'id')=?1
+        SELECT j.value FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items') j
+        WHERE CASE WHEN ?1 GLOB 'ordered:*' THEN 'ordered:'||(j.value->>'id')=?1
             ELSE j.value->>'workId'!='' AND j.value->>'workId' IN (SELECT id FROM included) END
         ORDER BY j.key
     )
@@ -58,7 +69,7 @@ fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
         FROM (SELECT * FROM included ORDER BY position) w)),
         json((SELECT json_group_array(json_array(value->>'id',value->>'request',value->>'finishCriteria',
             value->>'completion',value->>'revision')) FROM plan)))"#
-    digest(scalar(host,"$TASK_WORK $TASK_WORKERS $scope",id,"")?)
+    digest(scalar(host,"$TASK_CANDIDATES$TASK_WORK $TASK_WORKERS $scope",id,"")?)
 }
 
 priv fn valid_task_receipt(host: Tx, id: str, key: str) -> bool needs { SQLite } fails { DbError } {

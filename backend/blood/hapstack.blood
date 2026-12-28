@@ -364,7 +364,7 @@ fn check_hapstack(host: Tx, only_when_due: bool) -> bool
 
 // Quiet upkeep that must not hold up a request or a turn.
 fn serve_upkeep() needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
-    let db = SQLite.open(PRIMARY_STORE)
+    let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
     if (try check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))) is .Err(_) { return }
