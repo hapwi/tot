@@ -81,8 +81,13 @@ pub fn settings_projects_body<S: 'static>(
         return project_detail_body(s, project, write, c, body, marks, can_manage);
     }
     let can_group = projects.is_some_and(|entries| entries.iter().filter(|p| !p.id.starts_with("tot-group:")).nth(1).is_some());
+    let summary = match projects.map_or(0, <[_]>::len) {
+        0 => "Folders on this host".to_owned(),
+        1 => "1 project on this host".to_owned(),
+        count => format!("{count} projects on this host"),
+    };
     body = body.child(page_toolbar(
-        &count_note(projects.map_or(0, <[_]>::len), "project", "projects", "Folders on this host that Tot can work in."),
+        &summary,
         row().items_center().gap(6.).flex_wrap()
             .child(super::ui::refresh_button("projects-refresh", "Refresh projects", busy, c,
                 move |root: &mut S| write(root).request_projects_load()))
@@ -582,7 +587,7 @@ pub fn settings_personas_body<S: 'static>(
             }));
     }
     body = body.child(page_toolbar(&count_note(count, "persona", "personas",
-        "Specialized agents you can call by name in chat."), actions, c));
+        "Call them by name in chat."), actions, c));
 
     let form = form_open.then(|| persona_form(s, write, c, narrow, busy, can_write));
     if editing.is_none() && let Some(form) = form.clone() {

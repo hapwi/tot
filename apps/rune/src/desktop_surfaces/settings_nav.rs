@@ -132,7 +132,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     #[cfg(not(target_os = "ios"))]
     setting(SettingsTab::General, "Remove filler words", "settings-dictation-cleanup", "dictation voice um uh", Nothing),
     setting(SettingsTab::Appearance, "Color mode", "appearance-mode-system", "dark mode light mode colour system", Nothing),
-    setting(SettingsTab::Appearance, "Save theme changes to", "appearance-target-device", "theme location sync device", Nothing),
+    setting(SettingsTab::Appearance, "Theme sync", "appearance-target-device", "save theme changes to location sync device", Nothing),
     setting(SettingsTab::Appearance, "Animate the Tot orb", "settings-motion-toggle", "reduced motion animation", SettingsAccess),
     #[cfg(not(target_os = "ios"))]
     setting(SettingsTab::Appearance, "Interface font", "appearance-font-OpenMono", "ui font fonts typography", Nothing),

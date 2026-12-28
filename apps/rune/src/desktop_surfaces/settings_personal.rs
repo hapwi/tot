@@ -128,7 +128,7 @@ pub fn settings_appearance_body<S: 'static>(
             "appearance-reset-device".into(), "Use host theme", false, false, c,
             move |root: &mut S| write(root).clear_device_override(),
         )))
-        .child(segment_track("appearance-target", c).label("Save theme changes to")
+        .child(segment_track("appearance-target", c).label("Theme sync")
             .child(segment(
                 "appearance-target-host".into(), "All devices", !device, !can_write_host, c,
                 move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Host),
@@ -142,9 +142,9 @@ pub fn settings_appearance_body<S: 'static>(
         move |root: &mut S| write(root).toggle_motion(),
     );
     body = body.child(settings_section("Display", None, None, settings_card([
-        card_row(preference_row("Color mode", "System follows your device’s light or dark setting.", modes, narrow, c)),
-        card_row(preference_row("Save theme changes to", if can_write_host {
-            "Sync the color mode and theme through your host, or keep them here."
+        card_row(preference_row("Color mode", "System follows your device.", modes, narrow, c)),
+        card_row(preference_row("Theme sync", if can_write_host {
+            "Choose where to apply the theme and color mode."
         } else {
             "This connection can only change the theme on this device."
         }, target, narrow, c)),
@@ -176,7 +176,7 @@ pub fn settings_appearance_body<S: 'static>(
             })).px(6.).grow(1.));
         }
         let card = settings_group(
-            col().key(format!("theme-row-{}", theme.id)).w(208.).min_w(208.).grow(1.).padding(10.).gap(9.)
+            col().key(format!("theme-row-{}", theme.id)).w(196.).min_w(196.).grow(1.).padding(10.).gap(9.)
                 .child(row().w_full().gap(6.).child(palette_preview(&theme.light)).child(palette_preview(&theme.dark)))
                 .child(txt(&theme.label, LABEL, c.text).key("theme-name").w_full().px(2.).wrap())
                 .child(choices),
@@ -186,7 +186,7 @@ pub fn settings_appearance_body<S: 'static>(
             card.border(1., c.text.alpha(0.34))
         } else { card });
     }
-    body = body.child(settings_section("Themes", Some("Use one theme throughout, or a different one for light and dark mode."),
+    body = body.child(settings_section("Themes", Some("Choose a theme for each mode or use one for both."),
         None, gallery, c));
 
     #[cfg(not(target_os = "ios"))]
@@ -273,7 +273,7 @@ fn dictation_preference<S: 'static>(
         card_row(model),
         card_row(preference_row(
             "Record audio for models",
-            "On supported models, uploads the recording as a draft attachment so tone and pacing come through.",
+            "Upload the recording as a draft attachment for models that accept audio.",
             toggle_pill("settings-record-audio", "Record audio for models", record_audio,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
@@ -287,7 +287,7 @@ fn dictation_preference<S: 'static>(
         )),
         card_row(preference_row(
             "Remove filler words",
-            "Leaves out pauses like “um” and “uh” from English dictation.",
+            "Skip “um” and “uh” in English dictation.",
             toggle_pill("settings-dictation-cleanup", "Remove filler words", state.cleanup,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
@@ -355,15 +355,15 @@ fn identity_row<S: 'static>(
     field: IdentityField, s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState,
     narrow: bool, c: &ThemeColors,
 ) -> El {
-    let (key, save_key, cancel_key, title, desc, edit, saved, limit, valid, busy) = match field {
+    let (key, save_key, cancel_key, title, edit, saved, limit, valid, busy) = match field {
         IdentityField::Owner => (
             "settings-owner-name", "settings-save-owner-name", "settings-cancel-owner-name", "Your name",
-            "What Tot calls you.", &s.owner_name_edit, s.owner_name_saved.as_deref().unwrap_or(""), 80,
+            &s.owner_name_edit, s.owner_name_saved.as_deref().unwrap_or(""), 80,
             valid_owner_name(&s.owner_name_edit.text), s.owner_save.is_pending(),
         ),
         IdentityField::Assistant => (
             "settings-nickname", "settings-save-nickname", "settings-cancel-nickname", "Assistant name",
-            "Shown in the main chat.", &s.nickname_edit, s.host_prefs.nickname.as_str(), 32,
+            &s.nickname_edit, s.host_prefs.nickname.as_str(), 32,
             valid_bot_name(&s.nickname_edit.text), s.prefs_writing,
         ),
     };
@@ -403,7 +403,7 @@ fn identity_row<S: 'static>(
     } else {
         control = control.child(row().w_full().child(input));
     }
-    card_row(preference_row(title, desc, if narrow { control } else { control.w(280.) }, narrow, c))
+    card_row(preference_row(title, "", if narrow { control } else { control.w(280.) }, narrow, c))
 }
 
 pub fn settings_general_body<S: 'static>(
@@ -442,11 +442,11 @@ pub fn settings_general_body<S: 'static>(
             "settings-detailed-replies", s.host_prefs.detailed_replies, DesktopSurfacesState::toggle_detailed_replies,
         ),
         toggle_row(
-            "Progress updates", "Hear from Tot while background work is still running.",
+            "Progress updates", "Show updates while Tot works.",
             "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
         ),
         toggle_row(
-            "Suggested replies", "Offer a follow-up in an empty composer. Tab inserts it; Escape dismisses it.",
+            "Suggested replies", "Press Tab to accept or Esc to dismiss.",
             "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
         ),
     ], c), c));
@@ -455,11 +455,11 @@ pub fn settings_general_body<S: 'static>(
     let valid = instructions_len <= 6000;
     let dirty = s.instructions_edit.text != s.host_prefs.custom_instructions;
     let ready = can_write && !s.prefs_writing && dirty && valid;
-    let instruction_box = well_box(
+    let instruction_box = settings_group(
         super::ui::neutral_focus(text_input(&s.instructions_edit, BODY), c)
-            .key("settings-instructions").w_full().min_h(96.).px(10.).py(8.).color(c.text)
+            .key("settings-instructions").w_full().min_h(112.).px(super::ui::ROW_X).py(super::ui::ROW_Y).color(c.text)
             .label("Custom instructions").disabled(!can_write || s.prefs_writing)
-            .placeholder("Example: Lead with the result, then explain the tradeoffs.", c.muted)
+            .placeholder("Lead with the result, then explain the tradeoffs.", c.muted)
             .on_edit(move |root: &mut S| &mut write(root).instructions_edit)
             .on_key_preview(move |root: &mut S, ev, _| {
                 if ready && ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) {
@@ -468,7 +468,7 @@ pub fn settings_general_body<S: 'static>(
                 }
                 false
             }),
-        c, 8.,
+        c, super::ui::SETTINGS_RADIUS,
     );
     let instruction_box = if valid { instruction_box } else { instruction_box.border(1., c.error.alpha(0.65)) };
     let count = match instructions_len {
@@ -496,8 +496,7 @@ pub fn settings_general_body<S: 'static>(
         ));
     }
     body = body.child(settings_section(
-        "Custom instructions", Some("Standing guidance Tot follows in every conversation."), None,
-        settings_card([card_row(editor)], c), c,
+        "Custom instructions", Some("Used in every conversation."), None, editor, c,
     ));
 
     #[cfg(not(target_os = "ios"))]

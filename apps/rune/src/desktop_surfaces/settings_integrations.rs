@@ -1244,9 +1244,9 @@ fn lead_model_section<S: 'static>(
     } else if !lm.is_coordinator_managed()
         && let Some(provider_name) = lead_provider_name
     {
-        format!("{provider_name} · Leads Tot’s main conversation.")
+        provider_name
     } else {
-        "Leads Tot’s main conversation.".to_owned()
+        String::new()
     };
 
     let model_button = |worker: bool, current_label: &str, active_driver: &str, picker_disabled: bool| {
@@ -1319,7 +1319,7 @@ fn lead_model_section<S: 'static>(
         rows.push(wide_row("Reasoning", "", lead_reasoning(s, write, c,
             busy || locked_reason.is_some() || s.pending_model.is_some(), setting, value)).key("lead-reasoning-row"));
     }
-    rows.push(wide_row("Worker model", "Default for new workers. Task and project choices take priority.",
+    rows.push(wide_row("Worker model", "Projects and tasks can override this default.",
         model_button(true, &label, provider.map_or("", |p| &p.driver_kind), s.worker_model_locked())));
     settings_section("Models", None, None, settings_card(rows, c).key("lead-model-card"), c)
 }

@@ -35,6 +35,11 @@ pub(super) fn furnished(scopes: &[&str]) -> DesktopSurfacesState {
     s.nickname_edit = rune::TextEdit::new("Tot");
     s.host_prefs.custom_instructions = "Lead with the result. Keep changes local until I’ve tried them.".into();
     s.instructions_edit = rune::TextEdit::new(&s.host_prefs.custom_instructions);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let speech = std::env::temp_dir().join(format!("tot-settings-speech-{}", uuid::Uuid::new_v4()));
+        s.dictation_settings = Some(settings_personal::DictationSettings::at(speech));
+    }
     s.memory_data = read(json!({"total": 3, "pageSize": 24, "entries": [
         {"id": "m1", "status": "active", "category": "preference", "date": "Dec 12", "value": "Prefers small pull requests with one clear purpose."},
         {"id": "m2", "status": "active", "category": "decision", "date": "Dec 9", "value": "Field Notes link sharing is read-only until accounts ship."},
@@ -152,6 +157,15 @@ impl Camera {
         let Some((dir, gpu, renderer, target)) = &mut self.0 else { return };
         renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
         rune::render::write_png(&dir.join(format!("{name}.png")), self.1, self.2, &target.read(&gpu.device)).unwrap();
+        // Matching viewports let reviewers switch color modes without reflow.
+        if self.1 == 900 {
+            rt.set_system_dark(false);
+            settle(rt);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+            rune::render::write_png(&dir.join(format!("{name}-light.png")), self.1, self.2, &target.read(&gpu.device)).unwrap();
+            rt.set_system_dark(true);
+            settle(rt);
+        }
     }
 }
 
@@ -186,12 +200,15 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                             "{width} {tab:?}: {:?} has no name", e.key);
                     }
                 }
-                for shot in ["search", "mcp", "project", "pairing"] {
+                for shot in ["search", "mcp", "project", "pairing", "edit"] {
                     rt.update(|s, tx| {
                         tx.instant();
                         let s = &mut s.surfaces;
                         match shot {
-                            "search" => s.settings_search = rune::TextEdit::new("model"),
+                            "search" => {
+                                s.settings_tab = SettingsTab::Providers;
+                                s.settings_search = rune::TextEdit::new("model");
+                            }
                             "mcp" => {
                                 s.settings_search = rune::TextEdit::new("");
                                 s.settings_tab = SettingsTab::Apps;
@@ -204,6 +221,10 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                                     "checkout": "worktree", "pull": true, "revision": "1",
                                     "actions": [{"id": "t", "name": "Run tests", "command": "cargo test"}]}));
                                 s.profile_title = rune::TextEdit::new("Field Notes");
+                            }
+                            "edit" => {
+                                s.settings_tab = SettingsTab::General;
+                                s.owner_name_edit = rune::TextEdit::new("Avery Lee");
                             }
                             _ => {
                                 s.settings_tab = SettingsTab::HostDevices;
