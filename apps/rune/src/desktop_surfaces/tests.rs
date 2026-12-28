@@ -3391,11 +3391,7 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
         let rect = |key| elements.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
         let [_, row_top, _, row_height] = rect("appearance-thread-font-row");
         let [_, preview_top, _, _] = rect("appearance-font-live-preview");
-        if narrow {
-            assert!(preview_top >= row_top + row_height, "stack the preview under the font controls");
-        } else {
-            assert!(preview_top < row_top, "put the preview beside the font controls");
-        }
+        assert!(preview_top >= row_top + row_height, "the preview follows the font controls it shows");
 
         let preview = |rt: &Runtime<HarnessState>, ui, thread| {
             let elements = rt.elements();
@@ -3407,6 +3403,11 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
                 assert_eq!(sample.text_style.as_ref().and_then(|style| style.family.as_deref()), Some(family), "{key}");
                 assert!(!sample.text_cut, "{key} is cut off");
             }
+        };
+        let click_key = |rt: &mut Runtime<HarnessState>, key: &str| {
+            rt.update(|_, tx| tx.scroll_center_in_instant("settings-scroll", key));
+            rt.frame(1. / 60.);
+            click_key(rt, key);
         };
         let fonts = |rt: &Runtime<HarnessState>| {
             let appearance = rt.state.surfaces.appearance();

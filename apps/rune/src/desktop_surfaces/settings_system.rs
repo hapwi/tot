@@ -5,8 +5,9 @@ use super::models::{
     EnvironmentEntry, HostMachineInfo, NetworkMode, PairingAccessLevel, PrivateNetworkStatus, SettingsTab,
 };
 use super::ui::{
-    BODY, LABEL, META, PAGE_TITLE, SETTINGS_HEADING, badge_pill, banner, settings_group,
-    external_url_button, input_field, primary_button, secondary_button, toggle_pill, txt, well_box,
+    BODY, LABEL, META, PAGE_TITLE, ROW_X, ROW_Y, SETTINGS_HEADING, SETTINGS_RADIUS, badge_pill, banner, card_row,
+    empty_card, external_url_button, input_field, preference_row, primary_button, secondary_button, section_heading,
+    settings_card, settings_group, settings_section, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
 use rune::{Cursor, El, SurfaceFit, col, el, row};
@@ -98,22 +99,16 @@ pub fn settings_host_devices_body<S: 'static>(
         ));
     }
 
-    body = body.child(
-        row()
-            .w_full()
-            .items_center()
-            .gap(12.)
-            .child(section_copy(
-                "Connected host",
-                "The computer serving your Tot workspace. Use its private connection to pair other devices.",
-                c,
-            ))
-            .child(super::ui::refresh_button(
-                "host-devices-refresh", "Refresh host and devices", loading || busy, c,
-                move |root: &mut S| write(root).request_host_devices_load(),
-            )),
-    );
+    let host_heading = section_heading("Connected host", Some("The computer serving your Tot workspace."),
+        Some(super::ui::refresh_button(
+            "host-devices-refresh", "Refresh host and devices", loading || busy, c,
+            move |root: &mut S| write(root).request_host_devices_load(),
+        )), c);
 
+    let host_card = s.host_devices_data.as_ref().and_then(|data| data.machines.as_ref()).and_then(|m| m.host.as_ref());
+    if s.settings_read_errors.contains_key(&SettingsTab::HostDevices) || host_card.is_none() {
+        body = body.child(host_heading.clone());
+    }
     if s.settings_read_errors.contains_key(&SettingsTab::HostDevices) {
         return body;
     }
@@ -147,60 +142,35 @@ pub fn settings_host_devices_body<S: 'static>(
 
             // 1a. Tot host & Tailscale / private network mode card
             if let Some(host) = host_opt {
-                body = body.child(host_network_card(
+                body = body.child(col().w_full().gap(8.).child(host_heading).child(host_network_card(
                     s,
                     write,
                     c,
                     host,
                     NetworkStatus { can_manage_host, remote_ready, host_label, busy: busy || loading },
-                ));
+                )));
             } else {
                 body = body.child(super::ui::permission_note("This host didn’t report its connection details.", c));
             }
 
             // 1b. Own-device pairing & paired devices card (single-user, no human invitations)
-            let mut devices_header = row()
-                .w_full()
-                .gap(8.)
-                .items_center()
-                .child(section_copy(
-                    "Paired devices",
-                    "Choose which of your devices can connect to this host and what they can do.",
-                    c,
-                ));
-            if can_manage_devices {
-                devices_header = devices_header.child(secondary_button(
-                    "pair-device-toggle".into(),
-                    if s.pairing_panel_open {
-                        "Close pairing"
-                    } else {
-                        "Pair device"
-                    },
-                    s.pairing_panel_open,
-                    busy || loading,
-                    c,
-                    move |root: &mut S| write(root).toggle_pairing_panel(),
-                ));
-            }
-            body = body.child(devices_header);
-
-            let mut card = col().w_full().padding(12.).gap(10.);
-
+            let pair = can_manage_devices.then(|| secondary_button(
+                "pair-device-toggle".into(),
+                if s.pairing_panel_open { "Close pairing" } else { "Pair device" },
+                s.pairing_panel_open,
+                busy || loading,
+                c,
+                move |root: &mut S| write(root).toggle_pairing_panel(),
+            ));
+            let mut rows = Vec::new();
             if let Some(label) = &s.paired_device_label {
-                card = card.child(txt(&format!("{label} connected"), LABEL, c.working)
-                    .key("pairing-connected").w_full().wrap());
+                rows.push(card_row(txt(&format!("{label} connected"), LABEL, c.working)
+                    .key("pairing-connected").w_full().wrap()));
             }
 
             // Deliberate pairing panel (never auto-generated or displayed until user clicks)
             if can_manage_devices && s.pairing_panel_open {
-                card = card.child(own_device_pairing_panel(
-                    s,
-                    write,
-                    c,
-                    remote_ready,
-                    now_ms,
-                    busy,
-                ));
+                rows.push(card_row(own_device_pairing_panel(s, write, c, remote_ready, now_ms, busy)));
             }
 
             let mut active_devices: Vec<_> = machines
@@ -213,20 +183,11 @@ pub fn settings_host_devices_body<S: 'static>(
             let mut seen_names = std::collections::HashSet::new();
 
             if active_devices.is_empty() && !s.pairing_panel_open {
-                card = card.child(
-                    col().w_full().gap(3.)
-                        .child(txt("No paired devices", LABEL, c.text))
-                        .child(txt(
-                            if can_manage_devices { "Use Pair device to connect another Mac, Linux computer, or iPhone." }
-                            else { "Devices with access to this host will appear here." },
-                            META, c.secondary,
-                        ).w_full().wrap()),
-                );
+                rows.push(card_row(preference_row("No paired devices",
+                    if can_manage_devices { "Use Pair device to connect another Mac, Linux computer, or iPhone." }
+                    else { "Devices with access to this host will appear here." }, el(), false, c)));
             } else {
-                for (idx, device) in active_devices.iter().enumerate() {
-                    if idx > 0 || (can_manage_devices && s.pairing_panel_open) {
-                        card = card.child(el().w_full().h(1.).fill(c.edge_soft));
-                    }
+                for device in active_devices {
                     let did = device.device_id.clone();
                     let is_mine = current_device_id == Some(did.as_str());
                     let confirming = s.device_confirm_revoke_id.as_deref() == Some(did.as_str());
@@ -260,11 +221,11 @@ pub fn settings_host_devices_body<S: 'static>(
                         name_row = name_row.child(badge_pill("Older pairing", c.pill, c.secondary)
                             .help("This name was paired again later. Revoke this entry if the old pairing is no longer used."));
                     }
-                    card = card.child(
+                    let mut card = col().w_full().px(ROW_X).py(ROW_Y).gap(10.).child(
                         row()
                             .key(format!("device-row-{}", device.device_id))
                             .w_full()
-                            .gap(10.)
+                            .gap(12.)
                             .items_center()
                             .child(device_glyph(display_name, c))
                             .child(
@@ -314,13 +275,13 @@ pub fn settings_host_devices_body<S: 'static>(
                             move |root: &mut S| write(root).confirm_revoke_device(did_go.clone()),
                         ));
                     }
+                    rows.push(card);
                 }
             }
 
             if !machines.invitations.is_empty() {
-                card = card
-                    .child(el().w_full().h(1.).fill(c.edge_soft))
-                    .child(txt("Active device pairing codes", META, c.muted));
+                let mut card = col().w_full().px(ROW_X).py(ROW_Y).gap(8.)
+                    .child(txt("Active device pairing codes", LABEL, c.text));
                 for inv in &machines.invitations {
                     let code = inv.code.clone();
                     let expired = inv.expires_at.is_some_and(|exp| exp <= now_ms);
@@ -350,9 +311,11 @@ pub fn settings_host_devices_body<S: 'static>(
                             )),
                     );
                 }
+                rows.push(card);
             }
 
-            body = body.child(settings_group(card, c, 10.));
+            body = body.child(settings_section("Paired devices", Some("Your devices that can connect to this host."),
+                pair, settings_card(rows, c), c));
         }
 
         // 2. Worker environments
@@ -363,42 +326,29 @@ pub fn settings_host_devices_body<S: 'static>(
                     && (env.key == "primary" || envs.project_execution.as_deref() != Some("tot"))
             };
             let mut workers = envs.environments.iter().filter(visible).peekable();
-            let mut heading = row().w_full().gap(10.).items_center().child(section_copy(
-                "Worker environments",
-                "Choose where new project work can run. Turning off a worker keeps its existing work.",
+            let discover = workers.clone().any(|e| e.key != "primary" && e.connected).then(|| secondary_button(
+                "envs-discover".into(),
+                "Refresh projects",
+                false,
+                locked,
                 c,
+                move |root: &mut S| write(root).trigger_discover_environments(),
             ));
-            if workers.clone().any(|e| e.key != "primary" && e.connected) {
-                heading = heading.child(secondary_button(
-                    "envs-discover".into(),
-                    "Refresh projects",
-                    false,
-                    locked,
-                    c,
-                    move |root: &mut S| write(root).trigger_discover_environments(),
-                ));
-            }
-            let mut env_section = col().w_full().gap(8.).child(heading);
+            let mut rows = Vec::new();
             if envs.local.is_none() && workers.peek().is_none() {
-                env_section = env_section.child(settings_group(
-                    col().w_full().padding(12.).gap(3.)
-                        .child(txt("No workers connected", LABEL, c.text))
-                        .child(txt("Available workers will appear here when this host connects to them.", META, c.secondary)
-                            .w_full().wrap()),
-                    c, 10.,
-                ));
+                rows.push(card_row(preference_row("No workers connected",
+                    "Available workers will appear here when this host connects to them.", el(), false, c)));
             }
             if let Some(local) = &envs.local {
                 let enabled = local.enabled;
                 let entry = envs.environments.iter().find(|e| e.kind == "local");
                 let host_name = if s.client.is_loopback() { "This computer" } else { "Host computer" };
-                env_section = env_section.child(settings_group(
+                rows.push(card_row(
                     row()
                         .w_full()
-                        .padding(12.)
-                        .gap(10.)
+                        .gap(12.)
                         .items_center()
-                        .child(update_glyph(&crate::hugeicons::LAPTOP, c))
+                        .child(device_glyph(host_name, c))
                         .child(
                             col()
                                 .grow(1.)
@@ -428,8 +378,6 @@ pub fn settings_host_devices_body<S: 'static>(
                             c,
                             move |root: &mut S| write(root).toggle_local_environment(!enabled),
                         )),
-                    c,
-                    10.,
                 ));
             }
 
@@ -450,12 +398,13 @@ pub fn settings_host_devices_body<S: 'static>(
                 let mut card = col()
                     .key(format!("env-row-{}", env.key))
                     .w_full()
-                    .padding(12.)
-                    .gap(8.)
+                    .px(ROW_X)
+                    .py(ROW_Y)
+                    .gap(10.)
                     .child(
                         row()
                             .w_full()
-                            .gap(10.)
+                            .gap(12.)
                             .items_center()
                             .child(device_glyph(&env.label, c))
                             .child(
@@ -518,21 +467,21 @@ pub fn settings_host_devices_body<S: 'static>(
                         move |root: &mut S| write(root).confirm_remove_environment(slot_go.clone()),
                     ));
                 }
-                env_section = env_section.child(settings_group(card, c, 10.));
+                rows.push(card);
             }
 
-            body = body.child(env_section);
+            body = body.child(settings_section("Worker environments",
+                Some("Where new project work can run. Turning one off keeps its existing work."),
+                discover, settings_card(rows, c), c));
         }
 
         // 3. Linked Tot hosts
         if let Some(links) = &data.host_links {
-            let mut links_card = col().w_full().padding(12.).gap(10.);
+            let mut rows = Vec::new();
             if links.hosts.is_empty() {
-                links_card = links_card.child(txt(
-                    "No linked Tot hosts.",
-                    META,
-                    c.secondary,
-                ).w_full().wrap());
+                if !can_manage {
+                    rows.push(card_row(txt("No linked Tot hosts.", META, c.secondary).w_full().wrap()));
+                }
             } else {
                 for host in &links.hosts {
                     let hid = host.id.clone();
@@ -545,11 +494,11 @@ pub fn settings_host_devices_body<S: 'static>(
                     } else {
                         system_status("Read only", c.pill, c.secondary)
                     };
-                    links_card = links_card.child(
+                    let mut link = col().w_full().px(ROW_X).py(ROW_Y).gap(10.).child(
                         row()
                             .key(format!("host-link-row-{}", host.id))
                             .w_full()
-                            .gap(10.)
+                            .gap(12.)
                             .items_center()
                             .child(device_glyph(&host.label, c))
                             .child(
@@ -582,7 +531,7 @@ pub fn settings_host_devices_body<S: 'static>(
                     );
                     if confirming {
                         let hid_go = host.id.clone();
-                        links_card = links_card.child(review_panel(
+                        link = link.child(review_panel(
                             &format!("host-link-remove-confirm-{}", host.id),
                             Review {
                                 title: &format!("Unlink {}?", host.label),
@@ -596,20 +545,19 @@ pub fn settings_host_devices_body<S: 'static>(
                             move |root: &mut S| write(root).confirm_remove_host_link(hid_go.clone()),
                         ));
                     }
+                    rows.push(link);
                 }
             }
 
             if can_manage {
                 let blocked = busy || loading || s.host_link_input.text.trim().is_empty();
                 let linking = busy && s.settings_notice.as_deref() == Some("Linking Tot host…");
-                links_card = links_card.child(well_box(
-                    col().key("host-link-form").w_full().padding(12.).gap(8.)
-                        .child(section_copy(
-                            "Add a Tot host",
-                            "Create a fresh pairing link on the other host. Paste it here to link that host to this workspace.",
-                            c,
-                        ))
-                        .child(txt("Pairing link", LABEL, c.text))
+                rows.push(card_row(
+                    col().key("host-link-form").w_full().gap(10.)
+                        .child(col().w_full().gap(2.)
+                            .child(txt("Add a Tot host", LABEL, c.text))
+                            .child(txt("Create a fresh pairing link on the other host and paste it here. It stays hidden because it grants access.",
+                                META, c.secondary).w_full().wrap()))
                         .child(row().w_full().flex_wrap().gap(8.).items_center()
                             .child(input_field(
                                 "host-link-input",
@@ -636,39 +584,18 @@ pub fn settings_host_devices_body<S: 'static>(
                                 c,
                                 move |root: &mut S| write(root).submit_connect_host_link(),
                             ).press_on_return()))
-                        .child(txt("The link is kept out of view because it grants access to the other host.", META, c.secondary)
-                            .w_full().wrap()),
-                    c, 8.,
-                ));
+                ).instant_changes());
             }
 
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(8.)
-                    .child(section_copy(
-                        "Linked Tot hosts",
-                        "Connect another Tot host to see it here and manage its updates if it grants control.",
-                        c,
-                    ))
-                    .child(settings_group(links_card, c, 10.)),
-            );
+            body = body.child(settings_section("Linked Tot hosts",
+                Some("See other Tot hosts here and manage their updates if they grant control."), None,
+                settings_card(rows, c), c));
         }
     } else if loading || busy {
-        body = body.child(super::ui::permission_note("Reading the host, paired devices, and linked computers…", c));
+        body = body.child(empty_card("Loading…", "Reading the host, paired devices and linked computers.", c));
     }
 
     body
-}
-
-#[allow(clippy::too_many_arguments)]
-/// The icon well that leads each device card on the Updates page.
-fn update_glyph(glyph: &'static rune::Icon, c: &ThemeColors) -> El {
-    super::ui::field_box(
-        row().size(36., 36.).items_center().justify_center().child(rune::icon(glyph, 18.).color(c.secondary)),
-        c,
-        9.,
-    )
 }
 
 /// A device's icon, guessed from the name it paired with.
@@ -714,15 +641,10 @@ fn host_network_card<S: 'static>(
     host: &HostMachineInfo,
     NetworkStatus { can_manage_host, remote_ready, host_label, busy }: NetworkStatus<'_>,
 ) -> El {
-    let mut card = col()
-        .key("host-network-card")
-        .w_full()
-        .padding(12.)
-        .gap(10.)
-        .child(
+    let mut rows = vec![card_row(
             row()
                 .w_full()
-                .gap(10.)
+                .gap(12.)
                 .items_center()
                 .child(device_glyph(&host.name, c))
                 .child(
@@ -746,8 +668,7 @@ fn host_network_card<S: 'static>(
                 } else {
                     system_status("Private HTTPS off", c.pill, c.secondary)
                 }),
-        )
-        .child(el().w_full().h(1.).fill(c.edge_soft));
+        )];
 
     if !can_manage_host {
         let desc = if remote_ready {
@@ -755,14 +676,8 @@ fn host_network_card<S: 'static>(
         } else {
             format!("Off. Turn it on from Tot on {host_label}.")
         };
-        card = card.child(
-            col()
-                .w_full()
-                .gap(2.)
-                .child(txt("Tailscale HTTPS", LABEL, c.text))
-                .child(txt(&desc, META, c.secondary).w_full().wrap()),
-        );
-        return settings_group(card, c, 10.);
+        rows.push(card_row(preference_row("Tailscale HTTPS", &desc, el(), false, c)));
+        return settings_card(rows, c).key("host-network-card");
     }
 
     let mode = s.effective_network_mode();
@@ -829,10 +744,10 @@ fn host_network_card<S: 'static>(
         }
     };
 
-    card = card.child(
+    let mut card = col().w_full().gap(10.).child(
         row()
             .w_full()
-            .gap(10.)
+            .gap(16.)
             .items_center()
             .child(
                 col()
@@ -890,12 +805,8 @@ fn host_network_card<S: 'static>(
                 .padding(10.)
                 .gap(8.)
                 .child(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .gap(6.)
-                        .items_center()
-                        .child(secondary_button(
+                    super::ui::segment_track("network-mode", c).label("Private connection type").flex_wrap()
+                        .child(super::ui::segment(
                             "network-mode-embedded".into(),
                             "Built into Tot",
                             mode == NetworkMode::Embedded,
@@ -903,7 +814,7 @@ fn host_network_card<S: 'static>(
                             c,
                             move |root: &mut S| write(root).set_network_mode(NetworkMode::Embedded),
                         ))
-                        .child(secondary_button(
+                        .child(super::ui::segment(
                             "network-mode-system".into(),
                             "Computer’s Tailscale",
                             mode == NetworkMode::System,
@@ -1007,7 +918,8 @@ fn host_network_card<S: 'static>(
         }
     }
 
-    settings_group(card, c, 10.)
+    rows.push(card_row(card));
+    settings_card(rows, c).key("host-network-card")
 }
 
 fn own_device_pairing_panel<S: 'static>(
@@ -1077,11 +989,8 @@ fn own_device_pairing_panel<S: 'static>(
                         .gap(4.)
                         .child(txt("Access", LABEL, c.text))
                         .child(
-                            row()
-                                .flex_wrap()
-                                .gap(6.)
-                                .items_center()
-                                .child(secondary_button(
+                            super::ui::segment_track("pairing-access", c).label("Access")
+                                .child(super::ui::segment(
                                     "pairing-access-control".into(),
                                     "Chat and control",
                                     s.pairing_access == PairingAccessLevel::Control,
@@ -1091,7 +1000,7 @@ fn own_device_pairing_panel<S: 'static>(
                                         write(root).set_pairing_access(PairingAccessLevel::Control);
                                     },
                                 ).press_on_return().checked(s.pairing_access == PairingAccessLevel::Control))
-                                .child(secondary_button(
+                                .child(super::ui::segment(
                                     "pairing-access-read".into(),
                                     "Read only",
                                     s.pairing_access == PairingAccessLevel::Read,
@@ -1580,13 +1489,13 @@ fn client_self_update_section<S: 'static>(
             .key("client-updates-target-version").min_w(0.).shrink().wrap_anywhere()));
     let check = action.is_none().then(|| settings_updates_actions(s, write, c));
     let mut card = col().key("client-updates-card").w_full()
-        .child(row().w_full().flex_wrap().justify_end().items_center().gap(10.).padding(12.).instant_changes()
+        .child(row().w_full().flex_wrap().justify_end().items_center().gap(12.).px(ROW_X).py(ROW_Y).instant_changes()
             .child(col().grow(1.).min_w(160.).gap(4.)
                 .child(version_line)
                 .child(desktop_update_status_for(s, false, c)))
             .children(check))
-        .child(desktop_update_channel_row(s, write, c).padding(12.)
-            .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
+        .child(desktop_update_channel_row(s, write, c).px(ROW_X).py(ROW_Y)
+            .border_sides([1., 0., 0., 0.], super::ui::row_line(c)));
 
     let confirm_offer = match phase {
         ClientUpdatePhase::Ready { offer, .. } => Some(offer),
@@ -1637,9 +1546,9 @@ fn client_self_update_section<S: 'static>(
     card = card.children(confirmation.map(|review| review.padding(12.)));
     col().w_full().gap(8.)
         .child(row().w_full().min_h(super::ui::BUTTON_H).items_center().justify_between().gap(8.)
-            .child(txt("App", SETTINGS_HEADING, c.text).px(3.).role("heading").level(2))
+            .px(ROW_X).child(txt("App", SETTINGS_HEADING, c.text).role("heading").level(2))
             .children(action))
-        .child(settings_group(card, c, 10.))
+        .child(settings_group(card, c, SETTINGS_RADIUS))
         .children(include_notes.then(|| offer.and_then(|offer| desktop_notes_inset(s, offer, write, c))).flatten())
 }
 
@@ -2049,14 +1958,14 @@ pub fn settings_updates_body<S: 'static>(
             ));
             run_box = run_box.child(run_actions);
         }
-        body = body.child(settings_group(run_box, c, 10.));
+        body = body.child(settings_group(run_box, c, SETTINGS_RADIUS));
     }
     let delegated_local = s.delegated_to_local_host();
     let local_hosted = s.coordinates_local_host();
     let host_name = s.host_display_name();
     if let Some(msg) = &s.fleet.feedback { body = body.child(banner(msg, true, c)); }
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
-    body = body.children(host_update_decision(s, write, c).map(|decision| settings_group(decision.padding(14.), c, 10.)));
+    body = body.children(host_update_decision(s, write, c).map(|decision| settings_group(decision.padding(14.), c, SETTINGS_RADIUS)));
     let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());
     let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
     if !delegated_local {
@@ -2079,7 +1988,7 @@ pub fn settings_updates_body<S: 'static>(
             actions = actions.child(secondary_button("updates-prepare-all".into(), "Download all", false,
                 busy || s.update_controls_locked(), c, move |root: &mut S| write(root).prepare_fleet(None)));
         }
-        body = body.child(settings_group(actions.child(update_all).padding(12.), c, 10.));
+        body = body.child(settings_group(actions.child(update_all).px(ROW_X).py(ROW_Y), c, SETTINGS_RADIUS));
     }
     let mut devices = col().key("updates-device-list").w_full();
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
@@ -2255,7 +2164,7 @@ pub fn settings_updates_body<S: 'static>(
         let show_actions = can_discard || (target.is_some() && !confirming);
         let top = row().w_full().flex_wrap().gap(8.).items_start().child(info)
             .children(show_actions.then_some(actions));
-        let mut card = col().w_full().padding(10.).gap(8.).child(top).children(progress);
+        let mut card = col().w_full().px(ROW_X).py(ROW_Y).gap(8.).child(top).children(progress);
         if uses_latest {
             if snapshot.is_some() && !(local_hosted && key == "updates-start-host") {
                 card = card.child(txt("Open Updates on this host to read the build’s release notes.", META, c.secondary).w_full().wrap());
@@ -2302,32 +2211,31 @@ pub fn settings_updates_body<S: 'static>(
         let device = render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(),
             peer.version.as_deref(), peer.error.as_deref(), target, !peer.control);
         devices = devices.child(if show_host || index > 0 {
-            device.border_sides([1., 0., 0., 0.], super::ui::hairline(c))
+            device.border_sides([1., 0., 0., 0.], super::ui::row_line(c))
         } else { device });
     }
-    let computer_heading = row().w_full().min_h(34.).flex_wrap().gap(8.).items_center().px(3.)
+    let computer_heading = row().w_full().min_h(34.).flex_wrap().gap(8.).items_center().px(ROW_X)
         .child(txt("Connected computers", SETTINGS_HEADING, c.text).grow(1.).min_w(0.)
             .wrap().role("heading").level(2));
     if show_host || !s.fleet.peers.is_empty() {
         body = body.child(col().key("updates-machines").w_full().gap(8.)
-            .child(computer_heading).child(settings_group(devices, c, 10.)));
+            .child(computer_heading).child(settings_group(devices, c, SETTINGS_RADIUS)));
     }
     if !delegated_local {
         body = body.children(s.desktop_offer_for_notes()
             .and_then(|offer| desktop_notes_inset(s, offer, write, c))
-            .map(|notes| settings_group(notes.padding(12.), c, 10.)));
+            .map(|notes| settings_group(notes.padding(ROW_X), c, SETTINGS_RADIUS)));
     }
     if s.preparation_request_pending() {
         body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
             .w_full().wrap().role("status"));
     }
-    let mut prefs = col().w_full().padding(14.).gap(13.);
     if let Some(policy) = &s.update_policy {
         let enabled = policy.enabled;
         let inst_id = policy.instance_id.clone();
         let note = policy.reason.as_deref()
             .unwrap_or("After an update restarts Tot, threads that were working pick up where they stopped.");
-        prefs = prefs.child(super::ui::preference_row(
+        let resume = preference_row(
             "Resume threads after updates",
             note,
             toggle_pill(
@@ -2342,12 +2250,8 @@ pub fn settings_updates_body<S: 'static>(
             ),
             false,
             c,
-        ));
-    }
-    if s.update_policy.is_some() {
-        body = body.child(col().w_full().gap(8.)
-            .child(section_copy("Update preferences", "Choose what Tot checks for and what happens after a restart.", c))
-            .child(settings_group(prefs, c, 10.)));
+        );
+        body = body.child(settings_section("After an update", None, None, settings_card([card_row(resume)], c), c));
     }
     if s.updates_data.is_none() && busy {
         body = body.child(txt("Reading host update status…", BODY, c.secondary));

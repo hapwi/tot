@@ -7,9 +7,9 @@ use super::models::{
     valid_https_url,
 };
 use super::ui::{
-    BODY, LABEL, META, META_ON, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar,
-    external_url_button, input_field, primary_button, secondary_button,
-    segment, segment_track, toggle_pill, txt, well_box,
+    BODY, LABEL, META, META_ON, ROW_X, ROW_Y, SETTINGS_HEADING, badge_pill, banner, card_row, confirm_bar, empty_card,
+    external_url_button, input_field, preference_row, primary_button, secondary_button, section_heading, segment,
+    segment_track, settings_card, settings_section, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
 use crate::browser::Capability;
@@ -118,217 +118,86 @@ pub fn settings_providers_body<S: 'static>(
     // 1. Lead model section (main conversation model + backing provider)
     body = body.child(lead_model_section(s, write, c, mutating));
 
-    let toolbar = |title: &str, count: Option<usize>, updates: usize, detail: Option<&str>| {
-        let mut heading = row()
-            .flex_wrap()
-            .gap(8.)
-            .items_center()
-            .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2));
-        if let Some(n) = count {
-            heading = heading.child(badge_pill(&n.to_string(), c.pill, c.secondary));
-        }
-        if updates > 0 {
-            heading = heading.child(txt(
-                &format!(
-                    "· {updates} {} available",
-                    if updates == 1 { "update" } else { "updates" }
-                ),
-                META,
-                c.secondary,
-            ));
-        }
-        let controls = row().gap(8.).items_center()
-            .child(
-                secondary_button(
-                    "providers-check".into(),
-                    if loading { "Checking…" } else { "Check for updates" },
-                    false,
-                    !scopes.can_write_settings || loading || mutating,
-                    c,
-                    move |root: &mut S| write(root).trigger_check_providers(),
-                )
-                .min_w(128.),
-            )
-            .child(
-                super::ui::icon_button(
-                    "providers-refresh", &crate::hugeicons::REFRESH, "Refresh providers",
-                    super::ui::IconState { on: false, danger: false, disabled: loading || mutating }, c,
-                    move |root: &mut S| {
-                        let st = write(root);
-                        st.request_providers_load();
-                        st.request_lead_model_load();
-                    },
-                ),
-            );
-        row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-            .child(col().grow(1.).min_w(156.).gap(3.).child(heading)
-                .children(detail.map(|copy| txt(copy, META, c.secondary).w_full().wrap().role("status"))))
-            .child(controls)
-    };
+    let heading = |note: Option<&str>| section_heading("Providers", note, Some(row().gap(6.).items_center()
+        .child(super::ui::refresh_button("providers-refresh", "Refresh providers", loading || mutating, c,
+            move |root: &mut S| {
+                let st = write(root);
+                st.request_providers_load();
+                st.request_lead_model_load();
+            }))
+        .child(secondary_button(
+            "providers-check".into(),
+            if loading { "Checking…" } else { "Check for updates" },
+            false,
+            !scopes.can_write_settings || loading || mutating,
+            c,
+            move |root: &mut S| write(root).trigger_check_providers(),
+        ).min_w(128.))), c);
 
     let Some(snapshot) = &s.providers_data else {
-        body = body.child(toolbar("Provider instances", None, 0, None));
-        if loading || mutating {
-            body = body.child(txt("Loading provider status from the host…", BODY, c.secondary).role("status"));
+        return body.child(col().w_full().gap(8.).child(heading(None)).child(if loading || mutating {
+            empty_card("Loading providers…", "Reading provider status from the host.", c)
         } else {
-            body = body.child(banner("Provider details haven’t loaded. Refresh to try again.", false, c));
-        }
-        return body;
+            banner("Provider details haven’t loaded. Refresh to try again.", false, c)
+        }));
     };
     if !snapshot.available {
-        return body
-            .child(toolbar("Provider instances", None, 0, None))
-            .child(banner(
-                snapshot
-                    .reason
-                    .as_deref()
-                    .unwrap_or("Provider catalog is currently unavailable on this host."),
-                true,
-                c,
-            ));
+        return body.child(col().w_full().gap(8.).child(heading(None)).child(banner(
+            snapshot.reason.as_deref().unwrap_or("Provider catalog is currently unavailable on this host."), true, c,
+        )));
     }
     if let Some(err) = &snapshot.refresh_error {
         body = body.child(banner(err, true, c));
     }
 
     let (enabled_providers, disabled_providers) = split_provider_groups(&snapshot.providers);
-    let updates = snapshot
-        .providers
-        .iter()
-        .filter(|p| p.can_trigger_update())
-        .count();
+    let updates = snapshot.providers.iter().filter(|p| p.can_trigger_update()).count();
+    let mut summary = enabled_health_summary(&enabled_providers).unwrap_or_default();
+    if updates > 0 {
+        let noun = if updates == 1 { "update" } else { "updates" };
+        summary.push_str(&format!("{}{updates} {noun} ready", if summary.is_empty() { "" } else { " · " }));
+    }
 
-    let health_summary = enabled_health_summary(&enabled_providers);
-    let mut enabled_section = col()
-        .key("providers-enabled-section")
-        .w_full()
-        .gap(8.)
-        .child(toolbar("Enabled providers", Some(enabled_providers.len()), updates, health_summary.as_deref()));
-
-    if enabled_providers.is_empty() {
-        enabled_section = enabled_section.child(well_box(
-            row()
-                .key("providers-enabled-empty")
-                .w_full()
-                .px(12.)
-                .py(10.)
-                .child(
-                    txt(
-                        if disabled_providers.is_empty() {
-                            "No providers configured on this host yet."
-                        } else {
-                            "Turn on a disabled provider below to make it available to Tot."
-                        },
-                        META,
-                        c.secondary,
-                    )
-                    .w_full()
-                    .wrap(),
-                ),
-            c,
-            10.,
-        ));
+    let list = if enabled_providers.is_empty() {
+        empty_card("No providers are on", if disabled_providers.is_empty() {
+            "No providers configured on this host yet."
+        } else {
+            "Turn on a provider below to make it available to Tot."
+        }, c).key("providers-enabled-empty")
     } else {
-        let mut list = col().key("providers-enabled-list").w_full();
-        for (idx, provider) in enabled_providers.iter().enumerate() {
-            if idx > 0 {
-                list = list.child(divider(c));
-            }
-            list = list.child(enabled_provider_row(s, provider, scopes, mutating, write, c));
-        }
-        enabled_section = enabled_section.child(settings_group(list, c, 10.));
-    }
-    body = body.child(enabled_section);
+        settings_card(enabled_providers.iter()
+            .map(|provider| enabled_provider_row(s, provider, scopes, mutating, write, c)), c)
+            .key("providers-enabled-list")
+    };
+    body = body.child(col().key("providers-enabled-section").w_full().gap(8.)
+        .child(heading((!summary.is_empty()).then_some(summary.as_str()))).child(list));
 
-    // 3. Disabled providers in a quieter recessed well
     if !disabled_providers.is_empty() {
-        let mut disabled_list = col().key("providers-disabled-list").w_full();
-        for (idx, provider) in disabled_providers.iter().enumerate() {
-            if idx > 0 {
-                disabled_list = disabled_list.child(divider(c));
-            }
-            disabled_list =
-                disabled_list.child(disabled_provider_row(s, provider, scopes, mutating, write, c));
-        }
-        body = body.child(
-            col()
-                .key("providers-disabled-section")
-                .w_full()
-                .gap(8.)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.)
-                        .items_center()
-                        .child(txt("Disabled providers", SETTINGS_HEADING, c.text).role("heading").level(2))
-                        .child(badge_pill(&disabled_providers.len().to_string(), c.pill, c.secondary)),
-                )
-                .child(txt("These providers stay configured but can’t start new threads while off.",
-                    META, c.secondary).w_full().wrap())
-                .child(settings_group(disabled_list, c, 10.)),
-        );
+        body = body.child(settings_section("Off", Some("These stay configured but can’t start new threads."), None,
+            settings_card(disabled_providers.iter()
+                .map(|provider| disabled_provider_row(s, provider, scopes, mutating, write, c)), c)
+                .key("providers-disabled-list"), c).key("providers-disabled-section"));
     }
 
-    // 4. Compact footer card: automatic update checks + host-local Add a provider
-    let mut footer = col()
-        .key("providers-footer-card")
-        .w_full()
-        .child(providers_update_checks_row(snapshot, scopes, mutating, write, c));
-    if scopes.can_host_control && !snapshot.drivers.is_empty() {
-        footer = footer
-            .child(divider(c))
-            .child(provider_add_row(s, snapshot, scopes, mutating, write, c));
-    }
-    body.child(settings_group(footer, c, 10.))
+    let update_checks = snapshot.update_checks;
+    let checks = card_row(preference_row(
+        "Check for updates automatically",
+        "Looks for newer provider versions. Nothing installs until you choose Update.",
+        toggle_pill(
+            "providers-update-checks-toggle", "Check for provider updates", update_checks,
+            !scopes.can_write_settings || mutating, c,
+            move |root: &mut S| write(root).toggle_provider_update_checks(!update_checks),
+        ),
+        false, c,
+    )).key("providers-summary");
+    let add = (scopes.can_host_control && !snapshot.drivers.is_empty())
+        .then(|| provider_add_row(s, snapshot, scopes, mutating, write, c));
+    body.child(settings_section("Setup", None, None,
+        settings_card(add.into_iter().chain([checks]), c).key("providers-footer-card"), c))
 }
 
 fn divider(c: &ThemeColors) -> El {
     el().w_full().h(1.).fill(c.edge_soft)
-}
-
-fn providers_update_checks_row<S: 'static>(
-    snapshot: &ProvidersSnapshot,
-    scopes: AccessScopes,
-    busy: bool,
-    write: fn(&mut S) -> &mut DesktopSurfacesState,
-    c: &ThemeColors,
-) -> El {
-    let update_checks = snapshot.update_checks;
-    row()
-        .key("providers-summary")
-        .w_full()
-        .flex_wrap()
-        .px(12.)
-        .py(10.)
-        .gap(10.)
-        .items_center()
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(160.)
-                .gap(2.)
-                .child(txt("Check for updates automatically", LABEL, c.text))
-                .child(
-                    txt(
-                        "Checks for newer provider versions. Nothing installs until you choose Update.",
-                        META,
-                        c.secondary,
-                    )
-                    .w_full()
-                    .wrap(),
-                ),
-        )
-        .child(toggle_pill(
-            "providers-update-checks-toggle",
-            "Check for provider updates",
-            update_checks,
-            !scopes.can_write_settings || busy,
-            c,
-            move |root: &mut S| {
-                write(root).toggle_provider_update_checks(!update_checks);
-            },
-        ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,8 +308,8 @@ fn provider_card_identity(
     let name = provider_name(provider);
     let driver = provider_driver_label(&provider.driver);
     let description = format!("{name} · Instance: {}", provider.instance_id);
-    let title = row().gap(7.).min_w(0.).w_full().items_center()
-        .child(txt(name, LABEL, c.text).grow(1.).shrink().min_w(0.).truncate().help(description));
+    let mut title = row().gap(8.).min_w(0.).w_full().items_center()
+        .child(txt(name, LABEL, c.text).shrink().min_w(0.).truncate().help(description));
     let mut metadata = row().gap(6.).min_w(0.).w_full().flex_wrap().items_center();
     let mut visible_meta = false;
     if !driver.is_empty() && !name.eq_ignore_ascii_case(&driver) && !name.eq_ignore_ascii_case(&provider.driver) {
@@ -454,16 +323,12 @@ fn provider_card_identity(
         visible_meta = true;
     }
     if let Some(ver) = provider.version.as_deref().filter(|ver| !ver.trim().is_empty()) {
-        metadata = metadata.child(txt(&format_version(ver), META.mono(), c.secondary)
+        title = title.child(txt(&format_version(ver), META.mono(), c.secondary)
             .key(format!("provider-version-{}", provider.instance_id))
             .shrink().min_w(0.).truncate().help(ver));
-        visible_meta = true;
     }
-    if let Some(badge) = role {
-        metadata = metadata.child(render_role_badge(badge, &provider.instance_id, c));
-        visible_meta = true;
-    }
-    col().w_full().min_w(0.).gap(3.).child(title).children(visible_meta.then_some(metadata))
+    title = title.children(role.map(|badge| render_role_badge(badge, &provider.instance_id, c)));
+    col().w_full().min_w(0.).gap(2.).child(title).children(visible_meta.then_some(metadata))
 }
 
 fn provider_status_line(provider: &ProviderRow, health: Option<ProviderHealth>, c: &ThemeColors) -> El {
@@ -516,7 +381,7 @@ fn provider_brand_tile(
     if enabled {
         super::ui::field_box(el().size(28., 28.).center().child(mark), c, 7.)
     } else {
-        el().size(26., 26.)
+        el().size(28., 28.)
             .radius(7.)
             .continuous_corners()
             .fill(c.panel.alpha(0.55))
@@ -587,8 +452,8 @@ fn enabled_provider_row<S: 'static>(
             row()
                 .grow(1.)
                 .shrink()
-                .min_w(160.)
-                .gap(10.)
+                .min_w(200.)
+                .gap(12.)
                 .items_center()
                 .child(provider_brand_tile(provider, display_name, true, c))
                 .child(
@@ -606,9 +471,9 @@ fn enabled_provider_row<S: 'static>(
     let mut card = col()
         .key(format!("provider-row-{}", provider.instance_id))
         .w_full()
-        .px(12.)
-        .py(9.)
-        .gap(7.)
+        .px(ROW_X)
+        .py(ROW_Y)
+        .gap(8.)
         .child(header);
 
     // Optional concise diagnostic / update-progress note (never duplicates Ready status).
@@ -624,10 +489,10 @@ fn enabled_provider_row<S: 'static>(
                 .flatten().map(|msg| msg.replace("T3 Code settings", "Tot settings"))
         });
     if update_failure {
-        card = card.child(el().w_full().pl(38.).child(txt("Last update failed", META_ON, c.error).w_full().wrap()));
+        card = card.child(el().w_full().pl(40.).child(txt("Last update failed", META_ON, c.error).w_full().wrap()));
     }
     if let Some(note) = diagnostic {
-        card = card.child(el().w_full().pl(38.)
+        card = card.child(el().w_full().pl(40.)
             .child(txt(&note, META, c.secondary).w_full().wrap()));
     }
     if !provider.update_active() && (provider.incompatible || (provider.behind_latest && !provider.can_update)) {
@@ -637,7 +502,7 @@ fn enabled_provider_row<S: 'static>(
             } else {
                 "This installation can’t be updated from Tot."
             });
-        card = card.child(el().w_full().pl(38.).child(well_box(
+        card = card.child(el().w_full().pl(40.).child(well_box(
             col().w_full().px(10.).py(7.).gap(2.)
                 .child(txt("Update unavailable", LABEL, c.text))
                 .child(txt(message, META, c.secondary).w_full().wrap()),
@@ -654,25 +519,15 @@ fn enabled_provider_row<S: 'static>(
         let btn_label = format!("Update to {version_label}");
         let note = format!("{version_label} is ready to install on this host.");
         card = card.child(
-            el().w_full().pl(38.).child(well_box(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .px(10.)
-                    .py(7.)
-                    .gap(10.)
-                    .items_center()
-                    .child(txt(&note, META, c.secondary).grow(1.).shrink().min_w(140.).wrap())
-                    .child(primary_button(
-                        format!("provider-update-{}", provider.instance_id),
-                        &btn_label,
-                        !scopes.can_t3_connect || busy || s.providers_load.is_pending(),
-                        c,
-                        move |root: &mut S| write(root).review_provider_update(pid_upd.clone(), version.clone()),
-                    )),
-                c,
-                8.,
-            )),
+            row().w_full().pl(40.).flex_wrap().gap(10.).items_center()
+                .child(txt(&note, META, c.secondary).grow(1.).shrink().min_w(140.).wrap())
+                .child(primary_button(
+                    format!("provider-update-{}", provider.instance_id),
+                    &btn_label,
+                    !scopes.can_t3_connect || busy || s.providers_load.is_pending(),
+                    c,
+                    move |root: &mut S| write(root).review_provider_update(pid_upd.clone(), version.clone()),
+                )),
         );
     }
 
@@ -778,7 +633,7 @@ fn disabled_provider_row<S: 'static>(
                 .grow(1.)
                 .shrink()
                 .min_w(160.)
-                .gap(10.)
+                .gap(12.)
                 .items_center()
                 .child(provider_brand_tile(provider, display_name, false, c))
                 .child(col().grow(1.).shrink().min_w(0.).gap(3.).child(identity).child(status_line)),
@@ -788,9 +643,9 @@ fn disabled_provider_row<S: 'static>(
     let mut item = col()
         .key(format!("provider-row-{}", provider.instance_id))
         .w_full()
-        .px(12.)
-        .py(8.)
-        .gap(7.)
+        .px(ROW_X)
+        .py(ROW_Y)
+        .gap(8.)
         .child(header);
 
     if editing {
@@ -1199,9 +1054,9 @@ fn provider_add_row<S: 'static>(
     let mut add_card = col()
         .key("provider-add-card")
         .w_full()
-        .px(12.)
-        .py(10.)
-        .gap(10.)
+        .px(ROW_X)
+        .py(ROW_Y)
+        .gap(12.)
         .child(
             row()
                 .w_full()
@@ -1245,12 +1100,12 @@ fn provider_add_row<S: 'static>(
         );
 
     if s.provider_add_open {
-        let mut driver_picker = row().w_full().flex_wrap().gap(6.).items_center();
+        let mut driver_picker = segment_track("provider-add-driver", c).label("Provider type").flex_wrap();
         for driver in &snapshot.drivers {
             let drv = driver.clone();
             let label = provider_driver_label(driver);
             let active = &s.provider_add_driver == driver;
-            driver_picker = driver_picker.child(secondary_button(
+            driver_picker = driver_picker.child(segment(
                 format!("provider-add-driver-{driver}"),
                 &label,
                 active,
@@ -1355,28 +1210,12 @@ fn lead_model_section<S: 'static>(
     c: &ThemeColors,
     busy: bool,
 ) -> El {
-    let mut section = col()
-        .w_full()
-        .gap(8.)
-        .child(txt("Models", SETTINGS_HEADING, c.text));
-
     let Some(lm) = &s.lead_model_data else {
-        return section.child(settings_group(
-            row()
-                .w_full()
-                .padding(12.)
-                .child(txt(
-                    if s.lead_model_load.is_pending() {
-                        "Loading lead model…"
-                    } else {
-                        "Lead model status unavailable."
-                    },
-                    META,
-                    c.secondary,
-                )),
-            c,
-            10.,
-        ));
+        return settings_section("Models", None, None, if s.lead_model_load.is_pending() {
+            empty_card("Loading models…", "Reading Tot’s lead model from the host.", c)
+        } else {
+            empty_card("Models aren’t available", "Lead model status unavailable.", c)
+        }, c);
     };
 
     let ready = lm.ready_providers();
@@ -1410,21 +1249,12 @@ fn lead_model_section<S: 'static>(
         "Leads Tot’s main conversation.".to_owned()
     };
 
-    let brand_tile = well_box(
-        el().size(30., 30.).center().child(
-            super::ui::provider_brand_mark(active_driver, 16., c)
-                .unwrap_or_else(|| rune::icon(&crate::icons::SPARK, 15.).color(c.secondary)),
-        ),
-        c,
-        8.,
-    );
-
     let model_button = |worker: bool, current_label: &str, active_driver: &str, picker_disabled: bool| {
         let open = (if worker { s.worker_model_picker_open } else { s.lead_model_picker_open }) && !picker_disabled;
         super::ui::inset_control(
             row()
                 .key(if worker { "worker-model-picker-toggle" } else { "lead-model-picker-toggle" })
-                .min_h(36.)
+                .min_h(super::ui::BUTTON_H)
                 .pl(10.)
                 .pr(9.)
                 .gap(7.)
@@ -1469,43 +1299,6 @@ fn lead_model_section<S: 'static>(
         .min_w(112.)
     };
 
-    let mut card = col()
-        .key("lead-model-card")
-        .w_full()
-        .px(12.)
-        .py(10.)
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(10.)
-                .items_center()
-                .child(
-                    row()
-                        .grow(1.)
-                        .shrink()
-                        .min_w(160.)
-                        .gap(10.)
-                        .items_center()
-                        .child(brand_tile)
-                        .child(
-                            col()
-                                .grow(1.)
-                                .shrink()
-                                .min_w(0.)
-                                .gap(2.)
-                                .child(txt("Main conversation", LABEL, c.text))
-                                .child(txt(&subtitle, META, c.secondary).w_full().wrap()),
-                        ),
-                )
-                .child(model_button(false, &current_label, active_driver, picker_disabled)),
-        );
-
-    if let Some((setting, value)) = lm.current_reasoning() {
-        card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), setting, value));
-    }
-
     let worker = lm.worker_model.as_ref();
     let provider = worker.and_then(|m| ready.iter().find(|p| p.provider_instance_id == m.provider_id));
     let label = match worker {
@@ -1515,16 +1308,20 @@ fn lead_model_section<S: 'static>(
             .map(|item| item.display_label().to_owned())
             .unwrap_or_else(|| format!("{} (unavailable)", m.model_id)),
     };
-    card = card.child(
-        row().w_full().pt(10.).gap(10.).items_center().flex_wrap()
-            .border_sides([1., 0., 0., 0.], c.edge_soft)
-            .child(col().grow(1.).shrink().min_w(160.).gap(2.)
-                .child(txt("Worker model", LABEL, c.text))
-                .child(txt("Default for new workers. Task and project choices take priority.", META, c.secondary).w_full().wrap()))
-            .child(model_button(true, &label, provider.map_or("", |p| &p.driver_kind), s.worker_model_locked())),
-    );
-    section = section.child(settings_group(card, c, 10.));
-    section
+    let wide_row = |title: &str, note: &str, control: El| card_row(row().w_full().flex_wrap().gap(12.).items_center()
+        .child(col().grow(1.).shrink().min_w(160.).gap(2.)
+            .child(txt(title, LABEL, c.text).w_full().wrap())
+            .children((!note.is_empty()).then(|| txt(note, META, c.secondary).w_full().wrap())))
+        .child(control));
+    let mut rows = vec![wide_row("Main conversation", &subtitle,
+        model_button(false, &current_label, active_driver, picker_disabled))];
+    if let Some((setting, value)) = lm.current_reasoning() {
+        rows.push(wide_row("Reasoning", "", lead_reasoning(s, write, c,
+            busy || locked_reason.is_some() || s.pending_model.is_some(), setting, value)).key("lead-reasoning-row"));
+    }
+    rows.push(wide_row("Worker model", "Default for new workers. Task and project choices take priority.",
+        model_button(true, &label, provider.map_or("", |p| &p.driver_kind), s.worker_model_locked())));
+    settings_section("Models", None, None, settings_card(rows, c).key("lead-model-card"), c)
 }
 
 /// The selected model's reasoning for Tot's next main conversation turn: the model's own
@@ -1555,14 +1352,7 @@ fn lead_reasoning<S: 'static>(
             .px(10.),
         );
     }
-    col()
-        .key("lead-reasoning-row")
-        .w_full()
-        .gap(8.)
-        .pt(10.)
-        .border_sides([1., 0., 0., 0.], c.edge_soft)
-        .child(txt("Reasoning", LABEL, c.text))
-        .child(track)
+    track
 }
 
 // ---------------------------------------------------------------------------
@@ -1621,18 +1411,14 @@ pub fn settings_apps_body<S: 'static>(
 
     match s.apps_subtab {
         AppsSubTab::ProviderApps => {
-            body = body.child(txt(
-                "Manage extensions through the account or profile that supplies them. Changes here affect only the selected provider profile.",
-                BODY, c.secondary,
-            ).w_full().wrap());
             if let Some(providers) = &s.providers_data
                 && providers.available && !providers.providers.is_empty()
             {
-                let mut picker = row().w_full().flex_wrap().gap(6.).items_center();
+                let mut picker = segment_track("apps-provider", c).label("Provider profile").flex_wrap();
                 for p in &providers.providers {
                     let id = p.instance_id.clone();
                     let selected = s.apps_provider_id.as_deref() == Some(p.instance_id.as_str());
-                    picker = picker.child(secondary_button(
+                    picker = picker.child(segment(
                         format!("apps-provider-{}", p.instance_id),
                         if p.name.is_empty() { &p.instance_id } else { &p.name },
                         selected,
@@ -1641,9 +1427,8 @@ pub fn settings_apps_body<S: 'static>(
                         move |root: &mut S| write(root).select_apps_provider(id.clone()),
                     ));
                 }
-                body = body.child(col().w_full().gap(6.)
-                    .child(txt("Provider profile", SETTINGS_HEADING, c.text).role("heading").level(2))
-                    .child(picker));
+                body = body.child(settings_section("Provider profile",
+                    Some("Changes affect only the profile you choose."), None, picker, c));
             }
 
             if let Some(view) = s.plugins_data.as_ref().filter(|view|
@@ -1653,19 +1438,11 @@ pub fn settings_apps_body<S: 'static>(
                     body = body.child(super::ui::permission_note(&view.notice, c));
                 }
                 if view.entries.is_empty() {
-                    body = body.child(settings_group(
-                        col()
-                            .w_full()
-                            .padding(14.)
-                            .gap(4.)
-                            .child(txt("No extensions reported", LABEL, c.text))
-                            .child(txt("This provider profile has not reported any supported extensions.", META, c.secondary).w_full().wrap()),
-                        c,
-                        10.,
-                    ));
+                    body = body.child(empty_card("No extensions reported",
+                        "This provider profile has not reported any supported extensions.", c));
                 } else {
-                    let mut list = col().key("plugins-list").w_full();
-                    for (index, entry) in view.entries.iter().enumerate() {
+                    let mut list = Vec::new();
+                    for entry in &view.entries {
                         let name = entry.name.as_deref().unwrap_or(&entry.id);
                         let mut actions = row().flex_wrap().gap(6.).items_center();
                         for act in &entry.actions {
@@ -1692,82 +1469,35 @@ pub fn settings_apps_body<S: 'static>(
                             ));
                         }
                         let description = entry.description.as_deref().unwrap_or("").trim();
-                        let item = row()
-                                .key(format!("plugin-row-{}", entry.id))
-                                .w_full()
-                                .px(14.)
-                                .py(12.)
-                                .gap(10.)
-                                .flex_wrap()
-                                .items_center()
-                                .child(
-                                    col()
-                                        .w(220.)
-                                        .grow(1.)
-                                        .shrink()
-                                        .min_w(0.)
-                                        .gap(2.)
-                                        .child(
-                                            txt(name, LABEL, c.text).w_full().wrap(),
-                                        )
-                                        .child(
-                                            row()
-                                                .flex_wrap()
-                                                .gap(6.)
-                                                .items_center()
-                                                .child(badge_pill(&entry.kind, c.pill, c.secondary))
-                                                .child(badge_pill(&entry.state, c.pill, c.muted)),
-                                        )
-                                        .children((!description.is_empty()).then(||
-                                            txt(description, META, c.secondary).w_full().wrap())),
-                                )
-                                .child(actions);
-                        list = list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], c.edge_soft) } else { item });
+                        list.push(row().key(format!("plugin-row-{}", entry.id)).w_full()
+                            .px(ROW_X).py(ROW_Y).gap(12.).flex_wrap().items_center()
+                            .child(col().w(220.).grow(1.).shrink().min_w(0.).gap(2.)
+                                .child(txt(name, LABEL, c.text).w_full().wrap())
+                                .children((!description.is_empty()).then(||
+                                    txt(description, META, c.secondary).w_full().wrap()))
+                                .child(row().gap(4.).items_center().flex_wrap()
+                                    .child(txt(&entry.kind, META, c.muted)).child(txt("·", META, c.muted).a11y_hidden())
+                                    .child(txt(&entry.state, META, c.muted))))
+                            .child(actions));
                     }
-                    body = body.child(settings_group(list, c, 12.));
+                    body = body.child(settings_card(list, c).key("plugins-list"));
                 }
             } else if loading || busy {
                 body = body.child(super::ui::permission_note("Loading provider extensions…", c));
             } else {
-                body = body.child(settings_group(
-                    col()
-                        .w_full()
-                        .padding(14.)
-                        .child(txt(
-                            if s.apps_provider_id.is_some() {
-                                "Extensions are not available for this profile. Try Refresh."
-                            } else {
-                                "Connect a provider in Providers to see its extensions here."
-                            },
-                            META,
-                            c.secondary,
-                        ).w_full().wrap()),
-                    c,
-                    10.,
-                ));
+                body = body.child(empty_card("No extensions to show", if s.apps_provider_id.is_some() {
+                    "Extensions are not available for this profile. Try Refresh."
+                } else {
+                    "Connect a provider in Providers to see its extensions here."
+                }, c));
             }
         }
         AppsSubTab::DirectConnections => {
-            body = body.child(
-                txt("Connect tools directly to Tot. Adding a server does not give it to every agent: choose which conversations or work sessions can use it.", BODY, c.secondary)
-                    .w_full().wrap(),
-            );
             if let Some(view) = &s.app_connections_data {
                 if let Some(err) = &view.session_error {
                     body = body.child(banner(err, true, c));
                 }
-                body = body.child(
-                    txt("Your servers", SETTINGS_HEADING, c.text).role("heading").level(2),
-                );
-                if view.connections.is_empty() {
-                    body = body.child(settings_group(
-                        col().w_full().padding(14.).gap(4.)
-                            .child(txt("No MCP servers added", LABEL, c.text))
-                            .child(txt("Add an HTTPS server or choose a trusted server discovered on this host.", META, c.secondary).w_full().wrap()),
-                        c,
-                        10.,
-                    ));
-                }
+                let mut servers = Vec::new();
                 for conn in &view.connections {
                     let cid = conn.id.clone();
                     let cid_connect = cid.clone();
@@ -1779,8 +1509,9 @@ pub fn settings_apps_body<S: 'static>(
                     let mut card = col()
                         .key(format!("app-conn-row-{}", conn.id))
                         .w_full()
-                        .padding(12.)
-                        .gap(8.)
+                        .px(ROW_X)
+                        .py(ROW_Y)
+                        .gap(10.)
                         .child(
                             row()
                                 .w_full()
@@ -1890,9 +1621,7 @@ pub fn settings_apps_body<S: 'static>(
                     }
 
                     if enabled && !view.sessions.is_empty() {
-                        card = card
-                            .child(divider(c))
-                            .child(txt("Session access", LABEL, c.text));
+                        card = card.child(txt("Who can use it", super::ui::META_ON, c.text).pt(4.));
                         for session in &view.sessions {
                             let granted = conn.grants.contains(&session.grant_key());
                             let disabled = !can_write
@@ -1933,8 +1662,14 @@ pub fn settings_apps_body<S: 'static>(
                         }
                     }
 
-                    body = body.child(settings_group(card, c, 10.));
+                    servers.push(card);
                 }
+                body = body.child(settings_section("Your servers",
+                    Some("A server reaches only the conversations and work you give it to."), None,
+                    if servers.is_empty() {
+                        empty_card("No MCP servers added",
+                            "Add an HTTPS server or choose a trusted server discovered on this host.", c)
+                    } else { settings_card(servers, c) }, c));
             } else {
                 body = body.child(super::ui::permission_note(
                     if loading || busy { "Loading MCP servers…" } else { "MCP servers could not be loaded. Try Refresh." },
@@ -1944,22 +1679,20 @@ pub fn settings_apps_body<S: 'static>(
             if let Some(view) = &s.app_connections_data
                 && !view.discovered.is_empty() && s.client.is_loopback()
             {
-                let mut found = col().w_full().padding(12.).gap(10.)
-                    .child(txt("Discovered on this host", SETTINGS_HEADING, c.text).role("heading").level(2))
-                    .child(txt("Only enable servers you trust. Local commands run as your host account.", META, c.secondary).w_full().wrap());
-                for server in &view.discovered {
+                let found = view.discovered.iter().map(|server| {
                     let id = server.id.clone();
-                    found = found.child(row().w_full().gap(10.).items_center()
-                        .flex_wrap()
+                    card_row(row().w_full().gap(12.).items_center().flex_wrap()
                         .child(col().w(190.).grow(1.).shrink().min_w(0.).gap(2.)
                             .child(txt(&server.name, LABEL, c.text).w_full().wrap())
                             .child(txt(&format!("{} · {}", server.source, server.detail), META, c.secondary).w_full().wrap()))
                         .child(secondary_button(format!("mcp-found-{id}"),
                             if server.local { "Run and enable" } else { "Enable" }, false,
                             !can_write || busy || !server.available, c,
-                            move |root: &mut S| write(root).connect_app_connection(id.clone()))));
-                }
-                body = body.child(settings_group(found, c, 10.));
+                            move |root: &mut S| write(root).connect_app_connection(id.clone()))))
+                });
+                body = body.child(settings_section("Discovered on this host",
+                    Some("Only enable servers you trust. Local commands run as your host account."), None,
+                    settings_card(found, c), c));
             }
             if can_write {
                 let local = s.app_conn_local && s.client.is_loopback();
@@ -1974,28 +1707,25 @@ pub fn settings_apps_body<S: 'static>(
                         let s = write(root);
                         if !s.app_conn_local { s.app_conn_local = true; s.app_conn_url = rune::TextEdit::new(""); }
                     }));
-                body = body.child(settings_group(
-                    col().w_full().padding(12.).gap(10.)
-                        .child(row().w_full().flex_wrap().justify_between().items_center().gap(8.)
-                            .child(txt("Add an MCP server", SETTINGS_HEADING, c.text).role("heading").level(2))
-                            .child(transport))
-                        .child(input_field("app-conn-name", &s.app_conn_name, "Server name", "Server name", c,
-                            move |root: &mut S| &mut write(root).app_conn_name))
-                        .child(input_field("app-conn-url", &s.app_conn_url,
-                            if local { "Command and arguments" } else { "MCP HTTPS address" },
-                            if local { r#"["my-server", "--stdio"]"# } else { "https://service.example/mcp" }, c,
-                            move |root: &mut S| &mut write(root).app_conn_url))
+                let form = col().w_full().gap(10.)
+                    .child(input_field("app-conn-name", &s.app_conn_name, "Server name", "Server name", c,
+                        move |root: &mut S| &mut write(root).app_conn_name))
+                    .child(input_field("app-conn-url", &s.app_conn_url,
+                        if local { "Command and arguments" } else { "MCP HTTPS address" },
+                        if local { r#"["my-server", "--stdio"]"# } else { "https://service.example/mcp" }, c,
+                        move |root: &mut S| &mut write(root).app_conn_url))
+                    .child(row().w_full().flex_wrap().gap(10.).items_center()
                         .child(txt(if local {
                             "Paste an executable, JSON array or command and args object. Only run trusted software. Commands run with your host account. Keep secrets out of arguments."
                         } else if s.client.is_loopback() {
                             "Use a Streamable HTTP endpoint. Connect to sign in, then grant access by session."
                         } else { "Use an HTTPS endpoint here. Add local commands from the host desktop." },
-                            META, c.secondary).w_full().wrap())
-                        .child(row().w_full().justify_end().child(primary_button("app-conn-add", "Add server",
+                            META, c.secondary).grow(1.).min_w(180.).shrink().wrap())
+                        .child(primary_button("app-conn-add", "Add server",
                             busy || s.app_conn_name.text.trim().is_empty() || !valid,
-                            c, move |root: &mut S| write(root).submit_create_app_connection()))),
-                    c, 10.,
-                ));
+                            c, move |root: &mut S| write(root).submit_create_app_connection())));
+                body = body.child(settings_section("Add an MCP server", None, Some(transport),
+                    settings_card([card_row(form)], c), c));
             }
         }
     }
@@ -2037,47 +1767,22 @@ pub fn settings_browser_body<S: 'static>(
         "Passkeys and security keys for third-party sites are not available in this build. Use your default browser for those."
     };
 
-    let title = |label: &str| txt(label, SETTINGS_HEADING, c.text).role("heading").level(2);
-    let detail = |message: &str| txt(message, BODY, c.secondary).w_full().wrap();
-    body = body.child(
-        col().w_full().gap(8.)
-            .child(title("On this device"))
-            .child(settings_group(
-                col().w_full().padding(14.).gap(5.)
-                    .child(row().w_full().flex_wrap().items_center().gap(8.)
-                        .child(txt("Built-in browser", LABEL, c.text).grow(1.))
-                        .child(badge_pill(
-                            status_badge,
-                            if is_ok { c.working_bg } else { c.paused_bg },
-                            if is_ok { c.working } else { c.paused },
-                        )))
-                    .child(detail(&status_detail)),
-                c,
-                10.,
-            )),
-    );
+    let fact = |title: &str, note: &str| card_row(col().w_full().gap(2.)
+        .child(txt(title, LABEL, c.text).w_full().wrap())
+        .child(txt(note, META, c.secondary).w_full().wrap()));
+    body = body.child(settings_card([card_row(preference_row("Built-in browser", &status_detail,
+        badge_pill(
+            status_badge,
+            if is_ok { c.working_bg } else { c.paused_bg },
+            if is_ok { c.working } else { c.paused },
+        ), false, c))], c));
 
     if is_ok {
-        body = body.child(
-            col().w_full().gap(8.)
-                .child(title("Privacy and sign-in"))
-                .child(settings_group(
-                    col().w_full().padding(14.).gap(10.)
-                        .child(col().w_full().gap(4.)
-                            .child(txt("Sign in privately", LABEL, c.text))
-                            .child(detail("Choose “Sign in privately” from the browser menu before typing credentials. Tot’s tools cannot interact with the tab until you end private sign-in.")))
-                        .child(divider(c))
-                        .child(col().w_full().gap(4.)
-                            .child(txt("Shared browser session", LABEL, c.text))
-                            .child(detail("Regular tabs share a sign-in profile on this device.")))
-                        .child(divider(c))
-                        .child(col().w_full().gap(4.)
-                            .child(txt("Passkeys and autofill", LABEL, c.text))
-                            .child(detail(sign_in_detail))),
-                    c,
-                    10.,
-                )),
-        );
+        body = body.child(settings_section("Privacy and sign-in", None, None, settings_card([
+            fact("Sign in privately", "Choose “Sign in privately” from the browser menu before typing credentials. Tot’s tools cannot interact with the tab until you end private sign-in."),
+            fact("Shared browser session", "Regular tabs share a sign-in profile on this device."),
+            fact("Passkeys and autofill", sign_in_detail),
+        ], c), c));
     }
 
     body

@@ -3,33 +3,12 @@
 use super::DesktopSurfacesState;
 use super::models::{AppearanceTarget, MemoryViewTab, valid_bot_name, valid_owner_name};
 use super::ui::{
-    BODY, LABEL, META, SETTINGS_HEADING, badge_pill, danger_button, input_field, settings_group,
-    preference_row, primary_button, secondary_button, segment, segment_track, toggle_pill, txt,
-    well_box,
+    BODY, LABEL, META, badge_pill, card_row, danger_button, empty_card, icon_button, IconState, input_field,
+    preference_row, primary_button, secondary_button, segment, segment_track, settings_card, settings_group,
+    settings_section, toggle_pill, txt, well_box,
 };
 use crate::appearance::{AppearanceMode, ThemeColors, bundled_themes};
 use rune::{El, Key, TextEdit, col, el, row, text_input};
-
-fn section_header(title: &str, description: &str, c: &ThemeColors) -> El {
-    col().grow(1.).min_w(0.).gap(3.)
-        .child(txt(title, SETTINGS_HEADING, c.text).w_full().wrap())
-        .child(txt(description, BODY, c.secondary).w_full().wrap())
-}
-
-fn section(title: &str, description: &str, content: El, c: &ThemeColors) -> El {
-    col().w_full().gap(10.).child(section_header(title, description, c)).child(content)
-}
-
-fn preference_group(items: impl IntoIterator<Item = El>, c: &ThemeColors) -> El {
-    let mut grouped = col().w_full();
-    for (i, item) in items.into_iter().enumerate() {
-        if i != 0 {
-            grouped = grouped.child(el().w_full().h(1.).fill(c.edge_soft));
-        }
-        grouped = grouped.child(col().w_full().px(14.).py(12.).child(item));
-    }
-    settings_group(grouped, c, 12.)
-}
 
 // ---------------------------------------------------------------------------
 // Appearance
@@ -44,7 +23,7 @@ fn font_preview(interface_inter: bool, thread_inter: bool, c: &ThemeColors) -> E
     let thread = style(thread_inter);
     use crate::hugeicons::{ARROW_UP, MESSAGE_SQUARE_TEXT};
     well_box(
-        col().key("appearance-font-live-preview").w(242.).min_w(242.).grow(1.).gap(12.).padding(12.)
+        col().key("appearance-font-live-preview").w_full().gap(10.).padding(12.)
             .child(row().w_full().items_center().gap(8.)
                 .child(rune::icon(&MESSAGE_SQUARE_TEXT, 14.).color(c.secondary))
                 .child(txt("Sample conversation", META.family(ui), c.secondary)
@@ -64,15 +43,16 @@ fn font_preview(interface_inter: bool, thread_inter: bool, c: &ThemeColors) -> E
                 .child(txt("Reply to Tot", BODY.family(thread), c.secondary).grow(1.).min_w(0.).wrap())
                 .child(el().size(24., 24.).center().radius(6.).fill(c.action)
                     .child(rune::icon(&ARROW_UP, 13.).color(c.on_action)))),
-        c, 12.,
+        c, 9.,
     )
 }
 
 #[cfg(not(target_os = "ios"))]
-fn typography<S: 'static>(
+fn fonts<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
+    stacked: bool,
 ) -> El {
     let interface = s.appearance.uses_inter();
     let thread = s.appearance.thread_uses_inter();
@@ -80,9 +60,9 @@ fn typography<S: 'static>(
         ("appearance-font", "Interface font", "Menus, buttons, and labels around conversations.", interface, false),
         ("appearance-thread-font", "Thread font", "Messages and the reply box.", thread, true),
     ];
-    let options = families.into_iter().map(|(key, title, note, inter, is_thread)| {
+    let rows = families.map(|(key, title, note, inter, is_thread)| {
         let choices = [(false, "OpenMono"), (true, "Inter")].into_iter().fold(
-            segment_track(key, c).label(title).w_full(),
+            segment_track(key, c).label(title),
             |choices, (use_inter, name)| {
                 choices.child(segment(
                     format!("{key}-{name}"), name, inter == use_inter, false, c,
@@ -94,25 +74,20 @@ fn typography<S: 'static>(
                             state.appearance.set_inter(use_inter)
                         }.err();
                     },
-                ).label(format!("{title}: {name}")).press_on_return().grow(1.).h(32.))
+                ).label(format!("{title}: {name}")).press_on_return())
             },
         );
-        preference_row(title, note, choices, true, c).key(format!("{key}-row"))
+        card_row(preference_row(title, note, choices, stacked, c)).key(format!("{key}-row"))
     });
-    col().w_full().gap(10.)
-        .child(row().w_full().flex_wrap().items_center().gap(8.)
-            .child(section_header("Typography", "Set the interface and conversation fonts separately.", c))
-            .child(secondary_button(
-                "appearance-font-reset".into(), "Reset fonts", false, interface && !thread, c,
-                move |root: &mut S| {
-                    let state = write(root);
-                    state.settings_error = state.appearance.reset_fonts().err();
-                },
-            ).help("Restore Inter for the interface and OpenMono for threads.")))
-        .child(row().w_full().flex_wrap().gap(10.)
-            .child(preference_group(options, c).w(242.).min_w(242.).grow(1.))
-            .child(font_preview(interface, thread, c)))
-        .child(txt("Fonts stay on this device. Code always uses OpenMono.", META, c.secondary).w_full().wrap())
+    let reset = (!interface || thread).then(|| secondary_button(
+        "appearance-font-reset".into(), "Reset fonts", false, false, c,
+        move |root: &mut S| {
+            let state = write(root);
+            state.settings_error = state.appearance.reset_fonts().err();
+        },
+    ).help("Restore Inter for the interface and OpenMono for threads."));
+    settings_section("Fonts", Some("Saved on this device. Code always uses OpenMono."), reset,
+        settings_card(rows.into_iter().chain([card_row(font_preview(interface, thread, c))]), c), c)
 }
 
 fn palette_preview(colors: &crate::appearance::AppThemeColors) -> El {
@@ -133,58 +108,48 @@ pub fn settings_appearance_body<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     mut body: El,
+    narrow: bool,
 ) -> El {
     let can_write_host = s.client.scopes().can_write_settings;
     let effective = s.appearance.effective();
 
-    #[cfg(not(target_os = "ios"))]
-    {
-        body = body.child(typography(s, write, c));
-    }
-
-    let has_override = s.appearance.has_device_override();
-    let device = s.appearance_target == AppearanceTarget::Device || has_override;
-    let mut target_row = col().gap(8.).child(
-        segment_track("appearance-target", c).label("Theme location").flex_wrap()
-            .child(segment(
-                "appearance-target-host".into(), "Sync with host", !device, !can_write_host, c,
-                move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Host),
-            ))
-            .child(segment(
-                "appearance-target-device".into(), "This device only", device, false, c,
-                move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Device),
-            )),
-    );
-    if has_override {
-        target_row = target_row.child(secondary_button(
-            "appearance-reset-device".into(), "Use host theme", false, false, c,
-            move |root: &mut S| write(root).clear_device_override(),
-        ));
-    }
     let modes = AppearanceMode::ALL.into_iter().fold(
-        segment_track("appearance-mode", c).w_full().label("Color mode"),
+        segment_track("appearance-mode", c).label("Color mode"),
         |modes, mode| modes.child(segment(
             format!("appearance-mode-{}", mode.as_wire()), mode.label(),
             effective.mode == mode, false, c,
             move |root: &mut S| write(root).apply_appearance_change(Some(mode), None, None),
-        ).grow(1.).h(32.).label(format!("{} mode", mode.label()))),
+        ).label(format!("{} mode", mode.label()))),
     );
-    body = body.child(section(
-        "Display",
-        "Adjust color mode and choose where theme changes are saved.",
-        preference_group([
-            preference_row(
-                "Theme location", if can_write_host {
-                    "Sync theme changes with your host or keep them on this device."
-                } else {
-                    "This connection can only make theme changes on this device."
-                }, target_row, true, c,
-            ),
-            preference_row(
-                "Color mode", "System follows your device’s light or dark setting.", modes, true, c,
-            ),
-        ], c), c,
-    ));
+    let has_override = s.appearance.has_device_override();
+    let device = s.appearance_target == AppearanceTarget::Device || has_override;
+    let target = row().gap(8.).items_center().flex_wrap()
+        .children(has_override.then(|| secondary_button(
+            "appearance-reset-device".into(), "Use host theme", false, false, c,
+            move |root: &mut S| write(root).clear_device_override(),
+        )))
+        .child(segment_track("appearance-target", c).label("Save theme changes to")
+            .child(segment(
+                "appearance-target-host".into(), "All devices", !device, !can_write_host, c,
+                move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Host),
+            ))
+            .child(segment(
+                "appearance-target-device".into(), "This device", device, false, c,
+                move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Device),
+            )));
+    let motion = toggle_pill(
+        "settings-motion-toggle", "Animate the Tot orb", s.host_prefs.motion, !can_write_host, c,
+        move |root: &mut S| write(root).toggle_motion(),
+    );
+    body = body.child(settings_section("Display", None, None, settings_card([
+        card_row(preference_row("Color mode", "System follows your device’s light or dark setting.", modes, narrow, c)),
+        card_row(preference_row("Save theme changes to", if can_write_host {
+            "Sync the color mode and theme through your host, or keep them here."
+        } else {
+            "This connection can only change the theme on this device."
+        }, target, narrow, c)),
+        card_row(preference_row("Animate the Tot orb", "Follows your system’s reduced motion setting.", motion, false, c)),
+    ], c), c));
 
     let mut gallery = row().w_full().flex_wrap().gap(10.);
     for theme in bundled_themes() {
@@ -192,7 +157,7 @@ pub fn settings_appearance_body<S: 'static>(
         let dark_selected = effective.palettes.dark == theme.id;
         let both_selected = light_selected && dark_selected;
         let mut choices = segment_track(format!("theme-palettes-{}", theme.id), c)
-            .label(format!("{} palettes", theme.label)).w_full();
+            .label(format!("Use {} for", theme.label)).w_full();
         for (wire, label, selected) in [
             ("both", "Both", both_selected),
             ("light", "Light", light_selected && !both_selected),
@@ -206,37 +171,29 @@ pub fn settings_appearance_body<S: 'static>(
                         None, (wire != "dark").then_some(id.as_str()), (wire != "light").then_some(id.as_str()),
                     );
                 },
-            ).grow(1.).h(32.));
+            ).label(format!("{}: {}", theme.label, match wire {
+                "both" => "light and dark mode", "light" => "light mode", _ => "dark mode",
+            })).px(6.).grow(1.));
         }
-        let applied = match (light_selected, dark_selected) {
-            (true, true) => "Light & dark",
-            (true, false) => "Light",
-            (false, true) => "Dark",
-            (false, false) => "Not applied",
-        };
-        gallery = gallery.child(settings_group(
-            col().key(format!("theme-row-{}", theme.id)).w(208.).min_w(208.).grow(1.).padding(10.).gap(8.)
+        let card = settings_group(
+            col().key(format!("theme-row-{}", theme.id)).w(208.).min_w(208.).grow(1.).padding(10.).gap(9.)
                 .child(row().w_full().gap(6.).child(palette_preview(&theme.light)).child(palette_preview(&theme.dark)))
-                .child(row().w_full().items_center().gap(4.).justify_between()
-                    .child(txt(&theme.label, LABEL, c.text).key("theme-name").grow(1.).min_w(0.).wrap())
-                    .child(txt(applied, META, if light_selected || dark_selected { c.secondary } else { c.muted })))
+                .child(txt(&theme.label, LABEL, c.text).key("theme-name").w_full().px(2.).wrap())
                 .child(choices),
             c, 12.,
-        ));
+        );
+        gallery = gallery.child(if light_selected || dark_selected {
+            card.border(1., c.text.alpha(0.34))
+        } else { card });
     }
-    body = body.child(section("Themes", "Choose a palette for light mode, dark mode, or both.", gallery, c));
+    body = body.child(settings_section("Themes", Some("Use one theme throughout, or a different one for light and dark mode."),
+        None, gallery, c));
 
-    body.child(section(
-        "Motion", "Control movement in the workspace.",
-        preference_group([preference_row(
-            "Animate the Tot orb",
-            "Follows your system’s reduced motion setting.",
-            toggle_pill(
-                "settings-motion-toggle", "Animate the Tot orb", s.host_prefs.motion, !can_write_host, c,
-                move |root: &mut S| write(root).toggle_motion(),
-            ), false, c,
-        )], c), c,
-    ))
+    #[cfg(not(target_os = "ios"))]
+    {
+        body = body.child(fonts(s, write, c, narrow));
+    }
+    body
 }
 
 // ---------------------------------------------------------------------------
@@ -279,6 +236,7 @@ fn dictation_preference<S: 'static>(
     record_audio: bool,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
+    narrow: bool,
 ) -> El {
     let (status, detail) = if state.directory.is_none() {
         ("Unavailable".to_owned(), "Tot couldn’t open the local speech model folder.")
@@ -293,33 +251,29 @@ fn dictation_preference<S: 'static>(
     } else {
         ("Not installed".to_owned(), "Download Parakeet for live English dictation on your device (731 MB).")
     };
-    let mut model = col().gap(8.).w_full()
-        .child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-            .child(txt("Speech model", LABEL, c.text))
-            .child(badge_pill(&status, c.pill, if state.repair || state.directory.is_none() { c.error } else { c.secondary })))
-        .child(txt(detail, META, c.secondary).w_full().wrap());
-    if let Some(error) = &download.error {
-        model = model.child(well_box(
-            col().w_full().padding(8.).role("status").child(txt(error, META, c.error).w_full().wrap()), c, 8.,
-        ));
-    }
-    if !state.installed || state.repair || download.active() {
-        model = model.child(secondary_button(
-            "settings-dictation-download".into(),
-            if download.active() { "Cancel download" } else if state.repair { "Repair model" } else { "Download model" },
-            false, state.directory.is_none(), c, move |root: &mut S| {
-                let s = write(root);
-                if s.speech_download.active() { s.speech_download.cancel(); }
-                else { s.speech_download.start(s.update_check_waker.clone()); }
-            },
-        ));
-    }
+    let action = (!state.installed || state.repair || download.active()).then(|| secondary_button(
+        "settings-dictation-download".into(),
+        if download.active() { "Cancel download" } else if state.repair { "Repair model" } else { "Download model" },
+        false, state.directory.is_none(), c, move |root: &mut S| {
+            let s = write(root);
+            if s.speech_download.active() { s.speech_download.cancel(); }
+            else { s.speech_download.start(s.update_check_waker.clone()); }
+        },
+    ));
+    let trailing = row().gap(8.).items_center().flex_wrap()
+        .child(badge_pill(&status, c.pill, if state.repair || state.directory.is_none() { c.error } else { c.secondary }))
+        .children(action);
+    let model = col().w_full().gap(8.)
+        .child(preference_row("Speech model", detail, trailing, narrow, c))
+        .children(download.error.as_ref().map(|error| {
+            txt(error, META, c.error).role("status").w_full().wrap()
+        }));
 
-    preference_group([
-        model,
-        preference_row(
+    settings_card([
+        card_row(model),
+        card_row(preference_row(
             "Record audio for models",
-            "On supported models, finishing a recording uploads it to your Tot host as a draft attachment. Send it to share tone and pacing. Other models use local dictation.",
+            "On supported models, uploads the recording as a draft attachment so tone and pacing come through.",
             toggle_pill("settings-record-audio", "Record audio for models", record_audio,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
@@ -330,10 +284,10 @@ fn dictation_preference<S: 'static>(
                     }
                 }),
             false, c,
-        ),
-        preference_row(
+        )),
+        card_row(preference_row(
             "Remove filler words",
-            "Remove pauses like “um” and “uh” throughout English dictation when you finish.",
+            "Leaves out pauses like “um” and “uh” from English dictation.",
             toggle_pill("settings-dictation-cleanup", "Remove filler words", state.cleanup,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
@@ -349,7 +303,7 @@ fn dictation_preference<S: 'static>(
                     }
                 }),
             false, c,
-        ),
+        )),
     ], c)
 }
 
@@ -428,8 +382,11 @@ fn identity_row<S: 'static>(
             false
         });
     let input = if dirty && !valid { input.border(1., c.error.alpha(0.65)) } else { input };
-    let mut control = col().gap(6.).w_full();
-    if active && dirty {
+    // Save and Cancel appear once there is something to save.
+    let mut control = col().gap(8.).w_full();
+    if busy && dirty {
+        control = control.child(input).child(draft_hint("Saving…", false, c));
+    } else if active && dirty {
         let error = format!("Enter 1–{limit} characters on one line.");
         control = control.child(input).child(draft_footer(
             draft_hint(if valid { "Unsaved changes" } else { &error }, !valid, c)
@@ -444,14 +401,9 @@ fn identity_row<S: 'static>(
                 .label(format!("Save {}", title.to_lowercase())).press_on_return(),
         ));
     } else {
-        control = control.child(row().w_full().gap(8.).items_center().child(input).child(
-            secondary_button(
-                save_key.into(), if busy { "Saving…" } else { "Save" }, false, true, c,
-                |_: &mut S| {},
-            ).label(if busy { "Save in progress".to_owned() } else { format!("Save {}", title.to_lowercase()) }),
-        ));
+        control = control.child(row().w_full().child(input));
     }
-    preference_row(title, desc, if narrow { control } else { control.w(302.) }, narrow, c)
+    card_row(preference_row(title, desc, if narrow { control } else { control.w(280.) }, narrow, c))
 }
 
 pub fn settings_general_body<S: 'static>(
@@ -470,48 +422,34 @@ pub fn settings_general_body<S: 'static>(
         ));
     }
 
-    body = body.child(section(
-        "Identity", "Choose the names you and Tot see in conversations.",
-        preference_group([
-            identity_row(IdentityField::Owner, s, write, narrow, c),
-            identity_row(IdentityField::Assistant, s, write, narrow, c),
-        ], c), c,
-    ));
+    body = body.child(settings_section("Names", None, None, settings_card([
+        identity_row(IdentityField::Owner, s, write, narrow, c),
+        identity_row(IdentityField::Assistant, s, write, narrow, c),
+    ], c), c));
 
     let toggle_row = |title: &str, desc: &str, key: &'static str, checked: bool,
                       on_press: fn(&mut DesktopSurfacesState)| {
-        preference_row(
+        card_row(preference_row(
             title, desc,
             toggle_pill(key, title, checked, !can_write, c, move |root: &mut S| on_press(write(root))),
             false,
             c,
-        )
+        ))
     };
-    body = body.child(section(
-        "Conversation", "Set when Tot speaks up and how much detail it shares.",
-        preference_group([
+    body = body.child(settings_section("Replies", None, None, settings_card([
         toggle_row(
-            "Detailed replies", "Include more background and explain decisions in Tot’s replies.",
+            "Detailed replies", "Include more background and explain decisions.",
             "settings-detailed-replies", s.host_prefs.detailed_replies, DesktopSurfacesState::toggle_detailed_replies,
         ),
         toggle_row(
-            "Progress updates", "Share intermediate status while background work runs.",
+            "Progress updates", "Hear from Tot while background work is still running.",
             "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
         ),
         toggle_row(
-            "Suggested replies", "Press Tab to insert a suggested follow-up in an empty composer. Escape dismisses it.",
+            "Suggested replies", "Offer a follow-up in an empty composer. Tab inserts it; Escape dismisses it.",
             "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
         ),
-        ], c), c,
-    ));
-
-    #[cfg(not(target_os = "ios"))]
-    if let Some(dictation) = &s.dictation_settings {
-        body = body.child(section(
-            "Dictation", "Manage on-device speech recognition and audio recording.",
-            dictation_preference(dictation, &s.speech_download, s.record_audio, write, c), c,
-        ));
-    }
+    ], c), c));
 
     let instructions_len = s.instructions_edit.text.chars().count();
     let valid = instructions_len <= 6000;
@@ -538,31 +476,36 @@ pub fn settings_general_body<S: 'static>(
         6001 => "Remove 1 character to save.".into(),
         over => format!("Remove {} characters to save.", over - 6000),
     };
-    let status = col().gap(3.).grow(1.).min_w(0.)
-        .child(draft_hint(&count, !valid, c))
-        .children((dirty && valid).then(|| draft_hint("Unsaved changes", false, c)));
-    body.child(section(
-        "Custom instructions", "Add standing guidance Tot should follow across conversations.",
-        settings_group(
-            col().w_full().padding(14.).gap(9.)
-                .child(instruction_box)
-                .child(draft_footer(
-                    status,
-                    (can_write && dirty && !s.prefs_writing).then(|| secondary_button(
-                        "settings-cancel-instructions".into(), "Cancel", false, false, c, |_: &mut S| {},
-                    ).press_on_return().on_press_tx(move |root: &mut S, tx| {
-                        let s = write(root);
-                        s.instructions_edit = TextEdit::new(&s.host_prefs.custom_instructions);
-                        tx.focus("settings-instructions", tx.by_keys());
-                    })),
-                    primary_button(
-                        "settings-save-instructions", if s.prefs_writing { "Saving…" } else { "Save instructions" },
-                        !ready, c, move |root: &mut S| write(root).save_instructions_edit(),
-                    ).press_on_return(),
-                )),
-            c, 12.,
-        ), c,
-    ))
+    let mut editor = col().w_full().gap(10.).child(instruction_box);
+    if s.prefs_writing && dirty {
+        editor = editor.child(draft_hint("Saving…", false, c));
+    } else if can_write && dirty {
+        editor = editor.child(draft_footer(
+            draft_hint(&count, !valid, c).w(150.).grow(1.).shrink().min_w(0.),
+            Some(secondary_button(
+                "settings-cancel-instructions".into(), "Cancel", false, false, c, |_: &mut S| {},
+            ).press_on_return().on_press_tx(move |root: &mut S, tx| {
+                let s = write(root);
+                s.instructions_edit = TextEdit::new(&s.host_prefs.custom_instructions);
+                tx.focus("settings-instructions", tx.by_keys());
+            })),
+            primary_button(
+                "settings-save-instructions", "Save instructions",
+                !ready, c, move |root: &mut S| write(root).save_instructions_edit(),
+            ).press_on_return(),
+        ));
+    }
+    body = body.child(settings_section(
+        "Custom instructions", Some("Standing guidance Tot follows in every conversation."), None,
+        settings_card([card_row(editor)], c), c,
+    ));
+
+    #[cfg(not(target_os = "ios"))]
+    if let Some(dictation) = &s.dictation_settings {
+        body = body.child(settings_section("Dictation", None, None,
+            dictation_preference(dictation, &s.speech_download, s.record_audio, write, c, narrow), c));
+    }
+    body
 }
 
 // ---------------------------------------------------------------------------
@@ -659,10 +602,18 @@ fn memory_forget_prompt<S: 'static>(
     ).border(1., c.error.alpha(0.40))
 }
 
+/// Host words such as `commitment` read as labels.
+fn sentence_case(word: &str) -> String {
+    let word = word.replace(['_', '-'], " ");
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 fn ask_to_forget_memory<S: 'static>(
     id: String, write: fn(&mut S) -> &mut DesktopSurfacesState, disabled: bool, c: &ThemeColors,
 ) -> El {
-    secondary_button(format!("memory-forget-{id}"), "Forget…", false, disabled, c, |_: &mut S| {})
+    icon_button(format!("memory-forget-{id}"), &crate::hugeicons::DELETE, "Forget memory…",
+        IconState { on: false, danger: true, disabled }, c, |_: &mut S| {})
         .press_on_return().on_press_tx(move |root: &mut S, tx| {
             let s = write(root);
             s.memory_editing_id = None;
@@ -687,7 +638,7 @@ pub fn settings_memory_body<S: 'static>(
         ));
     }
 
-    let mut views = segment_track("memory-view", c).label("Memory view").flex_wrap();
+    let mut views = segment_track("memory-view", c).label("Memory view");
     for view_tab in [MemoryViewTab::Current, MemoryViewTab::Review, MemoryViewTab::History] {
         views = views.child(segment(
             format!("memory-view-{}", view_tab.as_wire()), view_tab.label(),
@@ -695,26 +646,40 @@ pub fn settings_memory_body<S: 'static>(
             move |root: &mut S| write(root).set_memory_view(view_tab),
         ).press_on_return());
     }
-    let view_row = row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-        .child(views)
-        .child(super::ui::refresh_button(
-            "memory-refresh", "Refresh memory", busy, c,
-            move |root: &mut S| write(root).request_memory_load(),
-        ));
     let search_dirty = s.memory_search.text.trim() != s.memory_query_applied;
     let can_search = !busy && search_dirty;
-    let search_row = row().w_full().gap(8.).items_center()
-        .child(input_field(
-            "memory-search", &s.memory_search, "Search memories", "Search memories…", c,
-            move |root: &mut S| &mut write(root).memory_search,
-        ).on_submit(move |root: &mut S, _| {
-            if can_search { write(root).apply_memory_search(); }
-        }))
-        .child(secondary_button(
-            "memory-search-go".into(), "Search", false, !can_search, c,
-            move |root: &mut S| write(root).apply_memory_search(),
-        ).press_on_return());
-    let mut filters = col().w_full().padding(12.).gap(10.).child(view_row).child(search_row);
+    let mut filters = col().w_full().gap(10.)
+        .child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
+            .child(views)
+            .child(super::ui::refresh_button(
+                "memory-refresh", "Refresh memory", busy, c,
+                move |root: &mut S| write(root).request_memory_load(),
+            )))
+        .child(row().w_full().gap(8.).items_center()
+            .child(input_field(
+                "memory-search", &s.memory_search, "Search memories", "Search memories", c,
+                move |root: &mut S| &mut write(root).memory_search,
+            ).on_submit(move |root: &mut S, _| {
+                if can_search { write(root).apply_memory_search(); }
+            }))
+            .children(search_dirty.then(|| secondary_button(
+                "memory-search-go".into(), "Search", false, !can_search, c,
+                move |root: &mut S| write(root).apply_memory_search(),
+            ).press_on_return())));
+    if !s.memory_scopes.is_empty() {
+        let mut scopes = segment_track("memory-scope", c).label("Topic").flex_wrap().child(segment(
+            "memory-scope-all".into(), "All topics", s.memory_scope.is_empty(), false, c,
+            move |root: &mut S| write(root).set_memory_scope(String::new()),
+        ));
+        for scope in s.memory_scopes.iter().take(6) {
+            let id = scope.id.clone();
+            scopes = scopes.child(segment(
+                format!("memory-scope-{}", scope.id), &scope.title, s.memory_scope == scope.id, false, c,
+                move |root: &mut S| write(root).set_memory_scope(id.clone()),
+            ).max_w(250.));
+        }
+        filters = filters.child(scopes);
+    }
     if !s.memory_query_applied.is_empty() {
         filters = filters.child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
             .child(txt(&format!("Results for “{}”", s.memory_query_applied), META, c.secondary).grow(1.).min_w(0.).wrap())
@@ -727,36 +692,22 @@ pub fn settings_memory_body<S: 'static>(
                 tx.focus("memory-search", tx.by_keys());
             })));
     }
-    if !s.memory_scopes.is_empty() {
-        let mut scopes = row().w_full().flex_wrap().gap(6.).items_center().child(secondary_button(
-            "memory-scope-all".into(), "All topics", s.memory_scope.is_empty(), false, c,
-            move |root: &mut S| write(root).set_memory_scope(String::new()),
-        ));
-        for scope in s.memory_scopes.iter().take(6) {
-            let id = scope.id.clone();
-            scopes = scopes.child(secondary_button(
-                format!("memory-scope-{}", scope.id), &scope.title, s.memory_scope == scope.id, false, c,
-                move |root: &mut S| write(root).set_memory_scope(id.clone()),
-            ).max_w(250.));
-        }
-        filters = filters.child(scopes);
-    }
-    body = body.child(settings_group(filters, c, 12.));
+    body = body.child(filters);
 
     if let Some(page_data) = &s.memory_data {
-        let (title, detail) = match s.memory_view {
-            MemoryViewTab::Current => ("Current memories", "Context Tot can use in later conversations."),
-            MemoryViewTab::Review => ("Needs review", "Suggested changes and memories Tot wants you to check."),
-            MemoryViewTab::History => ("Memory history", "Past notes and memories you’ve archived."),
+        let detail = match s.memory_view {
+            MemoryViewTab::Current => "Context Tot can use in later conversations.",
+            MemoryViewTab::Review => "Suggested changes and memories Tot wants you to check.",
+            MemoryViewTab::History => "Past notes and memories you’ve archived.",
         };
         let count = match page_data.total {
             Some(1) => "1 memory".to_owned(),
             Some(total) => format!("{total} memories"),
             None => format!("{} shown", page_data.entries.len()),
         };
-        body = body.child(row().w_full().flex_wrap().gap(8.).items_center()
-            .child(section_header(title, detail, c))
-            .child(badge_pill(&count, c.pill, c.secondary)));
+        let caption = row().w_full().px(super::ui::ROW_X).gap(8.).items_center().flex_wrap()
+            .child(txt(detail, META, c.secondary).grow(1.).min_w(150.).wrap())
+            .child(txt(&count, META, c.secondary).role("status"));
         if page_data.entries.is_empty() {
             let (heading, note) = if busy {
                 ("Loading memories…", "Your results will appear here.")
@@ -769,14 +720,10 @@ pub fn settings_memory_body<S: 'static>(
                     MemoryViewTab::History => ("No history yet", "Archived memories and past notes will appear here."),
                 }
             };
-            body = body.child(settings_group(
-                col().w_full().padding(16.).gap(4.).role("status")
-                    .child(txt(heading, LABEL, c.text).w_full().wrap())
-                    .child(txt(note, BODY, c.secondary).w_full().wrap()),
-                c, 12.,
-            ));
+            body = body.child(col().w_full().gap(8.).child(caption).child(empty_card(heading, note, c)));
         } else {
-            let mut list = col().w_full().gap(8.);
+            let locked = !can_write || busy;
+            let mut list = Vec::new();
             for entry in &page_data.entries {
                 let stable_id = entry.stable_id();
                 let is_editing = s.memory_editing_id.as_deref() == Some(stable_id.as_str());
@@ -788,11 +735,8 @@ pub fn settings_memory_body<S: 'static>(
                     "archived" | "completed" | "cancelled"
                 );
 
-                let mut item = col()
-                    .key(format!("memory-entry-{stable_id}"))
-                    .w_full()
-                    .padding(14.)
-                    .gap(10.);
+                let mut item = col().key(format!("memory-entry-{stable_id}")).w_full()
+                    .px(super::ui::ROW_X).py(super::ui::ROW_Y).gap(8.);
 
                 if proposal {
                     if let Some(curr) = &entry.current_value {
@@ -811,148 +755,71 @@ pub fn settings_memory_body<S: 'static>(
                 }
 
                 if is_editing {
-                    list = list.child(settings_group(item.child(memory_editor(entry, &stable_id, s, write, c)), c, 12.)
-                        .border(1., c.focus.alpha(0.50)));
+                    list.push(item.child(memory_editor(entry, &stable_id, s, write, c)));
                     continue;
                 }
-                item = item.child(txt(&entry.value, BODY, c.text).w_full().wrap());
 
-                let mut meta_row = row().w_full().flex_wrap().gap(6.).items_center();
-                if let Some(cat) = &entry.category {
-                    meta_row = meta_row.child(badge_pill(cat, c.pill, c.secondary));
+                let mut facts: Vec<String> = entry.category.iter().map(|word| sentence_case(word)).collect();
+                if !entry.status.is_empty() && entry.status != "active" && !proposal {
+                    facts.push(sentence_case(&entry.status));
                 }
-                if !entry.status.is_empty() && entry.status != "active" {
-                    meta_row = meta_row.child(badge_pill(&entry.status, c.pill, c.muted));
-                }
-                if let Some(date) = &entry.date {
-                    meta_row = meta_row.child(txt(date, META, c.muted));
-                }
-                if entry.category.is_some() || entry.date.is_some()
-                    || (!entry.status.is_empty() && entry.status != "active")
-                {
-                    item = item.child(meta_row);
-                }
+                facts.extend(entry.date.clone());
+                let copy = col().grow(1.).shrink().min_w(200.).gap(3.)
+                    .child(txt(&entry.value, BODY, c.text).w_full().wrap())
+                    .children((!facts.is_empty()).then(|| txt(&facts.join(" · "), META, c.secondary).w_full().wrap()));
 
+                let mutate = |key: &str, name: &str, action: &'static str| {
+                    let entry = entry.clone();
+                    secondary_button(format!("memory-{key}-{stable_id}"), name, false, locked, c,
+                        move |root: &mut S| write(root).run_memory_mutation(entry.clone(), action, None))
+                };
+                let quick = |key: &str, glyph: &'static rune::Icon, name: &str, action: &'static str| {
+                    let entry = entry.clone();
+                    icon_button(format!("memory-{key}-{stable_id}"), glyph, name,
+                        IconState { on: false, danger: false, disabled: locked }, c,
+                        move |root: &mut S| write(root).run_memory_mutation(entry.clone(), action, None))
+                };
+                let forget = || ask_to_forget_memory(stable_id.clone(), write, locked, c);
+                let mut actions = row().flex_wrap().gap(4.).items_center();
                 if is_confirming_forget {
-                    item = item.child(memory_forget_prompt(entry, &stable_id, write, !can_write || busy, c));
+                    // The confirmation below replaces the row's actions.
+                } else if proposal {
+                    actions = actions.gap(6.)
+                        .child(mutate("accept", "Use suggestion", "accept"))
+                        .child(mutate("dismiss", "Keep current", "dismiss"));
+                } else if s.memory_view == MemoryViewTab::History || entry.status == "note" {
+                    actions = actions.children(inactive.then(|| mutate("restore", "Restore", "restore")))
+                        .children((inactive || entry.status == "note").then(forget));
                 } else {
-                    let mut actions = row().w_full().flex_wrap().gap(6.).items_center();
-                    if proposal {
-                        let e1 = entry.clone();
-                        let e2 = entry.clone();
-                        actions = actions
-                            .child(secondary_button(
-                                format!("memory-accept-{stable_id}"),
-                                "Use suggestion",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_memory_mutation(e1.clone(), "accept", None);
-                                },
-                            ))
-                            .child(secondary_button(
-                                format!("memory-dismiss-{stable_id}"),
-                                "Keep current",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_memory_mutation(e2.clone(), "dismiss", None);
-                                },
-                            ));
-                    } else if s.memory_view == MemoryViewTab::History || entry.status == "note" {
-                        if inactive {
-                            let e_restore = entry.clone();
-                            actions = actions.child(secondary_button(
-                                format!("memory-restore-{stable_id}"),
-                                "Restore",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_memory_mutation(
-                                        e_restore.clone(),
-                                        "restore",
-                                        None,
-                                    );
-                                },
-                            ));
-                        }
-                        if inactive || entry.status == "note" {
-                            actions = actions.child(ask_to_forget_memory(stable_id.clone(), write, !can_write || busy, c));
-                        }
-                    } else {
-                        if s.memory_view == MemoryViewTab::Review {
-                            let e_confirm = entry.clone();
-                            actions = actions.child(secondary_button(
-                                format!("memory-confirm-{stable_id}"),
-                                "Still current",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_memory_mutation(
-                                        e_confirm.clone(),
-                                        "confirm",
-                                        None,
-                                    );
-                                },
-                            ));
-                        }
-                        let edit_id = stable_id.clone();
-                        let value = entry.value.clone();
-                        actions = actions.child(secondary_button(
-                            format!("memory-edit-{stable_id}"), "Edit", false, !can_write || busy, c, |_: &mut S| {},
+                    if s.memory_view == MemoryViewTab::Review {
+                        actions = actions.child(mutate("confirm", "Still current", "confirm"));
+                    }
+                    if entry.category.as_deref() == Some("commitment") && entry.status == "open" {
+                        actions = actions.child(quick("complete", &crate::hugeicons::CHECK, "Mark complete", "complete"));
+                    }
+                    let edit_id = stable_id.clone();
+                    let value = entry.value.clone();
+                    actions = actions
+                        .child(icon_button(
+                            format!("memory-edit-{stable_id}"), &crate::hugeicons::PEN_LINE, "Edit memory",
+                            IconState { on: false, danger: false, disabled: locked }, c, |_: &mut S| {},
                         ).press_on_return().on_press_tx(move |root: &mut S, tx| {
                             let s = write(root);
                             s.memory_confirm_forget_id = None;
                             s.begin_memory_edit(edit_id.clone(), value.clone());
                             tx.focus(format!("memory-edit-input-{edit_id}"), tx.by_keys());
-                        }));
-                        if entry.category.as_deref() == Some("commitment") && entry.status == "open"
-                        {
-                            let e_complete = entry.clone();
-                            actions = actions.child(secondary_button(
-                                format!("memory-complete-{stable_id}"),
-                                "Mark complete",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_memory_mutation(
-                                        e_complete.clone(),
-                                        "complete",
-                                        None,
-                                    );
-                                },
-                            ));
-                        }
-                        let e_archive = entry.clone();
-                        actions = actions
-                            .child(secondary_button(
-                                format!("memory-archive-{stable_id}"),
-                                "Archive",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_memory_mutation(
-                                        e_archive.clone(),
-                                        "archive",
-                                        None,
-                                    );
-                                },
-                            ))
-                            .child(ask_to_forget_memory(stable_id.clone(), write, !can_write || busy, c));
-                    }
-                    item = item.child(actions);
+                        }))
+                        .child(quick("archive", &crate::hugeicons::ARCHIVE, "Archive memory", "archive"))
+                        .child(forget());
                 }
-
-                list = list.child(settings_group(item, c, 12.));
+                item = item.child(row().w_full().flex_wrap().gap(10.).items_center().justify_end()
+                    .child(copy).child(actions));
+                if is_confirming_forget {
+                    item = item.child(memory_forget_prompt(entry, &stable_id, write, locked, c));
+                }
+                list.push(item);
             }
-            body = body.child(list);
-
+            body = body.child(col().w_full().gap(8.).child(caption).child(settings_card(list, c)));
         }
         // Older hosts only supply a continuation flag, including for pages emptied by redaction.
         let page = s.memory_page;

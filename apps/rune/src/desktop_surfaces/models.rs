@@ -33,17 +33,18 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
+    /// In the order Settings lists them.
     pub const ALL: &'static [SettingsTab] = &[
         Self::General,
-        Self::Memory,
         Self::Appearance,
-        Self::Projects,
+        Self::Memory,
+        Self::Providers,
         Self::Personas,
         Self::Routines,
-        Self::Hapstack,
-        Self::Providers,
         Self::Apps,
+        Self::Hapstack,
         Self::Browser,
+        Self::Projects,
         Self::HostDevices,
         Self::Updates,
     ];

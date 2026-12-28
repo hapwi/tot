@@ -16,11 +16,13 @@ mod update_notes;
 mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
-pub(crate) use settings_nav::{settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
+pub(crate) use settings_nav::{focus_search as focus_settings_search, settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;
 mod routine_webhook;
+#[cfg(test)]
+mod settings_review_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) mod ui;

@@ -71,14 +71,57 @@ pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
         .border(1., hairline(c))
 }
 
-pub const SETTINGS_HEADING: TextStyle = TextStyle::new(15., 600.).lh(21.);
+pub const SETTINGS_HEADING: TextStyle = TextStyle::new(14., 600.).lh(20.);
 
-pub fn settings_section(title: &str, description: Option<&str>, body: El, c: &ThemeColors) -> El {
-    col().w_full().gap(10.)
-        .child(col().w_full().gap(3.)
-            .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).wrap())
-            .children(description.map(|copy| txt(copy, META, c.secondary).w_full().wrap())))
-        .child(body)
+/// Every Settings row, heading and note shares this inset, so text lines up down the page.
+pub const ROW_X: f32 = 16.;
+pub const ROW_Y: f32 = 12.;
+pub const SETTINGS_RADIUS: f32 = 12.;
+
+/// The line between two rows of a settings card.
+pub fn row_line(c: &ThemeColors) -> Color {
+    c.text.alpha(if c.dark { 0.08 } else { 0.09 })
+}
+
+/// One padded row of a [`settings_card`].
+pub fn card_row(content: El) -> El {
+    col().w_full().px(ROW_X).py(ROW_Y).child(content)
+}
+
+/// One card of related rows, divided edge to edge. Rows bring their own [`card_row`] padding.
+pub fn settings_card(rows: impl IntoIterator<Item = El>, c: &ThemeColors) -> El {
+    let list = rows.into_iter().enumerate().fold(col().w_full(), |list, (index, item)| {
+        list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], row_line(c)) } else { item })
+    });
+    settings_group(list, c, SETTINGS_RADIUS)
+}
+
+/// A titled block of a Settings page: heading, an optional note for what the rows can't say,
+/// and page-level actions at the trailing edge.
+pub fn settings_section(title: &str, note: Option<&str>, action: Option<El>, body: El, c: &ThemeColors) -> El {
+    col().w_full().gap(8.).child(section_heading(title, note, action, c)).child(body)
+}
+
+pub fn section_heading(title: &str, note: Option<&str>, action: Option<El>, c: &ThemeColors) -> El {
+    heading_row(col().grow(1.).min_w(150.).gap(2.)
+        .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).w_full().wrap())
+        .children(note.map(|copy| txt(copy, META, c.secondary).w_full().wrap())), action)
+}
+
+/// A page whose title already names its only list needs just a note and its actions.
+pub fn page_toolbar(note: &str, actions: El, c: &ThemeColors) -> El {
+    heading_row(txt(note, META, c.secondary).grow(1.).min_w(150.).wrap().role("status"), Some(actions))
+}
+
+fn heading_row(copy: El, action: Option<El>) -> El {
+    row().w_full().px(ROW_X).gap(12.).items_center().flex_wrap().child(copy).children(action)
+}
+
+/// An empty or unavailable list, in the card its rows would fill.
+pub fn empty_card(title: &str, note: &str, c: &ThemeColors) -> El {
+    settings_card([card_row(col().w_full().gap(3.).role("status")
+        .child(txt(title, LABEL, c.text).w_full().wrap())
+        .child(txt(note, META, c.secondary).w_full().wrap()))], c)
 }
 
 pub(super) fn refresh_button<S: 'static>(
@@ -95,7 +138,7 @@ pub(super) fn refresh_button<S: 'static>(
 /// A settings row keeps actions at the trailing edge. Text fields move under their labels
 /// when the available column is too narrow to read both at once.
 pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
-    let copy = col().gap(3.)
+    let copy = col().gap(2.)
         .child(txt(title, LABEL, c.text).wrap())
         .children((!note.trim().is_empty()).then(|| txt(note, META, c.secondary).w_full().wrap()));
     if stacked {
@@ -344,7 +387,8 @@ pub fn segment<S: 'static>(
         .role("radio").label(label_text).checked(selected)
         .focusable(true).disabled(disabled)
         .cursor(if disabled || selected { Cursor::Default } else { Cursor::Pointer })
-        .child(txt(label_text, if selected { META_ON } else { META }, if disabled { c.muted } else if selected { c.text } else { c.secondary }))
+        .child(txt(label_text, if selected { META_ON } else { META }, if disabled { c.muted } else if selected { c.text } else { c.secondary })
+            .shrink().min_w(0.).truncate())
         .on_press(on_press);
     let node = neutral_focus(node, c);
     if selected {

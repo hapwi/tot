@@ -27,7 +27,7 @@ final class PhoneViewportTests: XCTestCase {
         print("TOT_PHONE_HOST_VERIFIED endpoint=\(address.label) instance=\(host.label)")
         capture("phone53-existing-host-identity")
         app.buttons["Retry connection"].tap()
-        app.navigationBars["Connection"].buttons["BackButton"].tap()
+        app.navigationBars["Connection & access"].buttons["BackButton"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         XCTAssertEqual(composer.value as? String, draft)

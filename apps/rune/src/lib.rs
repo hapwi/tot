@@ -2214,8 +2214,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
         if (ev.is_command('f') || ev.is_command('k')) && !ev.mods.shift && !ev.mods.alt {
-            tx.focus("settings-search", true);
-            tx.select_all_text("settings-search");
+            desktop_surfaces::focus_settings_search(&mut s.surfaces, tx);
             return true;
         }
         if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.shift && !ev.mods.alt {

@@ -44,6 +44,7 @@
 - A busy database no longer interrupts a terminal command while Tot saves its output. Project leads get specific instructions for correcting missing verification evidence.
 - Project leads can verify a thread after a tool update, read files from its actual checkout and distinguish failed checks from successful reruns, including checks that write to a log.
 - The sidebar opens with the last 28-day token count and chart for this host while fresh usage loads in the background.
+- Settings are easier to scan on desktop and iPhone. Pages are grouped into Agents, Tools and Workspace, and related controls share one card. On desktop, search finds individual settings and opens them at their control. Narrow windows start from a full list of pages, and Save appears only when something has changed.
 - Moving an existing host to Blood now keeps the original installation and copies conversations, projects, settings and attachments. After the one-time desktop install, choose **Upgrade this computer** on the host.
 - Tot now keeps conversations, settings and project work in one database. Upgrades verify the combined copy and keep the original files for recovery.
 - Host updates prepare files while Tot is running, wait for active work and back up your data before switching. If a question or approval is holding up the update, **Review decision** opens the matching thread.
