@@ -7,6 +7,60 @@ priv fn protocol_child(scenario: str) -> std.sys.Command {
     cmd
 }
 
+test "pending text bounds the next provider read without changing the startup or control deadline" {
+    provide { std.sys.Host } {
+        let wire = codex_wire()
+        assert stream_read_wait(wire,800_000_000)==800_000_000
+        wire.poll=true
+        assert stream_read_wait(wire,800_000_000)==150_000_000
+        wire.deltas=AssistantDeltas { native: "answer", text: "partial", fragments: 1,
+            next_flush: std.sys.Clock.now()+50_000_000 }
+        assert stream_read_wait(wire,800_000_000)<=50_000_000
+        assert stream_read_wait(wire,500_000)<=500_000
+        wire.deltas.next_flush=std.sys.Clock.now()
+        assert stream_read_wait(wire,800_000_000)==0
+    }
+}
+
+test "Codex recorded steer interrupts only the previous answer even when the RPC reply is missing" {
+    provide { std.sys.Host, SQLite.Blood } {
+        for scenario in ["steer-ack","steer-recorded"] {
+            let db=SQLite.open(":memory:")
+            defer { let _=SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx=Tx { db }
+            let _=bg_test_setup(tx,tx)?
+            let endpoint="http://127.0.0.1:4317"
+            let initial=updates_test_post("/api/message",35u32,r#"{"id":"initial-message-01","text":"start","orderedDelivery":true}"#,"")?
+            assert submit_chat(db,initial,endpoint,"instance",true)?.status==202
+            let .Some(job)=claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+            let plan=load_codex_start(tx,job)?
+            commit_codex_running(db,job,plan,"native")?
+            commit_codex_turn(db,job,plan,"native-turn")?
+            let started=CodexStarted { native_thread: "native", native_turn: "native-turn" }
+            commit_assistant(db,plan,started,"before","first",.Append,"final_answer")?
+            let follow=updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-1","text":"change direction","orderedDelivery":true}"#,"")?
+            assert submit_chat(db,follow,endpoint,"instance",true)?.status==202
+            let child=codex_spawn(protocol_child(scenario))?
+            defer std.sys.IoChild.abort(move child)
+            let wire=codex_wire()
+            let usage=make_codex_turn_token_usage_state()
+            assert codex_stream(db,plan,started,mut child,mut wire,std.sys.Clock.now()+5_000_000_000,mut usage)?=="completed"
+            child.close_stdin()
+            replay_thread(db,plan.thread)?
+            assert first(tx,r#"SELECT group_concat(i.payload_json->>'text'||':'||i.status,'|' ORDER BY i.ordinal)
+                FROM orchestration_v2_projection_turn_items i
+                JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,node_id)
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+                WHERE m.role='assistant' AND m.streaming=0 AND i.status=n.status
+                  AND m.payload_json->>'text'=i.payload_json->>'text'"#,[],"")?=="first part:interrupted|new answer:completed"
+            assert first(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")?=="succeeded"
+            assert child.wait_within(2_000_000_000)? is .Some(.Code { code: 0 })
+        }
+    }
+}
+
 test "Codex transport matches native identities and preserves interleaved notifications" {
     provide { std.sys.Host, SQLite.Blood } {
         for scenario in ["new","resume","wrong"] {
@@ -56,8 +110,33 @@ test "Codex transport matches native identities and preserves interleaved notifi
                     WHERE a.status='running' AND n.status='running' AND a.payload_json->>'nativeThreadId'='native/exact'"#,[],"")? == "turn/1"
                 assert wire.pending.len() == 1
                 assert attr(wire.pending[0].get("params") ?? std.json.Value.Null,"delta") == "🩸"
+                // A burst already buffered while turn/start was in flight. The
+                // provider's final replacement below deliberately differs.
+                let prefix = "🩸"
+                if scenario == "new" {
+                    for i in 0..256 {
+                        let chunk = " fragment $i."
+                        let frame = r#"{"method":"item/agentMessage/delta","params":{"threadId":"native/exact","turnId":"turn/1","itemId":"answer","delta":"TEXT"}}"#.replace("TEXT",chunk)
+                        wire.pending.push(std.json.decode<std.json.Value>(frame)?)
+                        wire.pending_bytes += frame.len()
+                        prefix.push(chunk)
+                    }
+                }
                 let usage = make_codex_turn_token_usage_state()
                 assert codex_stream(db,plan,result,mut child,mut wire,deadline,mut usage)? == "completed"
+                assert wire.pending.len() == 0 && wire.pending_bytes == 0
+                assert first(tx,r#"SELECT group_concat(payload_json->>'status',',' ORDER BY sequence)
+                    FROM orchestration_events WHERE event_type='node.updated' AND payload_json->>'kind'='assistant_message'"#,[],"")? == "running,completed"
+                assert first(tx,r#"SELECT payload_json->>'text' FROM orchestration_events
+                    WHERE event_type='message.updated' AND payload_json->>'role'='assistant'
+                    ORDER BY sequence LIMIT 1"#,[],"")? == "🩸"
+                if scenario == "new" {
+                    assert first(tx,r#"SELECT count(*) < 64 FROM orchestration_events
+                        WHERE event_type='message.updated' AND payload_json->>'role'='assistant'"#,[],"")? == "1"
+                }
+                assert first(tx,r#"SELECT payload_json->>'text' FROM orchestration_events
+                    WHERE event_type='message.updated' AND payload_json->>'role'='assistant' AND payload_json->>'streaming'=1
+                    ORDER BY sequence DESC LIMIT 1"#,[],"")? == "$prefix response"
                 replay_thread(db,"t/1")?
                 assert first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
                     JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)

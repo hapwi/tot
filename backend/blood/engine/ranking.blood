@@ -92,7 +92,7 @@ priv fn match_ids(mut p: Pager, sh: FtsShadows, segs: [FtsSeg], ncols: u64, phra
             group=.None
         }
         if group is .Some(prev) && prev.len()==0 { continue }
-        let hits=fts_eval_phrase(mut p,sh,segs,phrase,filter,ranked,mut d)?
+        let hits=fts_eval_phrase_hits(mut p,sh,segs,phrase,filter,if ranked { .Positions } else { .Rowids },mut d)?
         if ranked { score_phrase(mut p,sh,ncols,hits.view_of(),mut ranks,mut d,mut retained)? }
         let ids: Vec<i64> = Vec.with_capacity(hits.len())
         for h in hits { ids.push(h.rowid) }

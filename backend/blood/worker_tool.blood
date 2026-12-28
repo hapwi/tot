@@ -2,10 +2,10 @@ namespace tot
 
 const WORKER_CONTROL_TOOL: str = r#"{
     "name":"tot_worker_control",
-    "description":"List and read existing project threads. Use follow-up on the same thread for corrections and unfinished work. A project lead can steer an active turn. Otherwise messages wait in order or start on an idle worker. Use set-model to change models. Reuse clientRequestId on retry. Every change needs the exact run and the user's exact words as evidence. Check the receipt. Pending delivery is not confirmation.",
+    "description":"Use models for available worker targets. Search by provider, model ID or name for options and to narrow results when more is true. List and read existing project threads. Use follow-up on the same thread for corrections and unfinished work. A project lead can steer an active turn. Otherwise messages wait in order or start on an idle worker. Use set-model to change models. Reuse clientRequestId on retry. Every change needs the exact run and the user's exact words as evidence. Check the receipt. Pending delivery is not confirmation.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
-        "action":{"enum":["list","read","pause","settle","set-model","resume","follow-up"]},
-        "environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
+        "action":{"enum":["models","list","read","pause","settle","set-model","resume","follow-up"]},
+        "search":{"type":"string","maxLength":128},"environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
         "modelSelection":{"type":"object","description":"Exact provider instanceId and model, with options when the user requests an effort."},
         "message":{"type":"string"},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string"}}}
 }"#
@@ -18,6 +18,7 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
     let raw = std.json.encode(args)
     if first(tx,r#"SELECT 1 WHERE json_type(?1)='object' AND NOT EXISTS(SELECT 1 FROM json_each(?1)
         WHERE CASE key WHEN 'modelSelection' THEN type!='object'
+          WHEN 'search' THEN type!='text' OR length(value)>128 OR ?1->>'action'!='models'
           WHEN 'action' THEN type!='text' WHEN 'environmentId' THEN type!='text' WHEN 'projectId' THEN type!='text'
           WHEN 'threadId' THEN type!='text' WHEN 'runId' THEN type!='text' WHEN 'message' THEN type!='text'
           WHEN 'mode' THEN type!='text' WHEN 'clientRequestId' THEN type!='text' WHEN 'evidence' THEN type!='text' ELSE 1 END)"#,
@@ -32,6 +33,10 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
     let lead = plan.thread.starts_with("tot-project-bot:")
     let text = if lead { lead_request(host,tx,plan)? } else { main_tool_request(host,tx,plan)? }
     if lead && text == "" { return review_worker_status(host,tx,plan,args)? }
+    if action=="models" {
+        let project = if lead { scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",plan.thread,"")? } else { WORKSPACE }
+        return worker_models(host,env,attr(args,"search"),project)?
+    }
     let parent = if lead { plan.thread.clone() } else { "" }
     if action == "list" { return list_workers(host,tx,env,parent,attr(args,"projectId"))? }
     let change = action != "read"

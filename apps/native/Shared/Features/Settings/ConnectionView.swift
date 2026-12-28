@@ -78,7 +78,7 @@ struct ConnectionView: View {
             }.listRowBackground(theme.card)
         }.phoneListSurface()
         .formStyle(.grouped)
-        .navigationTitle("Connection")
+        .navigationTitle("Connection & access")
     }
 
     /// Checks the pasted link as it changes, so the host and any problem show before connecting.

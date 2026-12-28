@@ -31,10 +31,10 @@ pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
         .border(1., hairline(c))
 }
 
-/// A text field's inset: the well's bevel, lifted toward the card so fields inside a card read
-/// as gently recessed rather than as black holes.
+/// A text field: gently recessed in dark themes, and paper-white in light ones so it never
+/// looks disabled.
 pub fn field_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    let fill = field_fill(c);
+    let fill = if c.dark { field_fill(c) } else { c.panel.mix(Color::WHITE, 0.6) };
     node.fill(fill).radius(radius).continuous_corners().border(1., hairline(c))
         .hover_fill(fill.mix(c.hover, 0.5))
 }
@@ -64,21 +64,120 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
         .shadow(1., 2., c.shadow.alpha(shadow_alpha))
 }
 
-/// Keep grouped preferences quieter than controls raised above them.
-pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(c.settings_group_fill())
-        .radius(radius).continuous_corners()
-        .border(1., hairline(c))
+/// The card related settings share, with its rows divided inside it.
+pub fn settings_group(node: El, c: &ThemeColors) -> El {
+    node.w_full().fill(c.settings_group_fill()).radius(SETTINGS_RADIUS).continuous_corners()
+        .border(1., row_line(c))
 }
 
-pub const SETTINGS_HEADING: TextStyle = TextStyle::new(15., 600.).lh(21.);
+/// A quiet block inside a row or a sheet: help, or a value being replaced.
+pub fn settings_note(node: El, c: &ThemeColors) -> El {
+    node.fill(c.settings_inset_fill()).radius(8.).continuous_corners()
+}
 
-pub fn settings_section(title: &str, description: Option<&str>, body: El, c: &ThemeColors) -> El {
-    col().w_full().gap(10.)
-        .child(col().w_full().gap(3.)
-            .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).wrap())
-            .children(description.map(|copy| txt(copy, META, c.secondary).w_full().wrap())))
-        .child(body)
+pub const SETTINGS_HEADING: TextStyle = TextStyle::new(14., 600.).lh(20.);
+/// Settings pages read a little larger than the panels and pickers around them.
+pub const SETTINGS_LABEL: TextStyle = TextStyle::new(13.5, 500.).lh(19.);
+pub const SETTINGS_LABEL_STRONG: TextStyle = TextStyle::new(13.5, 600.).lh(19.);
+pub const SETTINGS_BODY: TextStyle = TextStyle::new(13.5, 400.).lh(20.);
+pub const SETTINGS_NOTE: TextStyle = TextStyle::new(12., 400.).lh(17.);
+pub const SETTINGS_NOTE_ON: TextStyle = TextStyle::new(12., 600.).lh(17.);
+
+/// The inset of every row in a group.
+pub const ROW_X: f32 = 16.;
+pub const ROW_Y: f32 = 9.;
+/// The inset of a sheet: an open editor or a decision.
+pub const SHEET_PAD: f32 = 18.;
+pub const SETTINGS_RADIUS: f32 = 12.;
+/// The mark that leads a row, and how far its text starts from the row's edge.
+pub const TILE: f32 = 30.;
+pub const TILE_GAP: f32 = 12.;
+
+/// A short state beside a name: tinted, with no outline.
+pub fn state_pill(label_text: &str, bg: Color, tone: Color) -> El {
+    row().min_h(18.).px(7.).py(1.).shrink().min_w(0.).center().radius(9.).fill(bg)
+        .child(txt(label_text, TextStyle::new(11., 500.).lh(16.), readable_ink(bg, tone)).shrink().min_w(0.).truncate().help(label_text))
+}
+
+/// The line between two rows of a group, and around the group.
+pub fn row_line(c: &ThemeColors) -> Color {
+    c.text.alpha(if c.dark { 0.075 } else { 0.095 })
+}
+
+/// The rounded tile behind a mark that leads a row.
+pub fn row_tile(mark: El, c: &ThemeColors) -> El {
+    el().size(TILE, TILE).radius(8.).continuous_corners().fill(c.settings_inset_fill()).center().child(mark)
+}
+
+/// One padded row of a [`settings_list`].
+pub fn list_row(content: El) -> El {
+    col().w_full().px(ROW_X).py(ROW_Y).child(content)
+}
+
+/// Related rows in one group, divided by hairlines. Rows bring their own [`list_row`] padding.
+pub fn settings_list(rows: impl IntoIterator<Item = El>, c: &ThemeColors) -> El {
+    settings_group(rows.into_iter().enumerate().fold(col(), |list, (index, item)| {
+        list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], row_line(c)) } else { item })
+    }), c)
+}
+
+/// A titled group of a Settings page: heading, an optional note for what the rows can't say,
+/// and actions for the whole group at the trailing edge.
+pub fn settings_section(title: &str, note: Option<&str>, action: Option<El>, body: El, c: &ThemeColors) -> El {
+    col().w_full().gap(8.).child(section_heading(title, note, action, c)).child(body)
+}
+
+pub fn section_heading(title: &str, note: Option<&str>, action: Option<El>, c: &ThemeColors) -> El {
+    heading_row(col().grow(1.).min_w(150.).gap(1.)
+        .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).w_full().wrap())
+        .children(note.map(|copy| txt(copy, SETTINGS_NOTE, c.secondary).w_full().wrap())), action)
+}
+
+/// A page whose title already names its only list needs just a note and its actions.
+pub fn page_toolbar(note: &str, actions: El, c: &ThemeColors) -> El {
+    heading_row(txt(note, SETTINGS_NOTE, c.secondary).grow(1.).min_w(150.).wrap().role("status"), Some(actions)).mb(TOOLBAR_LIFT)
+}
+
+/// The space between two sections of a page.
+pub const SECTION_GAP: f32 = 20.;
+/// Pulls the list a toolbar controls up under it, against the wider gap between sections.
+pub const TOOLBAR_LIFT: f32 = 10. - SECTION_GAP;
+
+/// A heading with a note is taller than a button, so an action can come or go beside it.
+fn heading_row(copy: El, action: Option<El>) -> El {
+    row().w_full().gap(12.).items_center().flex_wrap().child(copy).children(action)
+}
+
+/// An empty or unavailable list, where its rows would start.
+pub fn empty_list(title: &str, note: &str, c: &ThemeColors) -> El {
+    settings_group(list_row(col().w_full().gap(2.).role("status")
+        .child(txt(title, SETTINGS_LABEL, c.text).w_full().wrap())
+        .child(txt(note, SETTINGS_NOTE, c.secondary).w_full().wrap())), c)
+}
+
+/// [`rune::auto_grow`] for a field in `style` whose empty lines take a press too.
+pub fn text_box(field: El, style: TextStyle, min_lines: usize, max_lines: usize) -> El {
+    rune::auto_grow(field.min_h(min_lines as f32 * style.line_px()), min_lines, max_lines)
+}
+
+/// An editor or a decision, shown over its page so the rows under it keep their places.
+pub struct Sheet {
+    pub body: El,
+    /// The control that takes the keyboard as it opens.
+    pub focus: String,
+    /// Where the keyboard returns as it closes.
+    pub back: String,
+}
+
+impl Sheet {
+    pub fn new(body: El, focus: impl Into<String>, back: impl Into<String>) -> Self {
+        Self { body, focus: focus.into(), back: back.into() }
+    }
+
+    /// A [`confirm_bar`], ready on its safe answer.
+    pub fn confirm(key: &str, bar: El, back: impl Into<String>) -> Self {
+        Self::new(bar.padding(SHEET_PAD).gap(16.), format!("{key}-cancel"), back)
+    }
 }
 
 pub(super) fn refresh_button<S: 'static>(
@@ -95,14 +194,33 @@ pub(super) fn refresh_button<S: 'static>(
 /// A settings row keeps actions at the trailing edge. Text fields move under their labels
 /// when the available column is too narrow to read both at once.
 pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
-    let copy = col().gap(3.)
-        .child(txt(title, LABEL, c.text).wrap())
-        .children((!note.trim().is_empty()).then(|| txt(note, META, c.secondary).w_full().wrap()));
+    let copy = col().gap(1.)
+        .child(txt(title, SETTINGS_LABEL, c.text).wrap())
+        .children((!note.trim().is_empty()).then(|| txt(note, SETTINGS_NOTE, c.secondary).w_full().wrap()));
     if stacked {
         col().w_full().gap(8.).child(copy.w_full()).child(control)
     } else {
-        row().w_full().gap(16.).items_center().child(copy.grow(1.).min_w(0.)).child(control)
+        row().w_full().gap(20.).items_center().child(copy.grow(1.).min_w(0.)).child(control)
     }
+}
+
+/// A setting whose value is typed: the field sits at the trailing edge, or under its name when
+/// the row is too narrow for both.
+pub fn field_row(title: &str, note: &str, field: El, c: &ThemeColors) -> El {
+    row().w_full().flex_wrap().gaps(6., 20.).items_center()
+        .child(col().w(170.).grow(1.).min_w(118.).gap(1.)
+            .child(txt(title, SETTINGS_LABEL, c.text).w_full().wrap())
+            .children((!note.is_empty()).then(|| txt(note, SETTINGS_NOTE, c.secondary).w_full().wrap())))
+        .child(row().w(250.).grow(1.).max_w(320.).min_w(200.).child(field))
+}
+
+/// A setting chosen from a few named options, which go under its name when they need the room.
+pub fn choice_row(title: &str, note: &str, options: El, c: &ThemeColors) -> El {
+    row().w_full().flex_wrap().gaps(8., 16.).items_center()
+        .child(col().w(150.).grow(1.).min_w(118.).gap(1.)
+            .child(txt(title, SETTINGS_LABEL, c.text).w_full().wrap())
+            .children((!note.is_empty()).then(|| txt(note, SETTINGS_NOTE, c.secondary).w_full().wrap())))
+        .child(options)
 }
 
 pub fn badge_pill(label_text: &str, bg: Color, tone: Color) -> El {
@@ -131,7 +249,7 @@ fn contrast(a: Color, b: Color) -> f32 {
     a.max(b) / a.min(b)
 }
 
-fn readable_ink(bg: Color, tone: Color) -> Color {
+pub(super) fn readable_ink(bg: Color, tone: Color) -> Color {
     let black = Color::BLACK;
     let white = Color::WHITE;
     let target = if contrast(bg, black) > contrast(bg, white) { black } else { white };
@@ -344,7 +462,8 @@ pub fn segment<S: 'static>(
         .role("radio").label(label_text).checked(selected)
         .focusable(true).disabled(disabled)
         .cursor(if disabled || selected { Cursor::Default } else { Cursor::Pointer })
-        .child(txt(label_text, if selected { META_ON } else { META }, if disabled { c.muted } else if selected { c.text } else { c.secondary }))
+        .child(txt(label_text, if selected { META_ON } else { META }, if disabled { c.muted } else if selected { c.text } else { c.secondary })
+            .shrink().min_w(0.).truncate())
         .on_press(on_press);
     let node = neutral_focus(node, c);
     if selected {
@@ -740,11 +859,12 @@ mod tests {
     }
 
     #[test]
-    fn settings_badge_ink_meets_text_contrast_in_every_palette() {
+    fn settings_tabs_and_badges_meet_text_contrast_in_every_palette() {
         for theme in crate::appearance::bundled_themes() {
             for dark in [false, true] {
                 let c = ThemeColors::from_theme(theme, dark);
                 for (bg, fg) in [
+                    (c.panel, c.muted),
                     (c.working_bg, c.working), (c.paused_bg, c.paused),
                     (c.waiting_bg, c.error), (c.pill, c.muted),
                 ] {

@@ -14,7 +14,7 @@ without it. The [iOS app](../apps/native) has its own build.
 
 ## Develop locally
 
-Use Blood 0.0.22, Clang, Rust and the locked Bun dependencies. The first
+Use Blood 0.0.25, Clang, Rust and the locked Bun dependencies. The first
 `scripts/tot deps` fetch prepares the Blood packages, including the
 [bsqlite engine](../backend/blood/engine). On Mac and Linux, Blood reads and writes one
 SQLite-format database, `tot.db`. Chat, settings, the execution log, projections
@@ -52,6 +52,9 @@ state. Use a free port and its own `TOT_BLOOD_DEV_DIR`.
    state can be reused until the database changes. Document viewers run
    in the native client. Pairing and device access are described in
    [private connections](private-network.md).
+
+See [reply streaming and recovery](blood-streaming.md) for the provider
+write boundaries, live delivery rules and the offline comparison.
 
 ## Stage a host without activating it
 

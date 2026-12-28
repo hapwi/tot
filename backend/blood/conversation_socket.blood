@@ -4,7 +4,7 @@ struct ConversationSocket {
     id: http.ConnId, binding: str, endpoint: str, fd: i32, input: std.bytes.Bytes, output: std.bytes.Bytes,
     sent: u64, after: i64, through: i64, subscription: str, awaiting: bool, revision: str, checked: u64, received: u64,
     limits_id: str, limits_revision: str, limits_wait: bool,
-    fragments: std.bytes.Bytes, continuing: bool
+    fragments: std.bytes.Bytes, continuing: bool, at_tail: Option<ViewVersion> = .None
 }
 
 fn conversation_key(req: http.Request) -> str {
@@ -88,6 +88,7 @@ priv fn conversation_rpc(host: Tx, tx: Tx, mut client: ConversationSocket, insta
         if tag=="orchestration.subscribeThread" && client.subscription=="" {
             client.subscription=id.clone()
             client.revision=""
+            client.at_tail=.None
             client.after=member(cmd,"afterSequence").as_i64() ?? -1i64
             client.through=-1
             return true
@@ -156,6 +157,12 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
         }
     }
     if c.subscription=="" || c.awaiting { return }
+    // Access and subscription limits have already been checked. A pinned
+    // publication covers the parent and its children, even when only a child
+    // changes. Never skip a partial replay or reuse an untracked read.
+    let version = view_version(tx)
+    if c.revision!="" && c.through<0 && version.is_some() && c.at_tail==version { return }
+    c.at_tail=.None
     let thread = scalar(host,"SELECT ?->>'threadId'",c.binding,"")?
     let tail = std.text.parse_i64(scalar(tx,"SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?",thread,"")?) ?? 0i64
     let children = conversation_children(tx,thread)?
@@ -171,9 +178,10 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
         c.through=tail
     }
     if c.after>=0 && (c.revision=="" || c.revision==revision) {
-        if c.after==tail && c.through<0 { return }
+        if c.after==tail && c.through<0 { c.at_tail=version; return }
         if conversation_replay(tx,thread,mut c,tail)? {
             c.revision=revision
+            if c.after==tail && c.through<0 { c.at_tail=version }
             return
         }
     }
@@ -187,6 +195,7 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
     c.awaiting=true
     c.after=tail
     c.through=-1
+    c.at_tail=version
     c.revision=revision
 }
 

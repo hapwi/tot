@@ -65,13 +65,6 @@ enum OpenCodePermissionRole {
     ReadOnlyWorker
 }
 
-struct OpenCodeAssistantUpdate {
-    message_id: str,
-    text: str,
-    phase: str,
-    method: str
-}
-
 fn opencode_v1_permission_rules(mode: str, interaction: str, role: OpenCodePermissionRole, mcp_name: str) -> str
     fails { CodexError } {
     if interaction != "default" && interaction != "plan" {
@@ -943,17 +936,6 @@ priv fn opencode_option_value(tx: Tx, options_json: str, id: str) -> str needs {
         [options_json.clone(), id.clone()], "")?
 }
 
-priv fn opencode_commit_assistant(
-    db: u64,
-    plan: CodexStart,
-    started: CodexStarted,
-    update: OpenCodeAssistantUpdate
-) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db, true, |mut t: Tx| -> () {
-        assistant_item(t, plan, started, update.message_id, update.text, update.phase, update.method)?
-    })?
-}
-
 priv fn opencode_commit_live_tokens(
     db: u64,
     plan: CodexStart,
@@ -1080,6 +1062,26 @@ priv fn opencode_v2_cancel_stranded_steers(
     }
 }
 
+// An SSE disconnect can be the last event after a burst, including when
+// the provider closes its stream in response to an interrupt.
+priv fn opencode_stream_event(db: u64, plan: CodexStart, started: CodexStarted,
+    mut sse: OpenCodeSseStream, mut deltas: AssistantDeltas) -> Result<Option<str>, CodexError>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    try {
+        .Ok(opencode_sse_poll(mut sse)?)
+    } catch {
+        CodexError { reason } => {
+            flush_assistant(db, plan, started, mut deltas)?
+            .Err(CodexError { reason })
+        },
+        other => {
+            flush_assistant(db, plan, started, mut deltas)?
+            fail other
+        }
+    }
+}
+
 priv fn opencode_stream_v1(
     db: u64,
     plan: CodexStart,
@@ -1110,10 +1112,14 @@ priv fn opencode_stream_v1(
     let steer_idle_during_admission = false
     let steer_reconcile_at = 0u64
     let steer_reconcile_tries = 0u64
+    let deltas = AssistantDeltas {}
     loop {
-        let _ = time_left(deadline)?
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let now = std.sys.Clock.now()
+        if now >= deadline {
+            flush_assistant(db, plan, started, mut deltas)?
+            fail CodexError { reason: "timeout" }
+        }
+        poll_provider_tools(db, plan, started, mut mcp, mut deltas, now >= next_poll)?
         if now >= next_poll {
             next_poll = now + 100_000_000
             if !interrupt_sent && claim_interrupt(tx, plan, started)? {
@@ -1195,13 +1201,7 @@ priv fn opencode_stream_v1(
                 }
             }
         }
-        let ev_res: Result<Option<str>, CodexError> = try {
-            .Ok(opencode_sse_poll(mut sse)?)
-        } catch {
-            CodexError { reason } => .Err(CodexError { reason }),
-            other => fail other
-        }
-        let raw_opt = match ev_res {
+        let raw_opt = match opencode_stream_event(db, plan, started, mut sse, mut deltas)? {
             .Ok(opt) => opt,
             .Err(err) => {
                 if interrupt_sent && err.reason == "closed sse" {
@@ -1221,6 +1221,9 @@ priv fn opencode_stream_v1(
         let kind = attr(ev, "type")
         let props = ev.get("properties") ?? std.json.Value.Null
         if !props.is_object() { continue }
+        if kind != "message.part.delta" && kind != "message.part.updated" {
+            flush_assistant(db, plan, started, mut deltas)?
+        }
 
         if kind == "message.updated" {
             let info = props.get("info") ?? std.json.Value.Null
@@ -1261,9 +1264,7 @@ priv fn opencode_stream_v1(
                     }
                     let combined = std.text.join(full_parts, "")
                     if combined != "" {
-                        opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                            message_id: mid, text: combined, phase: "final_answer", method: "item/completed"
-                        })?
+                        commit_assistant(db, plan, started, mid, combined, .Complete, "final_answer")?
                     }
                 }
             }
@@ -1274,6 +1275,7 @@ priv fn opencode_stream_v1(
             if !part.is_object() || attr(part, "sessionID") != sid { continue }
             observed_activity = true
             let ptype = attr(part, "type")
+            if ptype != "text" { flush_assistant(db, plan, started, mut deltas)? }
             let pid = attr(part, "id")
             let mid = attr(part, "messageID")
             if ptype == "text" {
@@ -1289,19 +1291,15 @@ priv fn opencode_stream_v1(
                     if txt != "" && txt != prev {
                         let delta = std.text.strip_prefix(txt, prev) ?? ""
                         if delta != "" {
-                            opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                                message_id: target_mid.clone(), text: delta, phase: "", method: "delta"
-                            })?
+                            append_assistant(db, plan, started, mut deltas, target_mid, delta)?
                         } else {
-                            opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                                message_id: target_mid.clone(), text: txt.clone(), phase: "", method: "update"
-                            })?
+                            flush_assistant(db, plan, started, mut deltas)?
+                            commit_assistant(db, plan, started, target_mid, txt, .Replace)?
                         }
                     }
                     if ended && txt != "" {
-                        opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                            message_id: target_mid, text: txt, phase: "final_answer", method: "item/completed"
-                        })?
+                        flush_assistant(db, plan, started, mut deltas)?
+                        commit_assistant(db, plan, started, target_mid, txt, .Complete, "final_answer")?
                     }
                 }
             } else if ptype == "step-finish" {
@@ -1339,14 +1337,13 @@ priv fn opencode_stream_v1(
             let pid = attr(props, "partID")
             let delta = attr(props, "delta")
             if pid != "" && delta != "" {
-                let cur = part_text.lookup(pid) ?? ""
-                part_text.insert(pid.clone(), "$cur$delta")
+                let cur = part_text.remove(pid) ?? ""
+                cur.push(delta)
+                part_text.insert(pid.clone(), move cur)
                 let mid = part_msg.lookup(pid) ?? attr(props, "messageID")
                 if mid == "" { mid = "msg-${plan.run}" }
                 if message_roles.lookup(mid) != .Some("user") {
-                    opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                        message_id: mid, text: delta, phase: "", method: "delta"
-                    })?
+                    append_assistant(db, plan, started, mut deltas, mid, delta)?
                 }
             }
             continue
@@ -1489,10 +1486,14 @@ priv fn opencode_stream_v2(
     let active_steers: Map<str, str> = Map.new()
     let settled_inbox: Map<str, str> = Map.new()
     let held_end = ""
+    let deltas = AssistantDeltas {}
     loop {
-        let _ = time_left(deadline)?
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let now = std.sys.Clock.now()
+        if now >= deadline {
+            flush_assistant(db, plan, started, mut deltas)?
+            fail CodexError { reason: "timeout" }
+        }
+        poll_provider_tools(db, plan, started, mut mcp, mut deltas, now >= next_poll)?
         if now >= next_poll {
             next_poll = now + 100_000_000
             if !interrupt_sent && claim_interrupt(tx, plan, started)? {
@@ -1597,13 +1598,7 @@ priv fn opencode_stream_v2(
                 }
             }
         }
-        let ev_res: Result<Option<str>, CodexError> = try {
-            .Ok(opencode_sse_poll(mut sse)?)
-        } catch {
-            CodexError { reason } => .Err(CodexError { reason }),
-            other => fail other
-        }
-        let raw_opt = match ev_res {
+        let raw_opt = match opencode_stream_event(db, plan, started, mut sse, mut deltas)? {
             .Ok(opt) => opt,
             .Err(err) => {
                 if interrupt_sent && err.reason == "closed sse" {
@@ -1628,6 +1623,7 @@ priv fn opencode_stream_v2(
         if !data.is_object() { continue }
         if attr(data, "sessionID") != sid { continue }
 
+        if kind != "session.text.delta" { flush_assistant(db, plan, started, mut deltas)? }
         if kind == "session.execution.started" {
             held_end = ""
             continue
@@ -1655,11 +1651,10 @@ priv fn opencode_stream_v2(
             if mid == "" { mid = "msg-${plan.run}" }
             let delta = attr(data, "delta")
             if delta != "" {
-                let prev = text_acc.lookup(mid) ?? ""
-                text_acc.insert(mid.clone(), "$prev$delta")
-                opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                    message_id: mid, text: delta, phase: "", method: "delta"
-                })?
+                let prev = text_acc.remove(mid) ?? ""
+                prev.push(delta)
+                text_acc.insert(mid.clone(), move prev)
+                append_assistant(db, plan, started, mut deltas, mid, delta)?
             }
             continue
         }
@@ -1670,9 +1665,7 @@ priv fn opencode_stream_v2(
             if txt == "" { txt = text_acc.lookup(mid) ?? "" }
             if txt != "" {
                 text_acc.insert(mid.clone(), txt.clone())
-                opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
-                    message_id: mid, text: txt, phase: "final_answer", method: "item/completed"
-                })?
+                commit_assistant(db, plan, started, mid, txt, .Complete, "final_answer")?
             }
             continue
         }

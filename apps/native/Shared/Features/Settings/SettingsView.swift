@@ -20,11 +20,13 @@ struct SettingsView: View {
                     }.padding(.vertical, 4)
                 }
             }
-            ForEach(groups, id: \.title) { group in
-                let rows = group.rows.filter { query.isEmpty || ($0.title + " " + $0.keywords).localizedStandardContains(query) }
+            ForEach(groups) { group in
+                let rows = group.rows.filter { query.isEmpty || $0.matches(query) }
                 if !rows.isEmpty {
-                    Section(group.title) {
+                    Section {
                         ForEach(rows, id: \.title) { item in row(item) }
+                    } header: {
+                        if let title = group.title { Text(title) }
                     }
                 }
             }
@@ -36,7 +38,7 @@ struct SettingsView: View {
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if !query.isEmpty && !groups.flatMap(\.rows).contains(where: { ($0.title + " " + $0.keywords).localizedStandardContains(query) }) {
+            if !query.isEmpty && !groups.flatMap(\.rows).contains(where: { $0.matches(query) }) {
                 ContentUnavailableView.search(text: query)
             }
         }
@@ -49,40 +51,46 @@ struct SettingsView: View {
 
     private enum Destination { case limits, appearance, replies, model, notifications, workflows, browser, connection, panel(HostPanel) }
     private struct Item {
-        let title, keywords: String
-        let icon: String
-        let tint: Color
+        let title, icon, keywords: String
         let destination: Destination
-        init(_ title: String, _ icon: String, _ tint: Color, _ keywords: String, _ destination: Destination) {
+        init(_ title: String, _ icon: String, _ keywords: String, _ destination: Destination) {
             self.title = title
             self.icon = icon
-            self.tint = tint
             self.keywords = keywords
             self.destination = destination
         }
-        init(_ panel: HostPanel, _ keywords: String = "") {
-            let tint: Color = switch panel {
-            case .projects, .devices: .blue
-            case .routines: .orange
-            case .personas, .themes: .purple
-            case .hapstack, .updates: .gray
-            case .providers: .indigo
-            case .apps: .green
-            }
-            self.init(panel.title, panel.symbol, tint, keywords, .panel(panel))
+        init(_ panel: HostPanel, _ keywords: String) {
+            self.init(panel.title, panel.symbol, keywords, .panel(panel))
+        }
+        func matches(_ query: String) -> Bool {
+            let text = title + " " + keywords
+            return query.split(separator: " ").allSatisfy { text.localizedStandardContains($0) }
         }
     }
-    private struct SettingsGroup { let title: String; let rows: [Item] }
+    private struct SettingsGroup: Identifiable { let id: String; var title: String?; let rows: [Item] }
+    /// The desktop's order and group names, with this device's own pages beside them.
     private let groups: [SettingsGroup] = [
-        .init(title: "Chat", rows: [.init("Usage", "chart.bar.fill", .green, "usage quota reset", .limits),
-            .init("Appearance", "paintpalette.fill", .purple, "themes palettes light dark color motion", .appearance),
-            .init("Replies & instructions", "bubble.left.fill", .blue, "name suggestions progress", .replies),
-            .init("Model & options", "slider.horizontal.3", .indigo, "provider reasoning", .model),
-            .init("Notifications", "bell.fill", .red, "push alerts", .notifications)]),
-        .init(title: "Projects & automation", rows: [.init(.projects, "repositories import"), .init(.personas, "act as"), .init(.routines, "schedules"), .init(.hapstack)]),
-        .init(title: "Integrations", rows: [.init(.providers), .init(.apps), .init("Workflows", "arrow.triangle.branch", .teal, "", .workflows)]),
-        .init(title: "System", rows: [.init("Web browser", "safari.fill", .blue, "", .browser), .init(.devices), .init(.updates),
-            .init("Connection & access", "lock.shield.fill", .gray, "pair pairing permissions", .connection)])
+        .init(id: "personal", rows: [
+            .init("Appearance", "paintpalette", "themes palettes light dark mode color motion orb", .appearance),
+            .init("Replies & instructions", "bubble.left", "conversation assistant name nickname detailed suggestions progress updates custom", .replies),
+            .init("Notifications", "bell", "push alerts", .notifications)]),
+        .init(id: "agents", title: "Agents", rows: [
+            .init("Model & options", "slider.horizontal.3", "models main conversation worker provider reasoning", .model),
+            .init(.providers, "accounts sign in models codex chatgpt openai claude anthropic opencode grok xai pi antigravity gemini google"),
+            .init("Usage", "chart.bar", "limits quota reset tokens", .limits),
+            .init(.personas, "act as custom agents"),
+            .init(.routines, "schedules scheduled tasks automation")]),
+        .init(id: "tools", title: "Tools", rows: [
+            .init(.apps, "extensions plugins mcp servers integrations"),
+            .init(.hapstack, "skills playbooks"),
+            .init("Workflows", "arrow.triangle.branch", "shortcuts", .workflows),
+            .init("Web browser", "safari", "websites sign in", .browser)]),
+        .init(id: "workspace", title: "Workspace", rows: [
+            .init(.projects, "repositories folders import")]),
+        .init(id: "system", title: "System", rows: [
+            .init(.devices, "computers pair device network tailscale"),
+            .init("Connection & access", "lock.shield", "pair pairing link permissions disconnect status", .connection),
+            .init(.updates, "version release notes")])
     ]
 
     @ViewBuilder private func row(_ item: Item) -> some View {
@@ -109,13 +117,7 @@ struct SettingsView: View {
         Label {
             Text(item.title).foregroundStyle(.primary)
         } icon: {
-            Image(systemName: item.icon)
-                .font(.body.weight(.medium))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(item.tint.gradient, in: .rect(cornerRadius: 8))
+            Image(systemName: item.icon).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 2)
     }
-
 }

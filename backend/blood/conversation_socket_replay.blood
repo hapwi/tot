@@ -59,6 +59,11 @@ fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { S
         [raw.clone(),thread.clone()],"")?
 }
 
+// The socket publishes whole entities. For live text, retain the newest
+// message and turn item at their original positions. Crossing an identity
+// change or any other event ends the group. Catch-up remains lossless.
+priv struct LiveReplySlot { key: str = "", index: Option<u64> = .None }
+
 // Global sequence numbers may skip other threads. Stream versions may not.
 // A missing anchor, pruned middle, or incompatible event requires a snapshot.
 fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64) -> bool needs { SQLite } fails { DbError } {
@@ -80,6 +85,8 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
     let version = anchor
     let last = c.after
     let size = 0u64
+    let message = LiveReplySlot {}
+    let item = LiveReplySlot {}
     while next_row(rows)? {
         version+=1
         if column(rows,1)?!="$version" { return false }
@@ -87,11 +94,40 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
         let kind = column(rows,2)?
         let payload = conversation_event(tx,thread,kind,column(rows,5)?)?
         if payload=="" { return false }
-        let event = first(tx,r#"SELECT json_object('kind','event','sequence',cast(? AS integer),
-            'event',json_object('threadId',?,'type',?,'occurredAt',?,'eventId',?,'payload',json(?)))"#,
-            [seq.clone(),thread.clone(),kind,column(rows,3)?,column(rows,4)?,payload],"")?
-        if values.len()>0 && size+event.len()>450000 { break }
+        let row = statement(tx,r#"SELECT json_object('kind','event','sequence',cast(?1 AS integer),
+            'event',json_object('threadId',?2,'type',?3,'occurredAt',?4,'eventId',?5,'payload',json(?6))),
+            CASE WHEN ?7='live' AND ?6->>'role'='assistant' AND ?6->'streaming'='true'
+                AND (?3='message.updated' OR (?3='turn-item.updated' AND ?6->>'status'='running'))
+                AND ?6->>'runId'!='' AND ?6->>'nodeId'!='' AND ?6->>'id'!=''
+            THEN json_array(?6->>'runId',?6->>'nodeId',?6->>'id',?6->>'messageId') ELSE '' END"#,
+            [seq.clone(),thread.clone(),kind.clone(),column(rows,3)?,column(rows,4)?,payload,
+                if catching { "replay" } else { "live" }])?
+        defer { let _ = SQLite.finish(row) }
+        if !next_row(row)? { return false }
+        let event = column(row,0)?
+        let key = column(row,1)?
+        let slot = if kind=="message.updated" { message.clone() } else { item.clone() }
+        let prior: Option<u64> = if key!="" && slot.key==key { slot.index } else { .None }
+        let saved = match prior { .Some(index) => values[index].len(), .None => 0u64 }
+        // Do not retire the prior update until the replacement fits.
+        if values.len()>0 && size-saved+event.len()>450000 { break }
         if event.len()>950000 { return false }
+        if key=="" {
+            message=LiveReplySlot {}
+            item=LiveReplySlot {}
+        } else if slot.key!="" && slot.key!=key {
+            // Keep both last-seen identities. If the other family switches
+            // next, it too must fence off the first update of this pair.
+            message.index=.None
+            item.index=.None
+        } else if prior is .Some(index) {
+            size-=saved
+            values[index]=""
+        }
+        if key!="" {
+            let latest = LiveReplySlot { key, index: .Some(values.len()) }
+            if kind=="message.updated" { message=latest } else { item=latest }
+        }
         size+=event.len()
         values.push(event)
         last=std.text.parse_i64(seq) ?? -1i64
@@ -102,7 +138,12 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
         c.through=-1
     }
     if values.len()!=0 {
-        let batch = std.text.join(values,",")
+        let batch = ""
+        for value in values {
+            if value=="" { continue }
+            if batch!="" { batch.push(",") }
+            batch.push(value)
+        }
         conversation_text(mut c,"{\"_tag\":\"Chunk\",\"requestId\":${c.subscription},\"values\":[$batch]}")
         c.awaiting=true
         c.after=last

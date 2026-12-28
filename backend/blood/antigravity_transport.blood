@@ -56,13 +56,6 @@ struct AntigravityPendingDecision {
     question_options_json: str
 }
 
-struct AntigravityAssistantUpdate {
-    mid: str,
-    text: str,
-    phase: str,
-    method: str
-}
-
 struct AntigravitySteerInFlight {
     rpc_id: u64,
     effect: str
@@ -995,17 +988,6 @@ priv fn antigravity_accumulate_usage(mut acc: AntigravityTurnUsageAccum, usage: 
     acc.reasoning_tokens = reason
 }
 
-priv fn antigravity_commit_assistant(
-    db: u64,
-    plan: CodexStart,
-    started: CodexStarted,
-    update: AntigravityAssistantUpdate
-) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db, true, |mut t: Tx| -> () {
-        assistant_item(t, plan, started, update.mid, update.text, update.phase, update.method)?
-    })?
-}
-
 priv fn antigravity_claim_active_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if direct_bot_thread(plan.thread) {
@@ -1037,9 +1019,7 @@ priv fn antigravity_settle_terminal(
         fail CodexError { reason: "You have reached your Antigravity quota for this period." }
     }
     if assistant_text != "" {
-        antigravity_commit_assistant(db, plan, started, AntigravityAssistantUpdate {
-            mid: msg_id.clone(), text: assistant_text.clone(), phase: "final_answer", method: "item/completed"
-        })?
+        commit_assistant(db, plan, started, msg_id, assistant_text, .Complete, "final_answer")?
     }
     let turn_usage = build_antigravity_turn_token_usage(usage_acc, "completed")
     transaction(db, true, |mut t: Tx| -> () {
@@ -1088,14 +1068,14 @@ priv fn antigravity_stream(
         has_subagents: false
     }
     let pending: Map<str, AntigravityPendingDecision> = Map.new()
-    let pending_idx: u64 = 0
     let tx = Tx { db }
     let read_roots: Vec<str> = [plan.cwd.clone()]
     if cfg.attachments_dir != "" { read_roots.push(cfg.attachments_dir.clone()) }
 
     loop {
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let clock = std.sys.Clock.now()
+        poll_provider_tools(db, plan, started, mut mcp, mut wire.deltas,
+            clock >= next_poll || (interrupt_sent && clock >= interrupt_deadline))?
         if interrupt_sent && clock >= interrupt_deadline {
             let turn_usage = build_antigravity_turn_token_usage(usage_acc, "interrupted")
             transaction(db, true, |mut t: Tx| -> () {
@@ -1139,20 +1119,11 @@ priv fn antigravity_stream(
                 }
             }
         }
-        let frame_res: Result<std.json.Value, CodexError> = if pending_idx < wire.pending.len() {
-            let entry = wire.pending.get_cloned(pending_idx) ?? std.json.Value.Null
-            pending_idx += 1
-            if pending_idx >= wire.pending.len() {
-                wire.pending.clear()
-                wire.pending_bytes = 0
-                pending_idx = 0
-            }
-            .Ok(entry)
-        } else {
-            try { .Ok(antigravity_read_frame(mut child, mut wire, deadline)?) } catch {
-                CodexError { reason } => .Err(CodexError { reason }),
-                other => fail other
-            }
+        let frame_res: Result<std.json.Value, CodexError> = try {
+            .Ok(provider_frame(db, plan, started, mut child, mut wire, deadline, .Antigravity)?)
+        } catch {
+            CodexError { reason } => .Err(CodexError { reason }),
+            other => fail other
         }
         let frame = match frame_res {
             .Ok(f) => f,
@@ -1278,9 +1249,7 @@ priv fn antigravity_stream(
                     let chunk = attr(content, "text")
                     if chunk != "" {
                         assistant_text.push(chunk)
-                        antigravity_commit_assistant(db, plan, started, AntigravityAssistantUpdate {
-                            mid: msg_id.clone(), text: chunk, phase: "", method: "delta"
-                        })?
+                        append_assistant(db, plan, started, mut wire.deltas, msg_id, chunk)?
                     }
                 }
                 continue

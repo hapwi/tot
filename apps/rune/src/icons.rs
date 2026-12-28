@@ -172,12 +172,6 @@ pub const HAPSTACK: Icon = Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"><path d="M8 2.4 13.4 5.2 8 8 2.6 5.2Z"/><path d="M2.6 8.1 8 10.9 13.4 8.1"/><path d="M2.6 10.9 8 13.7 13.4 10.9"/></g>"#,
 };
 
-pub const SPARK: Icon = Icon {
-    name: "spark",
-    view: 16.0,
-    body: r#"<path d="M8 2.2C8.5 5.4 10.6 7.5 13.8 8C10.6 8.5 8.5 10.6 8 13.8C7.5 10.6 5.4 8.5 2.2 8C5.4 7.5 7.5 5.4 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
-};
-
 pub const ARCHIVE: Icon = hugeicons::ARCHIVE;
 pub const ANNOTATE: Icon = hugeicons::PEN_LINE;
 

@@ -12,9 +12,9 @@ fn delegate_schema() -> str {
             "baseRef":{"type":"string","description":"For stacked work only, an existing local branch or full commit. Omit for independent tasks."},
             "readOnly":{"type":"boolean","description":"Set true for inspection only. Defaults to the current grant."},
             "prepare":{"type":"boolean","description":"Set false when setup or installing dependencies is out of scope. Never installs for read-only or shared work."},
-            "target":{"type":"object","additionalProperties":false,"required":["model"],
+            "target":{"type":"object","description":"For a specific worker use providerInstanceId and model from tot_worker_control models. Omit for the saved default.","additionalProperties":false,"required":["model"],
               "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
-                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thinking":{"type":"boolean"},"variant":{"type":"string"},"agent":{"type":"string"}}}}}}}}]"#
+                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thought_level":{"type":"string"},"thinking":{"type":["boolean","string"]},"variant":{"type":"string"},"agent":{"type":"string"}}}}}}}}]"#
 }
 
 fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
@@ -344,7 +344,9 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
                 record_ordered_worker(host,attr(entry,"originId"),binding,"running")?
             }
             let receipt = scalar(tx,r#"SELECT json_object('status','accepted','threadId',?1->>'threadId','runId',?1->>'runId',
-                'environmentId',?1->>'environmentId','projectId',?1->>'projectId')"#,binding,"")?
+                'environmentId',?1->>'environmentId','projectId',?1->>'projectId','modelSelection',
+                json((SELECT payload_json->'modelSelection' FROM orchestration_v2_projection_runs
+                    WHERE run_id=?1->>'runId' AND thread_id=?1->>'threadId')))"#,binding,"")?
             if plan.thread.starts_with("tot-project-bot:") {
                 return checkout_receipt(tx,thread,first(tx,"SELECT json_set(?,'$.taskId',?)",[receipt,attr(entry,"messageId")],"")?)?
             }

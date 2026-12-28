@@ -1221,21 +1221,30 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
             settle(&mut rt);
             let [x, y, width, height] = find(&rt, "settings-workspace").unwrap();
             if w >= 1120. {
-                assert_eq!(width, 1120.);
+                assert_eq!(width, 1040.);
                 assert!(x > 0. && y > crate::workspace_view::SETTINGS_CHROME_BAND_H && y + height < h);
             } else {
                 assert_eq!([x, y, width, height], [0., crate::workspace_view::SETTINGS_CHROME_BAND_H, w, h - y]);
             }
             let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
             assert!(bw >= 138. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
-            if w >= 740. {
-                let [_, _, tab, _] = find(&rt, "settings-tab-apps").unwrap();
-                // Reserve the icon, gap and both insets in addition to the longest label.
-                assert!(tab >= 16. + 9. + 20. + 18. * 8., "{family} at {w}: {tab}");
-                let close = find(&rt, "settings-close").unwrap();
-                assert!(close[1] + close[3] < find(&rt, "client-updates-check").unwrap()[1]);
-            } else {
-                assert!(find(&rt, "settings-directory-toggle").is_some());
+            let close = find(&rt, "settings-close").unwrap();
+            assert!(close[1] + close[3] < find(&rt, "client-updates-check").unwrap()[1]);
+            // Every page in the sidebar keeps its whole name, inside its own row and in the window.
+            if find(&rt, "settings-directory-toggle").is_some() {
+                press(&mut rt, "settings-directory-toggle");
+                settle(&mut rt);
+            }
+            let ui = rt.elements();
+            let tabs: Vec<_> = ui.iter().filter(|e| e.role == "tab" && !e.exiting).collect();
+            assert_eq!(tabs.len(), desktop_surfaces::SettingsTab::ALL.len(), "{family} at {w}");
+            for tab in &tabs {
+                let [tx, ty, tw, th] = tab.rect;
+                assert!(tx >= x && tx + tw <= x + width, "{family} at {w}: {:?}", tab.key);
+                let name = ui.iter().find(|e| e.role != "tab" && e.text.as_deref() == tab.label.as_deref()
+                    && e.rect[0] >= tx - 1. && e.rect[1] >= ty - 1. && e.rect[1] < ty + th).expect("page name");
+                assert!(!name.text_cut && name.rect[0] + name.rect[2] <= tx + tw + 1. && name.rect[3] < 24.,
+                    "{family} at {w}: {:?} fits on one line", tab.key);
             }
         }
     }
@@ -1327,13 +1336,12 @@ fn settings_page_fills_the_window_below_native_chrome() {
         assert_eq!(find(&rt, "settings-workspace"), Some([0., expected_top, size.0, size.1 - expected_top]));
         let titlebar = find(&rt, "settings-titlebar").unwrap();
         assert_eq!(titlebar, [0., 0., size.0, expected_top]);
-        let seam = find(&rt, "settings-titlebar-divider");
-        if size.0 >= desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH {
-            let [x, y, width, _] = find(&rt, "settings-nav-sidebar").unwrap();
-            assert_eq!(seam, Some([x + width - 1., 0., 1., y]));
-        } else {
-            assert!(seam.is_none(), "compact Settings has no sidebar divider");
-        }
+        let wide = size.0 >= desktop_surfaces::SETTINGS_WIDE_MIN_WIDTH;
+        let [x, y, width, _] = find(&rt, if wide { "settings-header" } else { "settings-nav-narrow" }).unwrap();
+        let rail = if wide { desktop_surfaces::SETTINGS_NAV_WIDTH } else { 0. };
+        assert_eq!([x, y, width], [rail, expected_top, size.0 - rail], "the title bar of the page sits beside the sidebar");
+        assert_eq!(find(&rt, "settings-nav-sidebar"), wide.then_some([0., expected_top, rail, size.1 - expected_top]));
+        assert_eq!(find(&rt, "settings-titlebar-rail"), wide.then_some([0., 0., rail, expected_top]), "the sidebar's color runs to the top edge");
     }
 }
 
@@ -1350,8 +1358,7 @@ fn wide_settings_dialog_adapts_without_losing_the_tab_or_chat_draft() {
     let mode = |rt: &Runtime<State>| rt.elements().iter().find(|e|
         e.key.as_deref() == Some("settings-workspace") && !e.exiting).unwrap().role;
     assert_eq!(mode(&rt), "dialog");
-    assert_eq!(find(&rt, "settings-workspace"), Some([160., 68., 1120., 808.]));
-    assert!(find(&rt, "settings-titlebar-divider").is_none());
+    assert_eq!(find(&rt, "settings-workspace"), Some([200., 82., 1040., 780.]));
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-toggle") && e.inert));
     let close = find(&rt, "settings-close").unwrap();
     assert_eq!([close[2], close[3]], [36., 36.]);
@@ -1427,11 +1434,17 @@ fn settings_search_and_dialog_chrome_at_review_sizes() {
         press(&mut rt, "settings-search");
         rt.key(rune::KeyEvent { key: rune::Key::Text("font".into()), mods: Default::default() });
         settle(&mut rt);
-        assert!(find(&rt, "settings-tab-appearance").is_some());
+        assert!(find(&rt, "settings-result-settings-tab-appearance").is_some());
         assert!(find(&rt, "settings-search-shortcut").is_none());
         press(&mut rt, "settings-search-clear");
         assert!(rt.state.surfaces.settings_search.text.is_empty());
         assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        if name == "compact" {
+            // The drawer covers the page and its Close; Escape puts it away first.
+            rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+            settle(&mut rt);
+            assert!(rt.state.surfaces.is_open() && find(&rt, "settings-nav-sidebar").is_none());
+        }
         rt.pointer_down(close[0] + 2., close[1] + close[3] / 2.);
         rt.pointer_up(close[0] + 2., close[1] + close[3] / 2.);
         settle(&mut rt);
@@ -1449,25 +1462,72 @@ fn embedded_settings_keeps_the_phone_safe_area() {
 }
 
 #[test]
-fn compact_settings_opens_a_directory_and_can_return_to_it() {
-    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 420.), Env::new(true, 1.));
-    rt.on_key = Some(on_key);
-    settle(&mut rt);
-    rt.key(rune::KeyEvent { key: rune::Key::Command(','), mods: rune::Mods { cmd: true, ..Default::default() } });
-    settle(&mut rt);
-    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
-    assert!(find(&rt, "settings-nav-scroll").is_some());
-    assert!(find(&rt, "settings-page").is_none());
-    press(&mut rt, "settings-tab-general");
-    settle(&mut rt);
-    assert!(find(&rt, "settings-page").is_some());
-    assert!(find(&rt, "settings-nav-scroll").is_none());
-    press(&mut rt, "settings-directory-toggle");
-    settle(&mut rt);
-    assert!(find(&rt, "settings-nav-scroll").is_some());
-    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
-    settle(&mut rt);
-    assert!(!rt.state.surfaces.is_open());
+fn settings_open_with_every_page_on_the_left_and_the_keyboard_ready() {
+    for size in [(1360., 860.), (900., 700.), (390., 700.)] {
+        let narrow = size.0 < desktop_surfaces::SETTINGS_WIDE_MIN_WIDTH;
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        let key = |rt: &mut Runtime<State>, key: rune::Key| {
+            let mods = rune::Mods { cmd: matches!(key, rune::Key::Command(_)), ..Default::default() };
+            rt.key(rune::KeyEvent { key, mods });
+            settle(rt);
+        };
+        let rows = |rt: &Runtime<State>| rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count();
+        key(&mut rt, rune::Key::Command(','));
+        assert!(find(&rt, "settings-page").is_some());
+        let shown = if narrow { 0 } else { desktop_surfaces::SettingsTab::ALL.len() };
+        assert_eq!((rows(&rt), rt.presented_focus_key()),
+            (shown, Some(if narrow { "settings-directory-toggle" } else { "settings-search" })), "{size:?}");
+
+        // In a narrow window the drawer opens over the page, and Escape puts it away first.
+        key(&mut rt, rune::Key::Command('k'));
+        assert_eq!((rows(&rt), rt.presented_focus_key()), (desktop_surfaces::SettingsTab::ALL.len(), Some("settings-search")));
+        assert!(find(&rt, "settings-page").is_some());
+        if narrow {
+            key(&mut rt, rune::Key::Escape);
+            assert!(rows(&rt) == 0 && rt.state.surfaces.is_open());
+
+            // Pressing the page puts it away too, without reaching the setting under the pointer.
+            key(&mut rt, rune::Key::Command('k'));
+            let detailed = rt.state.surfaces.host_prefs.detailed_replies;
+            rt.pointer_down(size.0 - 30., 400.);
+            rt.pointer_up(size.0 - 30., 400.);
+            settle(&mut rt);
+            assert!(rows(&rt) == 0 && rt.state.surfaces.is_open());
+            assert_eq!(rt.state.surfaces.host_prefs.detailed_replies, detailed);
+        }
+        let open_list = |rt: &mut Runtime<State>| if narrow {
+            press(rt, "settings-directory-toggle");
+            settle(rt);
+        };
+
+        // One press reaches any page; the arrow keys walk the same rows.
+        open_list(&mut rt);
+        press(&mut rt, "settings-tab-updates");
+        settle(&mut rt);
+        assert_eq!(rt.state.surfaces.settings_tab, desktop_surfaces::SettingsTab::Updates);
+        rt.update(|s, _| s.surfaces.client_update_confirm_install = true);
+        settle(&mut rt);
+        open_list(&mut rt);
+        press(&mut rt, "settings-tab-updates");
+        settle(&mut rt);
+        assert!(rt.state.surfaces.client_update_confirm_install, "a press on the open page must leave its review open");
+        open_list(&mut rt);
+        rt.update(|_, tx| tx.focus("settings-tab-updates", true));
+        settle(&mut rt);
+        for (pressed, focus) in [(rune::Key::Home, "settings-tab-general"), (rune::Key::Up, "settings-search"), (rune::Key::Down, "settings-tab-general"),
+            (rune::Key::Down, "settings-tab-appearance"), (rune::Key::End, "settings-tab-updates"), (rune::Key::Up, "settings-tab-host-devices")] {
+            key(&mut rt, pressed);
+            assert_eq!(rt.presented_focus_key(), Some(focus), "{size:?}");
+        }
+        key(&mut rt, rune::Key::Enter);
+        assert_eq!(rt.state.surfaces.settings_tab, desktop_surfaces::SettingsTab::HostDevices);
+        assert!(!rt.state.surfaces.client_update_confirm_install, "leaving Updates still dismisses its review");
+        assert_eq!(rt.presented_focus_key(), Some(if narrow { "settings-directory-toggle" } else { "settings-tab-host-devices" }));
+        key(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.surfaces.is_open());
+    }
 }
 
 #[test]

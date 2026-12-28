@@ -416,7 +416,8 @@ priv fn agy_frame(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64
         if wire.offset == wire.input.len() {
             wire.input.clear()
             wire.offset = 0
-            let wait = if wire.poll && remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+            let wait = stream_read_wait(wire,remaining)
+            if wait == 0 { return std.json.Value.Null }
             let n = try {
                 child.read_stdout_within(mut wire.input, wait)?
             } catch {

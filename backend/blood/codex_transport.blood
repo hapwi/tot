@@ -10,6 +10,8 @@ struct CodexWire {
     startup_effect: str = "",
     offset: u64 = 0,
     pending: Vec<std.json.Value>,
+    pending_index: u64 = 0,
+    deltas: AssistantDeltas = AssistantDeltas {},
     pending_bytes: u64 = 0,
     serial: u64 = 0
 }
@@ -58,7 +60,8 @@ fn codex_read(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) ->
             wire.offset = 0
             // Only the live stream polls for controls. Keep incomplete lines
             // across timeouts, even in the middle of a UTF-8 character.
-            let wait = if wire.poll && remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+            let wait = stream_read_wait(wire,remaining)
+            if wait == 0 { return std.json.Value.Null }
             let n = try {
                 child.read_stdout_within(mut wire.input,wait)?
             } catch {

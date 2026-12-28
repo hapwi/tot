@@ -12,6 +12,8 @@ Use `tot_projects` in Main for the current project list and activity. Idle proje
 
 Tot links a task's PR to its exact native worker when there is one verified owner, including an owned project-bot child. An interrupted link retries against the same environment, conversation and worker assignment on startup and during PR refresh. Ambiguous assignments stay linked only to the task. The native server then settles the idle worker when the PR merges, using the project's auto-settle preference. An open PR in the same stack, queued work, pending decisions or a pin can keep the worker open. The persistent Tot chat, project bots and personas stay available after a merge. Settlement preserves the thread and its history. Worktree cleanup has separate checks.
 
+For a request involving several models, the lead can look up ready providers with `tot_worker_control` using the `models` action. The host reads its local catalog. Search by provider or model for supported options. The lead passes a separate target for each assignment, and the receipt names the model selected for that run. A receipt confirms the selection only. If one requested provider is unavailable, the lead can continue independent work with other explicitly requested teammates and report the gap.
+
 Keep follow-ups, corrections, model changes and verification in the same thread and checkout. The lead uses `tot_worker_control` to inspect the thread or send another message. Retry a failed start with the same `clientRequestId` so Tot reuses the reservation and starting commit.
 
 ### Where a thread works

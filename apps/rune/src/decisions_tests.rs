@@ -1052,36 +1052,89 @@ fn main_and_project_share_the_exact_worker_receipt_without_crossing_boundaries()
     assert!(state.items_for_scope(&main).iter().all(|card| card.id != id));
 }
 
+fn worker_drawer(request: PendingInputRequest, width: f32, height: f32) -> Runtime<DecisionState> {
+    let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+    state.apply_snapshot(
+        DecisionsSnapshot {
+            pending_inputs: Ok(vec![request]),
+            coordinator: Ok(CoordinatorStatus::default()),
+        },
+        &sample_catalog(),
+    );
+
+    let view = |s: &DecisionState, cx: &mut rune::Cx<DecisionState>| {
+        let width = cx.window_size().0;
+        decision_drawer(
+            s,
+            DrawerScope::MainChat,
+            width,
+            width >= 500.,
+            width < 500.,
+            |s: &mut DecisionState| s,
+            None::<fn(&mut DecisionState, &DecisionTarget)>,
+        ).unwrap()
+    };
+    Runtime::new(state, view, (width, height), Env::default())
+}
+
+#[test]
+fn long_worker_prompts_leave_answers_in_reach() {
+    for (width, height) in [(720., 600.), (360., 520.)] {
+        for options in [true, false] {
+            let mut request = worker_question_request("pending", Some("hash-1"));
+            request.questions.truncate(1);
+            let q = &mut request.questions[0];
+            q.question = "The branch has changes waiting for a review. ".repeat(48)
+                + "Which branch should I use?";
+            if !options {
+                q.options.clear();
+            }
+            let mut rt = worker_drawer(request, width, height);
+            rt.frame(0.);
+            let rect = |key: &str| rt.elements().into_iter()
+                .find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+            let [_, top, _, h] = rect("decision-body/worker:wk-key-1");
+            let answer = if options {
+                "opt/worker:wk-key-1/q-branch/1"
+            } else {
+                "input/worker:wk-key-1/q-branch"
+            };
+            let [x, y, w, ah] = rect(answer);
+            assert!(
+                y >= top && y + ah <= top + h + 1.,
+                "{answer} at {y}..{} outside {top}..{} on {width}", y + ah, top + h
+            );
+            // Read to the end and click at the answer's original location.
+            let prompt = "question-prompt/worker:wk-key-1/q-branch";
+            let [px, py, pw, ph] = rect(prompt);
+            assert_eq!(rt.scroll_at_bottom(prompt), Some(false));
+            rt.wheel(px + pw / 2., py + ph / 2., -10_000.);
+            for _ in 0..60 { rt.frame(1. / 60.); }
+            assert_eq!(rt.scroll_at_bottom(prompt), Some(true));
+            rt.pointer_down(x + w / 2., y + ah / 2.);
+            rt.pointer_up(x + w / 2., y + ah / 2.);
+            rt.frame(0.);
+            let id = DecisionId::worker("wk-key-1");
+            if options {
+                assert!(rt.state.is_option_selected(&id, "q-branch", "staging"));
+            } else {
+                rt.key(rune::KeyEvent { key: rune::Key::Text("Hold".into()), mods: rune::Mods::default() });
+                rt.frame(0.);
+                assert_eq!(rt.state.custom_input(&id, "q-branch").text, "Hold");
+            }
+            assert!(!rt.state.is_submitting(&id));
+        }
+    }
+}
+
 #[test]
 fn drawer_choice_and_multiline_draft_wait_for_explicit_send() {
-    let catalog = sample_catalog();
     let id = DecisionId::worker("wk-key-1");
     for (width, height) in [(720., 600.), (360., 520.)] {
         let narrow = width < 500.;
         let mut request = worker_question_request("pending", Some("hash-1"));
         request.questions.truncate(1);
-        let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
-        state.apply_snapshot(
-            DecisionsSnapshot {
-                pending_inputs: Ok(vec![request]),
-                coordinator: Ok(CoordinatorStatus::default()),
-            },
-            &catalog,
-        );
-
-        let view = |s: &DecisionState, cx: &mut rune::Cx<DecisionState>| {
-            let width = cx.window_size().0;
-            decision_drawer(
-                s,
-                DrawerScope::MainChat,
-                width,
-                width >= 500.,
-                width < 500.,
-                |s: &mut DecisionState| s,
-                None::<fn(&mut DecisionState, &DecisionTarget)>,
-            ).unwrap()
-        };
-        let mut rt = Runtime::new(state, view, (width, height), Env::default());
+        let mut rt = worker_drawer(request, width, height);
         let click = |rt: &mut Runtime<DecisionState>, key: &str| {
             let [x, y, w, h] = rt.elements().into_iter()
                 .find(|el| el.key.as_deref() == Some(key)).unwrap().rect;

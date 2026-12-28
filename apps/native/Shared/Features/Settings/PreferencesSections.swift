@@ -42,7 +42,7 @@ struct PreferencesView: View {
                 if let notice { Text(notice).font(.tot(.footnote)).accessibilityIdentifier("tot.settings-notice") }
             }.listRowBackground(palette.card)
         }.phoneListSurface()
-        .navigationTitle("Conversation").inlineNavigationTitle()
+        .navigationTitle("Replies & instructions").inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(saving ? "Saving…" : "Save") { save() }.disabled(saving || baseline == values || !valid || store.connection?.scopes.contains("settings:write") != true)

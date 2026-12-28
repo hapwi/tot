@@ -4,12 +4,18 @@
 
 - Tot can check shared calendar openings and totals across duplicate records locally. Codex can call tools immediately in compact connected-app catalogs of up to 32 tools and loads larger catalogs on demand.
 - Connected apps reuse sessions during a reply and return results while streams stay open. Tot calls tools directly in small catalogs, searches larger catalogs on demand, and shows Codex the returned messages alongside structured data.
+- Tot can check available worker models before assigning work, confirm which model each thread selected, and keep independent teammates working when another requested provider is unavailable.
+- Finished work reaches chat even when several older results are waiting on a teammate or belong to closed requests.
 - Text follow-ups sent while Tot starts a reply now reach that reply in order as soon as the provider supports steering.
 - Tot chat retries messages automatically when another host update briefly blocks delivery. If the host stays busy, Tot tells you to retry the message.
+- Long questions in desktop chat scroll above the answers so you can see the choices or start typing a reply right away.
 - Tot uses less CPU while idle. The sidebar looks up persona settings directly, reuses unchanged worker history, and skips repeated checks of an empty In flight list.
 - Desktop updates free the space used by temporary database copies once the new Blood host is verified and saved.
 - Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.
 - Tot uses less CPU while idle. Phone alerts check new replies and worker results without scanning old conversations, and desktop update checks no longer refresh chat and projects.
+- Long replies start appearing right away and use fewer database writes as they stream. On iPhone, an open chat skips redundant updates and checks for changes to background work even when the main conversation is quiet.
+- When Codex starts a follow-up mid-answer, Tot keeps the unfinished text marked as interrupted and keeps late fragments out of the next reply.
+- Tot keeps listening for Claude’s answer after an empty background notification. Aborted replies, overloads and failed requests no longer count as successful work.
 - The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
 - Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
 - Large libraries open faster and stay responsive while Tot starts a reply, refreshes activity, or checks whether it can restart. Existing questions and worker results are preserved.
@@ -46,6 +52,8 @@
 - A busy database no longer interrupts a terminal command while Tot saves its output. Project leads get specific instructions for correcting missing verification evidence.
 - Project leads can verify a thread after a tool update, read files from its actual checkout and distinguish failed checks from successful reruns, including checks that write to a log.
 - The sidebar opens with the last 28-day token count and chart for this host while fresh usage loads in the background.
+- Desktop Settings keeps search and all 12 pages in a fixed left sidebar. In narrow windows, the sidebar opens as a drawer. Press ⌘K or Ctrl+K to jump to a setting. iPhone Settings uses the same groups.
+- Compact rows stay in place while you edit and save. Editors and confirmations open over the page. Refreshing keeps your text selection, and failed saves leave your draft ready to retry. Escape cancels just the name you’re editing.
 - Moving an existing host to Blood now keeps the original installation and copies conversations, projects, settings and attachments. After the one-time desktop install, choose **Upgrade this computer** on the host.
 - Tot now keeps conversations, settings and project work in one database. Upgrades verify the combined copy and keep the original files for recovery.
 - Host updates prepare files while Tot is running, wait for active work and back up your data before switching. If a question or approval is holding up the update, **Review decision** opens the matching thread.

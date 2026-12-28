@@ -620,18 +620,28 @@ priv fn extract_claude_tool_result_text(content: std.json.Value) -> str {
     std.text.join(parts, "\n")
 }
 
-priv fn claude_commit_assistant(
-    db: u64,
-    plan: CodexStart,
-    started: CodexStarted,
-    mid: str,
-    text: str,
-    phase: str,
-    method: str
-) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db, true, |mut t: Tx| -> () {
-        assistant_item(t, plan, started, mid, text, phase, method)?
-    })?
+// A successful envelope can describe a stopped turn or acknowledge a
+// background task without answering the prompt. Only that exact zero-turn
+// notice is nonterminal. Ordinary empty replies still finish the turn.
+fn claude_result_status(frame: std.json.Value, interrupt_sent: bool) -> Option<str> {
+    let reason = attr(frame, "terminal_reason")
+    if reason == "aborted_streaming" || reason == "aborted_tools" { return .Some("interrupted") }
+    let failed = match reason {
+        "api_error" | "model_error" | "image_error" | "blocking_limit" | "prompt_too_long" |
+        "budget_exhausted" | "malformed_tool_use_exhausted" | "structured_output_retry_exhausted" |
+        "tool_deferred_unavailable" | "turn_setup_failed" | "rapid_refill_breaker" => true,
+        _ => false
+    }
+    let api = member(frame, "api_error_status").as_i64()
+    let error = member(frame, "is_error").as_bool()
+    if failed || api == .Some(429) || api == .Some(529) || attr(frame, "subtype") != "success" || error == .Some(true) {
+        return .Some(if interrupt_sent { "interrupted" } else { "failed" })
+    }
+    if error == .Some(false) && member(frame, "num_turns").as_i64() == .Some(0) &&
+        attr(member(frame, "origin"), "kind") == "task-notification" && member(frame, "result").as_str() == .Some("") {
+        return .None
+    }
+    .Some("completed")
 }
 
 fn claude_stream(
@@ -659,6 +669,7 @@ fn claude_stream(
     loop {
         let clock = std.sys.Clock.now()
         if clock >= next_poll {
+            flush_assistant(db, plan, started, mut wire.deltas)?
             next_poll = clock + 100_000_000
             if interrupt_id == "" && claim_interrupt(tx, plan, started)? {
                 wire.serial += 1
@@ -673,15 +684,11 @@ fn claude_stream(
                 }
             }
         }
-        let frame_res: Result<std.json.Value, CodexError> = if wire.pending.len() > 0 {
-            let entry = wire.pending.remove(0) ?? std.json.Value.Null
-            wire.pending_bytes -= std.json.encode(entry).len()
-            .Ok(entry)
-        } else {
-            try { .Ok(codex_read(mut child, mut wire, deadline)?) } catch {
-                CodexError { reason } => .Err(CodexError { reason }),
-                other => fail other
-            }
+        let frame_res: Result<std.json.Value, CodexError> = try {
+            .Ok(provider_frame(db, plan, started, mut child, mut wire, deadline, .Claude)?)
+        } catch {
+            CodexError { reason } => .Err(CodexError { reason }),
+            other => fail other
         }
         let frame = match frame_res {
             .Ok(f) => f,
@@ -786,7 +793,7 @@ fn claude_stream(
                     if chunk != "" {
                         let mid = if current_msg_id != "" { current_msg_id.clone() } else { "msg-${plan.run}" }
                         emitted_text = true
-                        claude_commit_assistant(db, plan, started, mid, chunk, "", "delta")?
+                        append_assistant(db, plan, started, mut wire.deltas, mid, chunk)?
                     }
                 }
             } else if ev_type == "message_delta" {
@@ -832,7 +839,7 @@ fn claude_stream(
                 let combined = std.text.join(text_parts, "")
                 if combined != "" {
                     emitted_text = true
-                    claude_commit_assistant(db, plan, started, mid, combined, "final_answer", "item/completed")?
+                    commit_assistant(db, plan, started, mid, combined, .Complete, "final_answer")?
                 }
             }
             continue
@@ -865,19 +872,12 @@ fn claude_stream(
             continue
         }
         if kind == "result" {
+            let .Some(status) = claude_result_status(frame, interrupt_sent) else { continue }
             let subtype = attr(frame, "subtype")
-            let is_err = (frame.get("is_error") ?? std.json.Value.Null).as_bool() == .Some(true)
-            let status = if interrupt_sent && (subtype != "success" || is_err) {
-                "interrupted"
-            } else if subtype == "success" && !is_err {
-                "completed"
-            } else {
-                "failed"
-            }
             let result_text = attr(frame, "result")
             if status == "completed" && result_text != "" && !emitted_text {
                 let mid = if current_msg_id != "" { current_msg_id.clone() } else { "msg-${plan.run}" }
-                claude_commit_assistant(db, plan, started, mid, result_text, "final_answer", "item/completed")?
+                commit_assistant(db, plan, started, mid, result_text, .Complete, "final_answer")?
             }
             let usage_val = frame.get("usage") ?? std.json.Value.Null
             if (try frame.get("subagent_stats")) is .Ok(ss) && ss.is_object() {

@@ -126,12 +126,12 @@ fn pump_until(rt: &mut Runtime<HarnessState>, mut pred: impl FnMut(&HarnessState
 }
 
 #[derive(Clone)]
-struct RecordedReq {
-    path: String,
+pub(super) struct RecordedReq {
+    pub(super) path: String,
     headers: HashMap<String, String>,
 }
 
-fn spawn_http_server<F>(handler: F) -> (String, Arc<Mutex<Vec<RecordedReq>>>)
+pub(super) fn spawn_http_server<F>(handler: F) -> (String, Arc<Mutex<Vec<RecordedReq>>>)
 where
     F: Fn(&RecordedReq) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) + Send + Sync + 'static,
 {
@@ -1869,7 +1869,12 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
     let offer = offer_of(&rt.state);
     assert!(offer.is_some());
     let plan_before = rt.state.surfaces.update_plan();
-    let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).unwrap().rect;
+    // An existing offer replaces Check for updates with Download. Reopening
+    // Updates refreshes that offer without committing to a download.
+    let download = |rt: &Runtime<HarnessState>| rt.elements().into_iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some("client-updates-download")).unwrap();
+    let button = download(&rt).rect;
+    assert!(!has_key(&rt, "client-updates-check"));
     let band = [button[1] - 1., button[1] + button[3] + 1.];
     let before = update_page_frame(&rt, band, true);
     let before_unfocused = update_page_frame(&rt, band, false);
@@ -1879,16 +1884,16 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
     };
     let checks_before = desktop_checks(&requests);
     hold_next_refresh.store(true, Ordering::SeqCst);
-    click_key(&mut rt, "client-updates-check");
+    rt.update(|s, _| s.surfaces.select_settings_tab(SettingsTab::Updates));
     checking.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(rt.state.surfaces.update_check_pending(), "the check is running");
     let mut pending_frames = 0;
     let start = Instant::now();
     while rt.state.surfaces.update_check_pending() {
         assert!(start.elapsed() < Duration::from_secs(10), "check never finished");
-        // A second click and a press on the cached Download stay inert while checking.
+        // Neither reopening again nor pressing the cached offer starts more work.
         if pending_frames == 2 {
-            click_key(&mut rt, "client-updates-check");
+            rt.update(|s, _| s.surfaces.select_settings_tab(SettingsTab::Updates));
             click_key(&mut rt, "client-updates-download");
             for key in ["updates-all", "updates-prepare-all", "updates-start-host"] {
                 if has_key(&rt, key) { click_key(&mut rt, key); }
@@ -1900,10 +1905,10 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
         assert!(rt.state.surfaces.update_available(), "the sidebar indicator stays during the check");
         assert!(has_key(&rt, "client-updates-notes-scroll"));
         assert!(rt.state.surfaces.update_plan() == plan_before, "the update plan stays during the check");
-        let check = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).unwrap();
-        assert_eq!(check.rect, button, "the check button stays in place");
-        let label = if rt.state.surfaces.update_check_pending() { "Checking…" } else { "Check for updates" };
-        assert_eq!(check.label.as_deref(), Some(label), "the button shows local progress");
+        let action = download(&rt);
+        assert_eq!(action.rect, button, "the download button stays in place");
+        assert_eq!(action.label.as_deref(), Some("Download update"));
+        assert!(rt.state.surfaces.client_download_after_check.is_none(), "checking alone never queues a download");
         assert!(rt.state.surfaces.fleet.confirm.is_none(), "cached host offers stay inert while checking");
         // Focus stays put until the test's own presses on the inert buttons move it.
         if pending_frames < 2 {
@@ -1920,11 +1925,10 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
     assert!(pending_frames >= 6, "the check stays pending until the mock responds");
     rt.update(|s, _| { s.surfaces.poll(start.elapsed().as_secs_f64()); });
     settle_frames(&mut rt);
-    assert_eq!(desktop_checks(&requests) - checks_before, 1, "one fresh check per click while pending");
+    assert_eq!(desktop_checks(&requests) - checks_before, 1, "reopening during a pending check reuses it");
     assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Available { .. }));
     assert_eq!(update_page_frame(&rt, band, false), before_unfocused, "the settled page matches the confirmed one");
-    let text = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).and_then(|el| el.label);
-    assert_eq!(text.as_deref(), Some("Check for updates"));
+    assert_eq!(download(&rt).label.as_deref(), Some("Download update"));
 }
 
 #[test]
@@ -2002,6 +2006,7 @@ fn desktop_download_shows_held_release_check_and_recovers_for_retry() {
     assert_eq!(element(&rt, retry).label.as_deref(), Some("Checking release…"));
     release.send(true).unwrap();
     pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Current { .. }));
+    settle_frames(&mut rt);
     assert!(rt.elements().iter().any(|el| el.role == "status" && el.label.as_deref() == Some("Up to date")));
     assert!(!has_key(&rt, retry));
     let requests = requests.lock().unwrap();
@@ -3805,7 +3810,7 @@ fn native_settings_and_update_popover_capture_fixture() {
         assert!(button_y - ready_card_y <= 78., "the primary action should remain near the top of the card");
         assert_eq!(rt.elements().iter().filter(|el| el.role == "button"
             && el.label.as_deref() == Some("Close settings") && !el.exiting).count(), 1);
-        assert_eq!(crate::tests::find(&rt, "settings-directory-toggle").is_some(), width < 740);
+        assert_eq!(crate::tests::find(&rt, "settings-nav-narrow").is_some(), width < 740);
         crate::tests::capture_surface(&mut rt, &format!("Tot Settings - {width}x{height}"), width, height);
         let install_calls = Arc::new(Mutex::new(Vec::<String>::new()));
         rt.update(|s, _| {

@@ -49,18 +49,19 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
 
 // Match the local delegation, parent, owner and original chat generation.
 // Commentary and partial output cannot stand in for a worker's final answer.
-fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
-    needs { SQLite } fails { DbError, std.json.Bad } {
+fn worker_result_rows(tx: Tx, session: std.json.Value, pending: str) -> u64
+    needs { SQLite } fails { DbError } {
     let env = attr(session,"environmentId")
+    let chat_thread = attr(session,"threadId")
     // Other background work can wake chat even with no reports to collect.
     if first(tx,"SELECT 1 FROM tot_worker_results WHERE chat_thread=? AND epoch=? AND message_id IS NULL LIMIT 1",
-        [attr(session,"threadId"),attr(session,"epoch")],"")? == "" { return "[]" }
-    let rows = statement(tx,r#"SELECT coalesce(c.binding,d.binding),r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
+        [chat_thread.clone(),attr(session,"epoch")],"")? == "" { return 0u64 }
+    statement(tx,r#"SELECT coalesce(c.binding,d.binding),r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
         t.title,coalesce((SELECT substr(i.payload_json->>'text',1,8001)
           FROM orchestration_v2_projection_turn_items i WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id
             AND i.type='assistant_message' AND i.payload_json->>'status'='completed'
             AND coalesce(i.payload_json->>'phase','final_answer')='final_answer'
-          ORDER BY i.ordinal DESC LIMIT 1),''),p.workspace_root,coalesce(q.task_id,'')
+          ORDER BY i.ordinal DESC LIMIT 1),''),p.workspace_root,coalesce(q.task_id,''),w.worker_run
         FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run
         LEFT JOIN tot_review_tasks q ON q.worker_run=d.run_id
         LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
@@ -98,53 +99,57 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
           AND NOT EXISTS(SELECT 1 FROM tot_worker_followups f WHERE f.thread_id=d.thread_id AND f.status='pending')
           AND r.status IN ('completed','failed') ORDER BY r.completed_at,r.run_id"#,
-        [attr(session,"threadId"),attr(session,"epoch"),env.clone(),attr(session,"id"),pending.clone()])?
-    defer { let _ = SQLite.finish(rows) }
-    let batch = "[]"
-    let count = 0u64
-    while count<8 && next_row(rows)? {
-        let binding = column(rows,0)?
-        let entry = std.json.decode<std.json.Value>(binding)?
-        let origin = attr(entry,"originId")
-        let thread = attr(entry,"threadId")
-        let run = attr(entry,"runId")
-        if setting(host,"acting-for:$env:$thread:run:$run","")? != binding || marked(host,"stop:$origin")? ||
-           marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
-           marked(host,"stopped-run:$run")? || !authorized(host,attr(entry,"projectId"))? { continue }
-        let parent = attr(entry,"parentThreadId")
-        let project = attr(entry,"projectId")
-        if parent == attr(session,"threadId") {
-            // Notification turns also have delivery receipts. Only a human
-            // starting input or a verified ordered or routine turn can own a direct worker.
-            if origin == "" || (main_human_input(tx,parent,attr(entry,"parentRunId"))? != origin && !control_origin(host,tx,origin,parent)?) { continue }
-            let registered = chat_project(host,env,bot_id(host,env,project)?)?
-            if registered == "" || scalar(host,"SELECT ?->>'workspaceRoot'",registered,"")? != column(rows,5)? { continue }
-            record_ordered_worker(host,origin,binding,column(rows,1)?)?
-        } else if !project_conversation(host,tx,env,project,parent)? { continue }
-        let text = column(rows,4)?
-        let task = column(rows,6)?
-        if task!="" && column(rows,1)?=="completed" {
-            // A correction retains its task ID. A decision for an earlier
-            // run cannot verify the latest result.
-            let key = revision_key(host,env,parent,thread,task)?
-            let action = first(host,"SELECT value->>'action' FROM settings WHERE key=? AND value->>'runId'=?",
-                [key,run.clone()],"")?
-            if action=="blocked" {
-                text = "Review blocked. Check the project conversation for the remaining gap.\n\n$text"
-            } else if action!="accept" {
-                text = "The worker finished. The result still needs verification.\n\n$text"
-            }
+        [chat_thread,attr(session,"epoch"),env,attr(session,"id"),pending.clone()])?
+}
+
+fn worker_event_allowed(host: Tx, env: str, binding: str, entry: std.json.Value) -> bool
+    needs { SQLite } fails { DbError } {
+    let origin = attr(entry,"originId")
+    let thread = attr(entry,"threadId")
+    let run = attr(entry,"runId")
+    setting(host,"acting-for:$env:$thread:run:$run","")? == binding &&
+        !marked(host,"stop:$origin")? && !marked(host,"closed-worker:$env:$thread")? &&
+        !marked(host,"dismissed-worker:$env:$thread")? && !marked(host,"stopped-run:$run")? &&
+        authorized(host,attr(entry,"projectId"))?
+}
+
+fn worker_event_row(host: Tx, tx: Tx, session: std.json.Value, rows: u64, binding: str, entry: std.json.Value, status: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = attr(session,"environmentId")
+    let origin = attr(entry,"originId")
+    let thread = attr(entry,"threadId")
+    let run = attr(entry,"runId")
+    let parent = attr(entry,"parentThreadId")
+    let project = attr(entry,"projectId")
+    if parent == attr(session,"threadId") {
+        // Notification turns also have delivery receipts. Only a human
+        // starting input or a verified ordered or routine turn can own a direct worker.
+        if origin == "" || (main_human_input(tx,parent,attr(entry,"parentRunId"))? != origin && !control_origin(host,tx,origin,parent)?) { return "" }
+        let registered = chat_project(host,env,bot_id(host,env,project)?)?
+        if registered == "" || scalar(host,"SELECT ?->>'workspaceRoot'",registered,"")? != column(rows,5)? { return "" }
+        record_ordered_worker(host,origin,binding,status)?
+    } else if !project_conversation(host,tx,env,project,parent)? { return "" }
+    let text = column(rows,4)?
+    let task = column(rows,6)?
+    if task!="" && status=="completed" {
+        // A correction retains its task ID. A decision for an earlier
+        // run cannot verify the latest result.
+        let key = revision_key(host,env,parent,thread,task)?
+        let action = first(host,"SELECT value->>'action' FROM settings WHERE key=? AND value->>'runId'=?",
+            [key,run.clone()],"")?
+        if action=="blocked" {
+            text = "Review blocked. Check the project conversation for the remaining gap.\n\n$text"
+        } else if action!="accept" {
+            text = "The worker finished. The result still needs verification.\n\n$text"
         }
-        batch = first(host,r#"SELECT json_insert(?1,'$[#]',json_object('key','worker:'||(?2->>'runId'),
-          'environmentId',?2->>'environmentId','threadId',?2->>'threadId','runId',?2->>'runId',
-          'projectId',?2->>'projectId','workId',?2->>'originId','parentThreadId',?2->>'parentThreadId',
-          'parentRunId',?2->>'parentRunId','status',?3,'observedAt',?4,'title',?5,
-          'update',json_object('kind',?3,'text',substr(?6,1,8000),
-            'truncated',json(CASE WHEN length(?6)>8000 THEN 'true' ELSE 'false' END))))"#,
-            [batch,binding,column(rows,1)?,column(rows,2)?,column(rows,3)?,text],"")?
-        count += 1
     }
-    batch
+    first(host,r#"SELECT json_object('key','worker:'||(?1->>'runId'),
+      'environmentId',?1->>'environmentId','threadId',?1->>'threadId','runId',?1->>'runId',
+      'projectId',?1->>'projectId','workId',?1->>'originId','parentThreadId',?1->>'parentThreadId',
+      'parentRunId',?1->>'parentRunId','status',?2,'observedAt',?3,'title',?4,
+      'update',json_object('kind',?2,'text',substr(?5,1,8000),
+        'truncated',json(CASE WHEN length(?5)>8000 THEN 'true' ELSE 'false' END)))"#,
+        [binding.clone(),status.clone(),column(rows,2)?,column(rows,3)?,text],"")?
 }
 
 fn chat_automation_paused(host: Tx, sid: str) -> bool needs { SQLite } fails { DbError } {

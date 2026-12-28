@@ -45,13 +45,6 @@ enum GrokExecutionRole {
     EditableWorker
 }
 
-struct GrokAssistantUpdate {
-    mid: str,
-    text: str,
-    phase: str,
-    method: str
-}
-
 // Mirror acpSupport.ts:grokAcpSpawnArgs and buildGrokAcpSpawnInput.
 // Project leads disable built-in tools (`--tools ""`) and use `--permission-mode default`.
 // Read-only workers, editable worktree workers (`auto-accept-edits`), plan mode, and
@@ -826,17 +819,6 @@ priv fn grok_accumulate_usage(mut acc: GrokTurnUsageAccum, usage: std.json.Value
     acc.reasoning_tokens = reason
 }
 
-priv fn grok_commit_assistant(
-    db: u64,
-    plan: CodexStart,
-    started: CodexStarted,
-    update: GrokAssistantUpdate
-) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db, true, |mut t: Tx| -> () {
-        assistant_item(t, plan, started, update.mid, update.text, update.phase, update.method)?
-    })?
-}
-
 priv fn grok_is_task_completed_wake(params: std.json.Value) -> bool {
     let meta = params.get("_meta") ?? std.json.Value.Null
     if !meta.is_object() { return false }
@@ -869,9 +851,7 @@ priv fn grok_settle_terminal(
         fail CodexError { reason }
     }
     if assistant_text != "" {
-        grok_commit_assistant(db, plan, started, GrokAssistantUpdate {
-            mid: msg_id.clone(), text: assistant_text.clone(), phase: "final_answer", method: "item/completed"
-        })?
+        commit_assistant(db, plan, started, msg_id, assistant_text, .Complete, "final_answer")?
     }
     let turn_usage = build_grok_turn_token_usage(usage_acc, "completed")
     transaction(db, true, |mut t: Tx| -> () {
@@ -911,11 +891,11 @@ priv fn grok_stream(
         has_subagents: false
     }
     let pending: Map<str, GrokPendingDecision> = Map.new()
-    let pending_idx: u64 = 0
     let tx = Tx { db }
     loop {
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let clock = std.sys.Clock.now()
+        poll_provider_tools(db, plan, started, mut mcp, mut wire.deltas,
+            clock >= next_poll || (interrupt_sent && clock >= interrupt_deadline))?
         if interrupt_sent && clock >= interrupt_deadline {
             let turn_usage = build_grok_turn_token_usage(usage_acc, "interrupted")
             transaction(db, true, |mut t: Tx| -> () {
@@ -937,20 +917,11 @@ priv fn grok_stream(
                 }
             }
         }
-        let frame_res: Result<std.json.Value, CodexError> = if pending_idx < wire.pending.len() {
-            let entry = wire.pending.get_cloned(pending_idx) ?? std.json.Value.Null
-            pending_idx += 1
-            if pending_idx >= wire.pending.len() {
-                wire.pending.clear()
-                wire.pending_bytes = 0
-                pending_idx = 0
-            }
-            .Ok(entry)
-        } else {
-            try { .Ok(codex_read(mut child, mut wire, deadline)?) } catch {
-                CodexError { reason } => .Err(CodexError { reason }),
-                other => fail other
-            }
+        let frame_res: Result<std.json.Value, CodexError> = try {
+            .Ok(provider_frame(db, plan, started, mut child, mut wire, deadline, .Grok)?)
+        } catch {
+            CodexError { reason } => .Err(CodexError { reason }),
+            other => fail other
         }
         let frame = match frame_res {
             .Ok(f) => f,
@@ -1082,9 +1053,7 @@ priv fn grok_stream(
                     let chunk = attr(content, "text")
                     if chunk != "" {
                         assistant_text.push(chunk)
-                        grok_commit_assistant(db, plan, started, GrokAssistantUpdate {
-                            mid: msg_id.clone(), text: chunk, phase: "", method: "delta"
-                        })?
+                        append_assistant(db, plan, started, mut wire.deltas, msg_id, chunk)?
                     }
                 }
                 continue

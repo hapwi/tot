@@ -10,13 +10,13 @@ priv fn recursive_table(mut p: Pager, s: Schema, mut env: Scope, id: CteId,
     for src in step.sources {
         if !src.in_main && name_eq(src.name,env.bindings[id.raw].name) { refs+=1 }
     }
-    if refs==0 { return eval_derived_with_outer(mut p,s,mut env,move query,depth)? }
+    if refs==0 { return eval_derived_with_outer(mut p,s,mut env,move query,depth,.Absent)? }
     let op = query.arms[last].op
     if refs!=1 || !(op is .Union | .UnionAll) || query.order.len()!=0 || query.limit.is_some() ||
         step.agg_args.len()!=0 || has_win_syntax(step) { fail Error.Unsupported }
     query.arms.truncate(last)
     let seed = if last==1 { child_query(mut env,query.arms[0].sql,query.arms[0].base)? } else { move query }
-    let result = eval_derived_with_outer(mut p,s,mut env,move seed,depth)?
+    let result = eval_derived_with_outer(mut p,s,mut env,move seed,depth,.Absent)?
     name_relation(mut result,body.columns.view_of(),env.hash_key)?
     let slot = env.bindings[id.raw].table
     let current = relation()
@@ -50,7 +50,7 @@ priv fn recursive_table(mut p: Pager, s: Schema, mut env: Scope, id: CteId,
         if rounds>=65536 { fail Error.ResourceLimit }
         rounds+=1
         env.statements=statements
-        let next = eval_derived_with_outer(mut p,s,mut env,step.clone(),depth)?
+        let next = eval_derived_with_outer(mut p,s,mut env,step.clone(),depth,.Absent)?
         if next.cols.len()!=result.cols.len() { fail Error.Sql { at: 0 } }
         initial=move next.rows
     }

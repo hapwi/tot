@@ -2,7 +2,7 @@
 
 The routine webhook relay is optional. Use it when the sending system cannot reach the Tot host directly or the host is sometimes offline. Run the relay on another machine that stays reachable, such as a small server or an always-on computer on your tailnet. It accepts authenticated webhook posts, writes each event to its own SQLite database before it acknowledges the post, and forwards the event to one Tot webhook routine.
 
-The relay is a standalone Blood executable. Run `scripts/tot relay` in a checkout with Blood 0.0.22 or use `scripts/tot build-relay` and run `backend/blood/.blood/tot-relay` with the same arguments. It uses a separate database and makes no account or network configuration changes. To keep an existing queue, stop the previous relay first and reuse its configuration and database. Paths in the configuration are relative to its directory.
+The relay is a standalone Blood executable. Run `scripts/tot relay` in a checkout with Blood 0.0.25 or use `scripts/tot build-relay` and run `backend/blood/.blood/tot-relay` with the same arguments. It uses a separate database and makes no account or network configuration changes. To keep an existing queue, stop the previous relay first and reuse its configuration and database. Paths in the configuration are relative to its directory.
 
 ## Set up
 

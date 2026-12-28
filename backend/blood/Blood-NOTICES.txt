@@ -1,4 +1,4 @@
-Blood and bsqlite (v0.0.22, with local bsqlite modifications)
+Blood and bsqlite (v0.0.25, with local bsqlite modifications)
 https://github.com/anomalyco/blood
 
 MIT License

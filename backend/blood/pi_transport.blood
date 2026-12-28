@@ -169,13 +169,6 @@ struct PiQuestionRef {
     question_id: str
 }
 
-struct PiAssistantUpdate {
-    mid: str,
-    text: str,
-    phase: str,
-    method: str
-}
-
 struct PiCompactSpec {
     matched: bool,
     custom_instructions: str
@@ -210,7 +203,8 @@ fn pi_read_frame(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
         if wire.offset == wire.input.len() {
             wire.input.clear()
             wire.offset = 0
-            let wait = if wire.poll && remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+            let wait = stream_read_wait(wire,remaining)
+            if wait == 0 { return std.json.Value.Null }
             let n = try {
                 child.read_stdout_within(mut wire.input, wait)?
             } catch {
@@ -868,17 +862,6 @@ priv fn pi_finish_steer_effect(db: u64, plan: CodexStart, effect: str, status: s
     })?
 }
 
-priv fn pi_commit_assistant(
-    db: u64,
-    plan: CodexStart,
-    started: CodexStarted,
-    update: PiAssistantUpdate
-) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db, true, |mut t: Tx| -> () {
-        assistant_item(t, plan, started, update.mid, update.text, update.phase, update.method)?
-    })?
-}
-
 priv fn pi_cancel_all_pending_prompts(
     mut child: std.sys.IoChild,
     mut pending: Map<str, PiPendingPrompt>,
@@ -917,9 +900,7 @@ priv fn pi_settle_terminal(
         fail CodexError { reason: turn_failure.clone() }
     }
     if assistant_text != "" {
-        pi_commit_assistant(db, plan, started, PiAssistantUpdate {
-            mid: msg_id.clone(), text: assistant_text.clone(), phase: "final_answer", method: "item/completed"
-        })?
+        commit_assistant(db, plan, started, msg_id, assistant_text, .Complete, "final_answer")?
     }
     let turn_usage = build_pi_turn_token_usage(usage_acc, "completed")
     transaction(db, true, |mut t: Tx| -> () {
@@ -966,12 +947,12 @@ priv fn pi_stream(
     if !is_manual_compact {
         outgoing_prompts.push(PiPendingOutgoingPrompt { effect: "", kind: "turn_start" })
     }
-    let pending_idx: u64 = 0
     let tx = Tx { db }
 
     loop {
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let clock = std.sys.Clock.now()
+        poll_provider_tools(db, plan, started, mut mcp, mut wire.deltas,
+            clock >= next_poll || (interrupt_sent && clock >= interrupt_deadline))?
         if interrupt_sent && clock >= interrupt_deadline {
             if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
                 pi_add_message_usage(mut usage_acc, u)
@@ -1005,20 +986,11 @@ priv fn pi_stream(
                 }
             }
         }
-        let frame_res: Result<std.json.Value, CodexError> = if pending_idx < wire.pending.len() {
-            let entry = wire.pending.get_cloned(pending_idx) ?? std.json.Value.Null
-            pending_idx += 1
-            if pending_idx >= wire.pending.len() {
-                wire.pending.clear()
-                wire.pending_bytes = 0
-                pending_idx = 0
-            }
-            .Ok(entry)
-        } else {
-            try { .Ok(pi_read_frame(mut child, mut wire, deadline)?) } catch {
-                CodexError { reason } => .Err(CodexError { reason }),
-                other => fail other
-            }
+        let frame_res: Result<std.json.Value, CodexError> = try {
+            .Ok(provider_frame(db, plan, started, mut child, mut wire, deadline, .Pi)?)
+        } catch {
+            CodexError { reason } => .Err(CodexError { reason }),
+            other => fail other
         }
         let frame = match frame_res {
             .Ok(f) => f,
@@ -1063,17 +1035,13 @@ priv fn pi_stream(
                     let chunk = attr(delta, "delta")
                     if chunk != "" {
                         assistant_text.push(chunk)
-                        pi_commit_assistant(db, plan, started, PiAssistantUpdate {
-                            mid: msg_id.clone(), text: chunk, phase: "", method: "delta"
-                        })?
+                        append_assistant(db, plan, started, mut wire.deltas, msg_id, chunk)?
                     }
                 } else if dtype == "text_end" {
                     let full = attr(delta, "content")
                     if full != "" && assistant_text == "" {
                         assistant_text = full.clone()
-                        pi_commit_assistant(db, plan, started, PiAssistantUpdate {
-                            mid: msg_id.clone(), text: full, phase: "", method: "delta"
-                        })?
+                        append_assistant(db, plan, started, mut wire.deltas, msg_id, full)?
                     }
                 }
             }

@@ -1,0 +1,39 @@
+namespace tot
+
+test "worker model discovery is scoped, compact and searchable without account metadata" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-catalog",r#"{"environmentId":"env","providers":[
+            {"instanceId":"lab","driver":"antigravity","status":"ready","enabled":true,"auth":{"label":"private"},
+             "models":[{"slug":"x-a"},{"slug":"x-b"},{"slug":"x-c"},{"slug":"x-d"},{"slug":"x-e"},{"slug":"x-f"},{"slug":"x"},
+             {"slug":"gemini-4-neon","name":"Gemini Neon","capabilities":{"optionDescriptors":[
+               {"id":"thought_level","type":"select","options":[{"id":"low"},{"id":"high"}]},
+               {"id":"private","options":[{"id":"internal"}]}]}}]},
+            {"instanceId":"claudeAgent","enabled":false,"status":"ready","models":[{"slug":"disabled-model"}]},
+            {"instanceId":"codex","status":"error","models":[{"slug":"stale-model"}]},
+            {"instanceId":"unsupported","status":"ready","models":[{"slug":"other-model"}]}
+        ]}"#)?
+        assert !worker_models(tx,"other","")?.starts_with("{")
+        save_setting(tx,"preferences",r#"{"workerModel":{"providerId":"lab","modelId":"x-a"}}"#)?
+        let list = worker_models(tx,"env","")?
+        assert scalar(tx,"SELECT ?->>'$.defaultSelection.model'",list,"")?=="x-a"
+        assert list.contains("disabled") && list.contains("error") && list.contains("more")
+        assert !list.contains("neon") && !list.contains("private") && !list.contains("-model")
+        assert worker_models(tx,"env","x")?.contains(r#""model":"x""#)
+        let search = worker_models(tx,"env"," NEON ")?
+        assert !search.contains("private") && !search.contains("internal") && !search.contains("more")
+        assert scalar(tx,r#"SELECT ?1->>'$.providers[0].providerInstanceId' WHERE json_array_length(?1,'$.providers')=1
+            AND ?1->>'$.providers[0].models[0].model'='gemini-4-neon'
+            AND ?1->>'$.providers[0].models[0].options.thought_level[1]'='high'"#,search,"")?=="lab"
+        let target = r#"{"providerInstanceId":"lab","model":"gemini-4-neon","options":{"thought_level":"high"}}"#
+        assert worker_selection(tx,"env","p",target,"")?.contains("high")
+        assert worker_selection(tx,"env","p",target.replace("high","unknown"),"")?==""
+        save_setting(tx,"chat-catalog","null")?
+        assert worker_selection(tx,"env","p",target,"")?==""
+    }
+}
