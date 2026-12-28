@@ -179,3 +179,14 @@ fn app_native_response(tool: str, text: str, ok: bool, id: str) -> Option<str> {
     let result = with_member(value,"isError",.Bool(!ok))
     .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${std.json.encode(result)}}")
 }
+
+// Codex Code Mode can consume these results directly without a second JSON parse.
+fn app_structured_reply(tx: Tx, frame: std.json.Value, ok: bool, text: str, advice: str) -> str
+    needs { SQLite } fails { DbError } {
+    let id = std.json.encode(member(frame,"id"))
+    if !ok {
+        let detail = if advice=="" { text.clone() } else { "$text\n$advice" }
+        return first(tx,r#"SELECT json_object('id',json(?1),'result',json_object('success',json('false'),'errorMessage',?2))"#,[id,detail],"")?
+    }
+    first(tx,r#"SELECT json_object('id',json(?1),'result',json_object('success',json('true'),'structuredContent',json(?2)))"#,[id,text.clone()],"")?
+}

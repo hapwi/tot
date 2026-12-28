@@ -29,7 +29,13 @@ fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.m
         std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"Before the grant","reply":"Ready"}"#)?
         eval_post(h,"eval-before-grant-001","Before the grant")?
         wh_idle(h)?
-        let target = eval_app_grant(h,17)?
+        let _ = eval_app_grant(h,24)?
+        let sid = stored_json(h.host,"chat-current-session")?.as_str() ?? ""
+        let env = connected_environment(h.host)?
+        let native = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
+        assert native.contains("\"type\":\"namespace\"") && native.contains("\"deferLoading\":true") && native.contains("app_find_slot") && !native.contains("app_search")
+        assert app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true)?.contains("app_search")
+        let target = eval_app_grant(h,129)?
         let steps = eval_case("mcp-discovery")?.get("steps")?
         let script = std.text.replace(r#"{"match":"Probe","reply":"Done","call":{"tool":"app_search","arguments":{"query":"Probe"},"then":[{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"reject-me"}}},{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"hello"}}}]}}"#,"TARGET",target)
         std.sys.write_text("${h.root}/turns.jsonl",script)?

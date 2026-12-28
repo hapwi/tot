@@ -44,7 +44,7 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
         let env = connected_environment(tx) ?? ""
         if env != "" {
             let now = std.num.parse_i64(first(tx,"SELECT CAST(strftime('%s','now')*1000 AS INTEGER)",[],"0")?) ?? 0
-            let granted = app_connection_tools_for_session(tx,env,thread,instance,now,true)?
+            let granted = app_connection_tools_for_session(tx,env,thread,instance,now,true,true)?
             if granted != "[]" { tools.push(granted) }
         }
     }
@@ -368,17 +368,12 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
         let env = connected_environment(host)?
         if env == "" { return base_tools_json.clone() }
         let now = std.sys.Clock.wall().ns / 1000000
-        let app_tools = app_connection_tools_for_session(host, env, plan.thread, plan.instance, now,true)?
+        let app_tools = app_connection_tools_for_session(host, env, plan.thread, plan.instance, now,true,plan.driver=="codex")?
         if app_tools == "[]" || app_tools == "" { return base_tools_json.clone() }
         first(tx, r#"SELECT coalesce((SELECT json_group_array(json(item)) FROM (
             SELECT value AS item FROM json_each(?1)
             UNION ALL
-            SELECT json_object(
-                'type', 'function',
-                'name', value->>'$.name',
-                'description', coalesce(value->>'$.description', ''),
-                'inputSchema', coalesce(json(value->'$.inputSchema'), json('{"type":"object","properties":{}}'))
-            ) AS item FROM json_each(?2)
+            SELECT json_insert(value,'$.type','function') AS item FROM json_each(?2)
         )), ?1)"#, [base_tools_json.clone(), app_tools], base_tools_json.clone())?
     }
     merged_opt ?? original_tools_json.clone()
@@ -390,7 +385,8 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
     let req_tool = attr(params, "tool")
     let args = params.get("arguments") ?? .Null
     let current = attr(params,"threadId")==started.native_thread && attr(params,"turnId")==started.native_turn &&
-        attr(params,"namespace")=="" && valid_id(attr(params,"callId"))
+        (attr(params,"namespace")=="" || (plan.driver=="codex" && attr(params,"namespace")=="tot_apps" && req_tool.starts_with("app_"))) &&
+        valid_id(attr(params,"callId"))
     if current { check_tool_loop(mut streak,req_tool,args,std.sys.Clock.now())? }
     if req_tool.starts_with("app_") {
         if !current {
@@ -414,6 +410,10 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
                 })?
                 if !active {
                     .Err("This service is disconnected or is not granted to this exact agent session.")
+                } else if req_tool == "app_find_slot" {
+                    app_find_slot(args)
+                } else if req_tool == "app_sum" {
+                    app_sum(args)
                 } else if req_tool == "app_search" {
                     let tools = app_connection_tools_for_session(Tx { db },env,plan.thread,plan.instance,std.sys.Clock.wall().ns / 1000000)?
                     .Ok(app_search(Tx { db },tools,args)?)
@@ -435,6 +435,9 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
         }
         if plan.driver=="codex" && req_tool!="app_search" { app_text = app_codex_text(app_text) }
         let advice = tool_feedback(mut streak,req_tool,"",app_ok,app_text,std.sys.Clock.now())
+        if plan.driver=="codex" && attr(params,"namespace")=="tot_apps" && attr(params,"supportedResultFormat")=="structuredContent" {
+            return app_structured_reply(Tx { db },frame,app_ok,app_text,advice)?
+        }
         if advice!="" { app_text.push("\n$advice") }
         return first(Tx { db }, r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),
             'contentItems',json_array(json_object('type','inputText','text',?3))))"#,

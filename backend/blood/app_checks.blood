@@ -1,0 +1,58 @@
+namespace tot
+
+const APP_SLOT: str = r#"{"type":"function","name":"app_find_slot","description":"Compute the earliest shared free slot locally. Supply every busy interval from every calendar as HH:MM-HH:MM in one day and time zone. Does not book.","inputSchema":{"type":"object","required":["start","end","minutes","busy"],"properties":{"start":{"type":"string"},"end":{"type":"string"},"minutes":{"type":"integer","minimum":1},"busy":{"type":"array","items":{"type":"string"}}}}}"#
+const APP_SUM: str = r#"{"type":"function","name":"app_sum","description":"Check a total locally. Pass all included rows across pages, in integer units such as cents. Counts identical IDs once and rejects conflicts.","inputSchema":{"type":"object","required":["rows"],"properties":{"rows":{"type":"array","items":{"type":"object","required":["id","amount"],"properties":{"id":{"type":"string"},"amount":{"type":"integer"}}}}}}}"#
+
+priv fn app_time(minutes: i64) -> str { "${pad(minutes/60,2)}:${pad(minutes%60,2)}" }
+
+fn app_find_slot(args: std.json.Value) -> Result<str,str> {
+    let start = time_of_day(attr(args,"start"))
+    let end = time_of_day(attr(args,"end"))
+    let duration = member(args,"minutes").as_i64() ?? 0
+    let busy = member(args,"busy")
+    if start<0 || end<=start || duration<1 || duration>1440 || !busy.is_array() {
+        return .Err("Use a positive duration and a same-day HH:MM window with a busy array.")
+    }
+    let ranges: Vec<str> = []
+    for i in 0..busy.len() {
+        let range = (busy.at(i) ?? .Null).as_str() ?? ""
+        let fields = range.split("-")
+        if fields.len()!=2 || time_of_day(fields[0])<0 || time_of_day(fields[1])<=time_of_day(fields[0]) {
+            return .Err("Invalid busy interval. Use HH:MM-HH:MM on one day.")
+        }
+        ranges.push(range.clone())
+    }
+    // Fixed-width times sort chronologically. Touching endpoints are free.
+    ranges.sort()
+    for range in ranges {
+        let fields = range.split("-")
+        if start+duration<=time_of_day(fields[0]) { break }
+        let until = time_of_day(fields[1])
+        if until>start { start=until }
+    }
+    if start+duration>end { return .Ok(r#"{"available":false}"#) }
+    .Ok("{\"available\":true,\"start\":\"${app_time(start)}\",\"end\":\"${app_time(start+duration)}\"}")
+}
+
+fn app_sum(args: std.json.Value) -> Result<str,str> {
+    let rows = member(args,"rows")
+    if !rows.is_array() { return .Err("Supply rows with stable IDs and integer amounts.") }
+    let seen = Map.new<str,i64>()
+    let ids: Vec<str> = []
+    let sum = 0i64
+    for i in 0..rows.len() {
+        let row = rows.at(i) ?? .Null
+        let id = attr(row,"id")
+        let .Some(amount) = member(row,"amount").as_i64() else { return .Err("Amounts must be integers in one unit.") }
+        if id=="" { return .Err("Each row needs an ID.") }
+        if (try seen.get(id)) is .Ok(previous) {
+            if previous!=amount { return .Err("Conflicting amounts for the same ID. Check the source records.") }
+            continue
+        }
+        seen.insert(id.clone(),amount)
+        ids.push(id.clone())
+        let .Ok(next) = try sum.checked_add(amount) else { return .Err("Total exceeds the integer range.") }
+        sum = next
+    }
+    .Ok("{\"total\":$sum,\"ids\":${std.json.encode(ids)}}")
+}

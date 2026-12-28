@@ -100,7 +100,7 @@ fn parse_iso(s: str) -> Option<i64> {
     .Some(((first + day - 1) * 1440 + hour * 60 + minute - offset) * 60000 + ms)
 }
 
-priv fn pad(n: i64, width: u64) -> str {
+fn pad(n: i64, width: u64) -> str {
     let s = "$n"
     while s.len() < width { s = "0$s" }
     s
@@ -245,7 +245,7 @@ fn routine_schedule(value: std.json.Value) -> std.json.Value fails { RoutineErro
     std.json.ObjectBuilder.finish(move out)
 }
 
-priv fn time_of_day(s: str) -> i64 {
+fn time_of_day(s: str) -> i64 {
     if s.len() != 5 || !s.contains(":") { return -1 }
     let hour = digits(s,0,2) ?? 99i64
     let minute = digits(s,3,2) ?? 99i64

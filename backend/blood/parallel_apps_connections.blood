@@ -1674,7 +1674,7 @@ priv fn app_create_record(tx: Tx, name_raw: str, url_raw: str, preset_id: str,
     .Ok(rec)
 }
 
-fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provider_instance_id: str, now: i64, advertise: bool = false) -> str
+fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provider_instance_id: str, now: i64, advertise: bool = false, native: bool = false) -> str
     needs { SQLite } fails { DbError } {
     let key = app_session_key(host, env_id, thread_id, provider_instance_id)?
     let rows = app_saved_raw(host)?
@@ -1695,7 +1695,7 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
         defer { let _ = SQLite.finish(tstmt) }
         while next_row(tstmt)? {
             // Inline small schemas to avoid a discovery round trip. Bound both count and total prompt size.
-            if advertise && out.len() >= 16 { return "[$APP_SEARCH,$APP_CALL]" }
+            if advertise && out.len() >= (if native { 128u64 } else { 16u64 }) { return "[$APP_SEARCH,$APP_CALL,$APP_SLOT,$APP_SUM]" }
             let tname = column(tstmt,0)?
             let tdesc = column(tstmt,1)?
             let schema = column(tstmt,2)?
@@ -1703,9 +1703,21 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
             let description = std.json.encode("$conn_name. $tname. $tdesc")
             let item = "{\"name\":${std.json.encode(exposed)},\"description\":$description,\"inputSchema\":$schema}"
             bytes += item.len()
-            if advertise && bytes > 4096 { return "[$APP_SEARCH,$APP_CALL]" }
+            if advertise && bytes > (if native { 98304u64 } else { 4096u64 }) { return "[$APP_SEARCH,$APP_CALL,$APP_SLOT,$APP_SUM]" }
             out.push(item)
         }
+    }
+    if advertise && out.len()>0 {
+        if native && (out.len()>16 || bytes>4096) {
+            return first(host,r#"SELECT json_array(json_object(
+                'type','namespace','name','tot_apps','description','Connected app tools granted to this conversation.',
+                'tools',json_group_array(json_set(value,'$.type','function','$.deferLoading',json('true'),
+                    '$.outputSchema',json('{"type":"object","properties":{"messages":{"type":"array","items":{"type":"string"}},"structuredContent":{},"isError":{"type":"boolean"}}}')))),
+                json(?2),json(?3)) FROM json_each(?1)"#,
+                ["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM],"[]")?
+        }
+        out.push(APP_SLOT.clone())
+        out.push(APP_SUM.clone())
     }
     "[${std.text.join(out, ",")}]"
 }

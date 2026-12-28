@@ -496,3 +496,33 @@ test "MCP Codex messages preserve ordered text, structured fields and rich block
     let rich = r#"{"content":[{"type":"text","text":"words","annotations":{"priority":1}}]}"#
     assert app_codex_text(rich)==rich && app_codex_text("Disconnected")=="Disconnected"
 }
+
+test "MCP slot check merges overlapping calendars and respects window edges" {
+    let args = std.json.decode<std.json.Value>(r#"{"start":"09:00","end":"12:00","minutes":30,"busy":["10:30-11:00","09:30-10:15","09:00-09:45","11:30-12:00"]}"#)?
+    assert app_find_slot(args) == .Ok(r#"{"available":true,"start":"11:00","end":"11:30"}"#)
+    assert app_find_slot(with_member(args,"end",.Str("11:29"))) == .Ok(r#"{"available":false}"#)
+    assert app_find_slot(with_member(args,"start",.Str("25:00"))).is_err()
+}
+
+test "MCP exact totals deduplicate IDs and reject conflicting or overflowing amounts" {
+    let args = std.json.decode<std.json.Value>(r#"{"rows":[{"id":"A","amount":90},{"id":"B","amount":-5},{"id":"A","amount":90}]}"#)?
+    assert app_sum(args) == .Ok(r#"{"total":85,"ids":["A","B"]}"#)
+    for raw in [r#"{"rows":[{"id":"A","amount":1},{"id":"A","amount":2}]}"#,
+        r#"{"rows":[{"id":"A","amount":9223372036854775807},{"id":"B","amount":1}]}"#] {
+        assert app_sum(std.json.decode<std.json.Value>(raw)?).is_err()
+    }
+}
+
+test "MCP negotiated Codex replies keep objects and return explicit failures" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let frame = std.json.decode<std.json.Value>(r#"{"id":42}"#)?
+        let success = app_structured_reply(tx,frame,true,r#"{"messages":["ready"],"structuredContent":{"count":3}}"#,"")?
+        assert scalar(tx,"SELECT ?->>'$.result.structuredContent.structuredContent.count'",success,"")?=="3"
+        let failure = app_structured_reply(tx,frame,false,"Conflict","Check the revision.")?
+        assert scalar(tx,"SELECT ?->>'$.result.errorMessage'",failure,"")?=="Conflict\nCheck the revision."
+        assert !failure.contains("structuredContent")
+    }
+}
