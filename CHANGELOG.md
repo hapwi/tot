@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot can check shared calendar openings and totals across duplicate records locally. Codex can call tools immediately in compact connected-app catalogs of up to 32 tools and loads larger catalogs on demand.
+- Connected apps reuse sessions during a reply and return results while streams stay open. Tot calls tools directly in small catalogs, searches larger catalogs on demand, and shows Codex the returned messages alongside structured data.
 - Tot can check available worker models before assigning work, confirm which model each thread selected, and keep independent teammates working when another requested provider is unavailable.
 - Finished work reaches chat even when several older results are waiting on a teammate or belong to closed requests.
 - Text follow-ups sent while Tot starts a reply now reach that reply in order as soon as the provider supports steering.

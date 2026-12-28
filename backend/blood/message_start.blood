@@ -94,7 +94,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
         let direct = thread.starts_with("tot-chat:") || direct_bot_thread(thread)
         // A main or project chat created on an older toolset keeps its Tot
         // thread, but needs a fresh Codex session with the conversation history.
-        let catalog = codex_catalog(tx,thread,adapter.driver)?
+        let catalog = codex_catalog(tx,thread,adapter.driver,adapter.instance)?
         let stale_tools = catalog!="" && active_native!="" && active_inst==adapter.instance &&
             first(tx,"SELECT 1 FROM tot_codex_toolsets WHERE provider_thread_id=? AND native_id=? AND catalog=?",
                 [active.clone(),active_native.clone(),catalog.clone()],"")?==""

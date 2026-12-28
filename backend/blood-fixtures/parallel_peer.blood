@@ -4,15 +4,26 @@ namespace parallel_peer
 priv fn mcp() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
     let buffer = std.bytes.Bytes.new()
     let offset = 0u64
+    let initialized = false
+    let calls = 0u64
     loop {
         let line = fixture_io.read_line(mut buffer,mut offset)?
         if line=="" { return }
         let message = std.json.decode<std.json.Value>(line)?
         let method = message.get("method")?.as_str() ?? ""
+        if method == "notifications/initialized" { initialized = true; continue }
+        if method == "tools/list" || method == "tools/call" { assert initialized }
         let result = match method {
             "initialize" => r#"{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}"#,
             "tools/list" => r#"{"tools":[{"name":"echo","description":"Echo offline","inputSchema":{"type":"object","properties":{}}}]}"#,
-            "tools/call" => r#"{"content":[{"type":"text","text":"fixture result"}]}"#,
+            "tools/call" => {
+                calls += 1
+                if line.contains("reject-me") {
+                    r#"{"isError":true,"content":[{"type":"text","text":"fixture refused"}]}"#
+                } else {
+                    "{\"content\":[{\"type\":\"text\",\"text\":\"fixture result\"}],\"structuredContent\":{\"sequence\":$calls}}"
+                }
+            },
             _ => continue,
         }
         let id = message.get("id")?

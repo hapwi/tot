@@ -10,6 +10,8 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     let next_poll = 0u64
     let interrupt_id = ""
     let streak = ToolStreak {}
+    let apps = AppSessions {}
+    defer close_apps(move apps)
     let steer_id = ""
     let steer_effect = ""
     let steer_message = ""
@@ -61,7 +63,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             continue
         }
         if method == "item/tool/call" && frame.get_view("id").is_some() {
-            let response = tool_response(db,plan,started,frame,mut streak)?
+            let response = tool_response(db,plan,started,frame,mut apps, mut streak)?
             codex_send(mut child,response,deadline)?
             continue
         }

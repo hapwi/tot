@@ -25,6 +25,33 @@ priv fn eval_reply(h: HandoffHost) -> str needs { SQLite } fails { DbError } {
 fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.mem.Arena }
     fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
     if name=="eval_provider" { return eval_provider(h)? }
+    if name=="eval_apps" {
+        std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"Before the grant","reply":"Ready"}"#)?
+        eval_post(h,"eval-before-grant-001","Before the grant")?
+        wh_idle(h)?
+        let _ = eval_app_grant(h,24)?
+        let sid = stored_json(h.host,"chat-current-session")?.as_str() ?? ""
+        let env = connected_environment(h.host)?
+        let direct = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
+        assert direct.contains("\"deferLoading\":false") && direct.contains("app_tfixture_echo") && !direct.contains("app_search")
+        let _ = eval_app_grant(h,33)?
+        let native = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
+        assert native.contains("\"type\":\"namespace\"") && native.contains("\"deferLoading\":true") && native.contains("app_find_slot") && !native.contains("app_search")
+        assert app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true)?.contains("app_search")
+        let target = eval_app_grant(h,129)?
+        let steps = eval_case("mcp-discovery")?.get("steps")?
+        let script = std.text.replace(r#"{"match":"Probe","reply":"Done","call":{"tool":"app_search","arguments":{"query":"Probe"},"then":[{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"reject-me"}}},{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"hello"}}}]}}"#,"TARGET",target)
+        std.sys.write_text("${h.root}/turns.jsonl",script)?
+        eval_post(h,"eval-apps-message-001",attr(steps.at(0)?,"say"))?
+        let final = wh_event(h,"tool",2)?
+        let starts = wh_events(h,"thread/start")?
+        assert starts.len()>=2 && std.json.encode(starts[starts.len()-1]).contains("app_search")
+        assert attr(wh_event(h,"tool",0)?,"text").contains(target)
+        let rejected = wh_event(h,"tool",1)?
+        assert !flag(rejected,"ok") && attr(rejected,"text").contains("fixture refused")
+        assert flag(final,"ok") && attr(final,"text").contains("\"sequence\":2")
+        return
+    }
     if name=="eval_plain" {
         let step=eval_case("plain-chat")?.get("steps")?.at(0)?
         std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"17 times 3","reply":"51"}"#)?
@@ -153,6 +180,33 @@ priv fn eval_lag(mut h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
     }
 }
 
+// Exercise deferred discovery offline. Keep the live comparison at seven tools.
+priv fn eval_app_grant(h: HandoffHost, count: u64 = 7) -> str needs { std.sys.Host, SQLite }
+    fails { DbError, std.json.Bad, std.sys.IoError } {
+    let env = connected_environment(h.host)?
+    let sid = stored_json(h.host,"chat-current-session")?.as_str() ?? ""
+    assert env!="" && sid!=""
+    let thread = "tot-chat:$sid"
+    let grant = app_session_key(h.host,env,thread,"codex")?
+    let path = std.sys.Fs.resolve(".blood/parallel_peer")?
+    let record = first(h.host,r#"WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<CAST(?3 AS INTEGER))
+        SELECT json_array(json_object('name','Offline','id','fixture','generation','one','status','connected',
+            'local',json('true'),'command',json_array(?1),'grants',json_array(?2),
+            'tools',json_group_array(json_object('name',CASE WHEN n=1 THEN 'echo' ELSE 'other'||n END,
+                'description',CASE WHEN n=1 THEN 'Probe. Echo a message' ELSE 'Unrelated' END,
+                'inputSchema',json('{"type":"object","properties":{"message":{"type":"string"}}}'))))) FROM ids"#,
+        [path,grant,"$count"],"")?
+    save_setting(h.host,"app-connections-private-v1",record)?
+    let tools = app_connection_tools_for_session(h.host,env,thread,"codex",0)?
+    scalar(h.host,"SELECT ?->>'$[0].name'",tools,"")?
+}
+
+test "eval MCP discovery and recovery after a grant" {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_apps")? })?
+    }
+}
+
 test "eval fresh reports and conversation recall" {
     provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_reports")? })?
@@ -207,6 +261,7 @@ priv fn eval_provider(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena 
     let name=std.sys.Env.var("TOT_EVAL_CASE") ?? ""
     let spec=eval_case(name)?
     let steps=spec.get("steps")?
+    if name=="mcp-discovery" { let _ = eval_app_grant(h)? }
     let budget=std.text.parse_u64(std.json.encode(spec.get("timeout")?)) ?? 0u64
     assert budget>0 && budget<=900
     for title in ["ledger-lib","sunrise-site"] {
@@ -287,7 +342,9 @@ priv fn eval_provider(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena 
     let last=replies[replies.len()-1]
     let has_lead=first(h.tx,"SELECT 1 FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="1"
     let assigned=first(h.tx,"SELECT 1 FROM tot_delegations WHERE parent_thread GLOB 'tot-project-bot:*'",[],"")?=="1"
-    if name=="plain-chat" {
+    if name=="mcp-discovery" {
+        assert !has_lead && !assigned && last.contains("fixture refused") && last.contains("fixture result") && last.contains("2")
+    } else if name=="plain-chat" {
         assert !has_lead && !assigned && first(h.tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE type IN ('dynamic_tool','command_execution','file_change')",[],"")?==""
     } else if name=="forget-on-request" {
         assert first(h.host,"SELECT 1 FROM memory_facts WHERE value LIKE '%Robin%'",[],"")?==""

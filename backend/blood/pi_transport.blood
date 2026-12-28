@@ -120,10 +120,10 @@ export default async function totPiExtension(pi: ExtensionAPI) {
         description: tool.description ?? tool.name,
         parameters: typeof unsafe === "function" && tool.inputSchema ? unsafe(tool.inputSchema) : Type.Object({}, { additionalProperties: true }),
         async execute(_id, params, sig) {
-          const result = (await client.callTool(tool.name, (params ?? {}) as Record<string, unknown>, sig)) as { content?: Array<{ type: string; text?: string }>; isError?: boolean } | undefined;
+          const result = (await client.callTool(tool.name, (params ?? {}) as Record<string, unknown>, sig)) as { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown; isError?: boolean } | undefined;
           return {
             content: Array.isArray(result?.content) ? result.content : [{ type: "text", text: JSON.stringify(result ?? {}) }],
-            details: { server: "tot", tool: tool.name },
+            details: { server: "tot", tool: tool.name, structuredContent: result?.structuredContent },
             ...(result?.isError ? { isError: true } : {}),
           };
         },
