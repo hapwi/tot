@@ -36,8 +36,9 @@ pub(crate) struct Attention {
     snapshot: Option<AttentionSnapshot>,
     read: Latest<Result<AttentionSnapshot, AttentionError>>,
     reading: bool,
+    changed_while_reading: bool,
     write: Latest<Result<AttentionReceipt, String>>,
-    next_read: f64,
+    last_read: f64,
     pub read_error: Option<String>,
     pub action_error: Option<(String, String)>,
     pub confirm: Option<(String, String)>,
@@ -68,15 +69,52 @@ impl State {
 pub(crate) fn refresh_on_open(s: &mut State) {
     s.attention.confirm = None;
     s.attention.action_error = None;
-    refresh(s);
+    if !s.attention.reading { refresh(s); }
 }
 
 pub(crate) fn refresh(s: &mut State) {
-    if !s.attention.reading {
-        s.attention.reading = true;
-        let host = s.host.clone();
-        s.attention.read.request((), move |_| host.attention());
+    if s.attention.reading {
+        s.attention.changed_while_reading = true;
+        return;
     }
+    s.attention.changed_while_reading = false;
+    s.attention.reading = true;
+    let host = s.host.clone();
+    s.attention.read.request((), move |_| host.attention());
+}
+
+fn refresh_due(s: &State, now: f64) -> bool {
+    if !s.flight_activity_shown() || s.attention.reading { return false; }
+    if s.attention.changed_while_reading { return true; }
+    if now - s.attention.last_read < 5. { return false; }
+    let quiet = s.attention.read_error.is_none()
+        && s.attention.snapshot.as_ref().is_some_and(|snap| snap.items.is_empty())
+        && crate::quiet_with_live_feed(s);
+    !quiet || now - s.attention.last_read >= crate::QUIET_FEED_READ_SECONDS
+}
+
+#[test]
+fn quiet_hosts_recheck_empty_attention_on_events_and_recover_on_disconnect() {
+    use crate::host::chat_updates::ChatUpdates;
+    let mut s = crate::tests::state("http://127.0.0.1:9", false);
+    s.show_flight_inspector = true;
+    s.catalog.project_bots[0].workers.clear();
+    s.chat_updates = Some(ChatUpdates::detached_for_test(true));
+    s.attention.snapshot = Some(AttentionSnapshot {
+        environment_id: None, project_ids: Vec::new(), items: Vec::new(),
+    });
+    assert!(!refresh_due(&s, 5.));
+    assert!(refresh_due(&s, crate::QUIET_FEED_READ_SECONDS));
+    s.attention.reading = true;
+    refresh(&mut s);
+    assert!(!refresh_due(&s, 1.));
+    s.attention.reading = false;
+    assert!(refresh_due(&s, 1.));
+    s.attention.changed_while_reading = false;
+    s.chat_updates = Some(ChatUpdates::detached_for_test(false));
+    assert!(refresh_due(&s, 5.));
+    s.show_flight_inspector = false;
+    assert!(!refresh_due(&s, 60.));
 }
 
 pub(crate) fn manage(s: &mut State, action: &'static str, id: &str, revision: &str) {
@@ -105,14 +143,14 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
     if s.catalog_loaded && s.attention.scope.as_ref().is_none_or(|scope| !scope.matches_catalog(&s.catalog)) {
         let scope = Scope::of(&s.catalog);
         let changed_scope = s.attention.scope.is_some();
-        s.attention.next_read = now + 5.;
+        s.attention.last_read = now;
         if s.attention.snapshot.as_ref().is_none_or(|snap| !scope.matches(snap)) {
             s.attention.snapshot = None;
             if changed_scope {
                 s.attention.read.cancel();
                 s.attention.reading = false;
             }
-            refresh(s);
+            if !s.attention.reading { refresh(s); }
         }
         s.attention.scope = Some(scope);
         changed |= s.flight_activity_shown();
@@ -121,7 +159,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
     }
     if let Some(result) = s.attention.read.take() {
         s.attention.reading = false;
-        s.attention.next_read = now + 5.;
+        s.attention.last_read = now;
         match result {
             Ok(snapshot) if s.attention.scope.as_ref().is_none_or(|scope| scope.matches(&snapshot)) => {
                 let cleared_error = s.attention.read_error.take().is_some();
@@ -174,10 +212,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         refresh(s);
         changed = true;
     }
-    if s.flight_activity_shown() && now >= s.attention.next_read {
-        s.attention.next_read = now + 5.;
-        refresh(s);
-    }
+    if refresh_due(s, now) { refresh(s); }
     changed
 }
 

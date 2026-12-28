@@ -6,7 +6,11 @@ namespace bsqlite
 pub struct ChangeCounts {
     pub chat: u64 = 0, pub projects: u64 = 0, pub activity: u64 = 0,
     pub pulls: u64 = 0, pub terminals: u64 = 0, pub updates: u64 = 0,
+    pub revision: Option<u64> = .None, pub views: u64 = 0,
+    priv touched: bool = false, priv before: Option<Published> = .None,
 }
+
+pub const NO_CHANGES: ChangeCounts = ChangeCounts {}
 
 pub fn watch_changes(db: u64) -> Option<ChangeCounts> {
     let .Ok(held) = claim_db(db) else { return .None }
@@ -15,12 +19,44 @@ pub fn watch_changes(db: u64) -> Option<ChangeCounts> {
     .Some(held.data[0].db.session.pager.counts)
 }
 
+// Only trusted connections opened under the host lock share one WAL.
+// Keep transient stores, imports and other databases connection-local.
+pub fn runtime_publication(db: u64) -> Option<Published> {
+    let .Ok(held) = claim_db(db) else { return .None }
+    defer put_db(move held)
+    if !held.data[0].db.session.trusted || !held.data[0].db.session.pager.watching { return .None }
+    held.data[0].db.session.pager.wal_token
+}
+
+pub fn statement_database(stmt: u64) -> u64 {
+    let .Ok(held) = claim_child(stmt) else { return 0 }
+    defer put_child(move held)
+    held.data[0].parent
+}
+
+pub struct CommittedChanges { pub before: Option<Published>, pub after: Published, pub counts: ChangeCounts }
+
+pub fn take_committed_changes(db: u64) -> Option<CommittedChanges> {
+    let .Ok(held) = claim_db(db) else { return .None }
+    defer put_db(move held)
+    if !held.data[0].db.session.trusted || !held.data[0].db.session.pager.counts.touched ||
+        held.data[0].db.is_in_transaction() { return .None }
+    // Without a WAL token the reader still needs the connection-local counters.
+    let .Some(after) = held.data[0].db.session.pager.wal_token else { return .None }
+    let counts = held.data[0].db.session.pager.counts
+    held.data[0].db.session.pager.counts = ChangeCounts {}
+    .Some(CommittedChanges { before: counts.before, after, counts })
+}
+
 priv fn changed_value(t: Table,row: WriteRow,name: str) -> Option<str> {
     let .Some(i) = t.col_index(name) else { return .None }
     row.vals[i].as_str()
 }
 
 priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
+    // Window leases and updater heartbeats cannot change a worker or task.
+    // Unknown tables must still invalidate derived reads.
+    if t.name!="tot_windows" && t.name!="tot_update_ephemeral" { c.views+=1 }
     match t.name {
         "messages" | "tot_chat_delivery" | "tot_chat_origin" | "tot_chat_steers" => c.chat+=1,
         "tot_review_projects" | "tot_review_pulls" => c.pulls+=1,
@@ -64,6 +100,10 @@ priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
 
 priv fn mark_change(mut p: Pager,t: Table,old: Option<view WriteRow>,next: Option<view WriteRow>) {
     if !p.watching { return }
+    if !p.counts.touched {
+        p.counts.touched = true
+        p.counts.before = p.wal_token
+    }
     if old is .Some(a) && next is .Some(b) {
         let changed = for i in 0..t.cols.len() {
             if t.name=="tot_terminals" {

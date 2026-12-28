@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot uses less CPU while idle. The sidebar looks up persona settings directly, reuses unchanged worker history, and skips repeated checks of an empty In flight list.
 - Desktop updates free the space used by temporary database copies once the new Blood host is verified and saved.
 - Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.
 - Tot uses less CPU while idle. Phone alerts check new replies and worker results without scanning old conversations, and desktop update checks no longer refresh chat and projects.

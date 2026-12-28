@@ -90,6 +90,13 @@ fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Are
     let startup = offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Startup: 1"],200)?
     assert startup.get("activityWorkersCurrent")? == .Bool(true)
     assert startup.get("pullEvents")? == wh_json(queue)?.get("pullEvents")?
+    let revision=attr(startup,"workerRevision")
+    assert revision.len()==64 && startup.get("projectBots")?.at(0)?.get_view("settledWorkers").is_some()
+    let compact=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: $revision"],200)?
+    assert attr(compact,"workerRevision")==revision
+    assert compact.get("projectBots")?.at(0)?.get_view("settledWorkers").is_none()
+    let full=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: stale"],200)?
+    assert full.get("projectBots")?==startup.get("projectBots")?
     let detail = review_call(h,"read",1,"{}",200)?
     assert attr(detail,"body")=="Body 1" && detail.get("canMerge")? == .Bool(true) && detail.get("proof")?.len()==0
     assert detail.get("allChecks")? == wh_json(r#"[{"name":"check 0","status":"success","description":null,"url":"https://ci.example/0","required":true}]"#)?
