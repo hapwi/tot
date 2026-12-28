@@ -155,8 +155,23 @@ fn app_search(tx: Tx, tools: str, args: std.json.Value) -> str needs { SQLite } 
         [tools.clone(),attr(args,"query"),std.json.encode(args)],"{}")?
 }
 
-// Native MCP bridges can preserve content blocks and structuredContent. Codex
-// dynamic tools receive the entire JSON result as inputText instead.
+// Flatten only plain text blocks for Codex. Retain structured fields, the
+// failure flag and any other result data. Native bridges keep MCP blocks.
+fn app_codex_text(raw: str) -> str {
+    let .Ok(result) = try std.json.decode<std.json.Value>(raw) else { return raw.clone() }
+    let blocks = member(result,"content")
+    if !blocks.is_array() || blocks.len()==0 || result.get_view("messages").is_some() { return raw.clone() }
+    let messages: Vec<std.json.Value> = []
+    for i in 0..blocks.len() {
+        let block = blocks.at(i) ?? .Null
+        if attr(block,"type")!="text" || block.len()!=2 { return raw.clone() }
+        let .Some(text) = member(block,"text").as_str() else { return raw.clone() }
+        messages.push(.Str(text.clone()))
+    }
+    let values = std.json.Value.List { items: messages.items }
+    std.json.encode(with_member(without_member(result,"content"),"messages",values))
+}
+
 fn app_native_response(tool: str, text: str, ok: bool, id: str) -> Option<str> {
     if !tool.starts_with("app_") || tool=="app_search" { return .None }
     let .Ok(value) = try std.json.decode<std.json.Value>(text) else { return .None }

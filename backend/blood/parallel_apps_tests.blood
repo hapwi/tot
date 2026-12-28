@@ -487,3 +487,12 @@ test "MCP deferred search pages granted schemas" {
         assert tail.contains("app_echo_9") && tail.contains("\"nextOffset\":null")
     }
 }
+
+test "MCP Codex messages preserve ordered text, structured fields and rich blocks" {
+    let raw = r#"{"content":[{"type":"text","text":"first"},{"type":"text","text":"second"}],"structuredContent":{"count":2},"isError":true}"#
+    let result = std.json.decode<std.json.Value>(app_codex_text(raw))?
+    assert std.json.encode(result.get("messages")?) == r#"["first","second"]"#
+    assert flag(result,"isError") && result.get("structuredContent")?.get("count")?.as_i64()==.Some(2)
+    let rich = r#"{"content":[{"type":"text","text":"words","annotations":{"priority":1}}]}"#
+    assert app_codex_text(rich)==rich && app_codex_text("Disconnected")=="Disconnected"
+}

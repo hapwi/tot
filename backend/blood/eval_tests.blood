@@ -29,7 +29,7 @@ fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.m
         std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"Before the grant","reply":"Ready"}"#)?
         eval_post(h,"eval-before-grant-001","Before the grant")?
         wh_idle(h)?
-        let target = eval_app_grant(h)?
+        let target = eval_app_grant(h,17)?
         let steps = eval_case("mcp-discovery")?.get("steps")?
         let script = std.text.replace(r#"{"match":"Probe","reply":"Done","call":{"tool":"app_search","arguments":{"query":"Probe"},"then":[{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"reject-me"}}},{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"hello"}}}]}}"#,"TARGET",target)
         std.sys.write_text("${h.root}/turns.jsonl",script)?
@@ -171,8 +171,8 @@ priv fn eval_lag(mut h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
     }
 }
 
-// Seed only the throwaway evaluation host. Six unrelated tools force deferred discovery.
-priv fn eval_app_grant(h: HandoffHost) -> str needs { std.sys.Host, SQLite }
+// Exercise deferred discovery offline. Keep the live comparison at seven tools.
+priv fn eval_app_grant(h: HandoffHost, count: u64 = 7) -> str needs { std.sys.Host, SQLite }
     fails { DbError, std.json.Bad, std.sys.IoError } {
     let env = connected_environment(h.host)?
     let sid = stored_json(h.host,"chat-current-session")?.as_str() ?? ""
@@ -180,13 +180,13 @@ priv fn eval_app_grant(h: HandoffHost) -> str needs { std.sys.Host, SQLite }
     let thread = "tot-chat:$sid"
     let grant = app_session_key(h.host,env,thread,"codex")?
     let path = std.sys.Fs.resolve(".blood/parallel_peer")?
-    let record = first(h.host,r#"WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<7)
+    let record = first(h.host,r#"WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<CAST(?3 AS INTEGER))
         SELECT json_array(json_object('name','Offline','id','fixture','generation','one','status','connected',
             'local',json('true'),'command',json_array(?1),'grants',json_array(?2),
             'tools',json_group_array(json_object('name',CASE WHEN n=1 THEN 'echo' ELSE 'other'||n END,
                 'description',CASE WHEN n=1 THEN 'Probe. Echo a message' ELSE 'Unrelated' END,
                 'inputSchema',json('{"type":"object","properties":{"message":{"type":"string"}}}'))))) FROM ids"#,
-        [path,grant],"")?
+        [path,grant,"$count"],"")?
     save_setting(h.host,"app-connections-private-v1",record)?
     let tools = app_connection_tools_for_session(h.host,env,thread,"codex",0)?
     scalar(h.host,"SELECT ?->>'$[0].name'",tools,"")?

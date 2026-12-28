@@ -1694,8 +1694,8 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
         let tstmt = statement(host, "SELECT value->>'name',coalesce(value->>'description',''),coalesce(value->'inputSchema','{}') FROM json_each(?,'$.tools')", [rec])?
         defer { let _ = SQLite.finish(tstmt) }
         while next_row(tstmt)? {
-            // Stop before serializing the rest of a deferred catalog.
-            if advertise && out.len() >= 6 { return "[$APP_SEARCH,$APP_CALL]" }
+            // Inline small schemas to avoid a discovery round trip. Bound both count and total prompt size.
+            if advertise && out.len() >= 16 { return "[$APP_SEARCH,$APP_CALL]" }
             let tname = column(tstmt,0)?
             let tdesc = column(tstmt,1)?
             let schema = column(tstmt,2)?
@@ -1703,7 +1703,7 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
             let description = std.json.encode("$conn_name. $tname. $tdesc")
             let item = "{\"name\":${std.json.encode(exposed)},\"description\":$description,\"inputSchema\":$schema}"
             bytes += item.len()
-            if advertise && bytes > 12000 { return "[$APP_SEARCH,$APP_CALL]" }
+            if advertise && bytes > 4096 { return "[$APP_SEARCH,$APP_CALL]" }
             out.push(item)
         }
     }
@@ -1726,6 +1726,7 @@ fn app_connection_call_tool(mut apps: AppSessions, db: u64, env_id: str, thread_
         let granted = first(host, "SELECT 1 FROM json_each(?1,'$.grants') WHERE value=?2 LIMIT 1", [rec.clone(), key.clone()], "")? == "1"
         if !granted { continue }
         let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", rec, "")?
+        if !exposed_tool_name.starts_with("app_${std.text.replace(conn_id,"-","")}_") { continue }
         let tstmt = statement(host, "SELECT coalesce(value->>'$.name','') FROM json_each(?,'$.tools')", [rec.clone()])?
         defer { let _ = SQLite.finish(tstmt) }
         while next_row(tstmt)? {
