@@ -305,6 +305,8 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
 // the partial transcript and close all three records in the terminal transaction.
 fn close_partial_replies(tx: Tx, cmd: std.json.Value, run: str, provider: str, driver: str, status: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(tx,"SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id=? AND run_id=? AND role='assistant' AND streaming=1 LIMIT 1",
+        [attr(cmd,"threadId"),run.clone()],"")?=="" { return }
     loop {
         let row = first(tx,r#"SELECT json_object(
             'message',json_set(m.payload_json,'$.streaming',json('false'),'$.updatedAt',?3),

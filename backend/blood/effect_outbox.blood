@@ -391,6 +391,8 @@ fn resolve_effect(tx: Tx, claim: EffectClaim, status: str, now: str, error: str,
 // Only a durably accepted local start that was provably never claimed may
 // survive a host restart. Any claimed, interrupted or uncertain start fails.
 fn preservable_local_start(tx: Tx, effect: str) -> bool needs { SQLite } fails { DbError } {
+    // A claimed start cannot be replayed. Avoid loading its entire execution history.
+    if scalar(tx,"SELECT 1 FROM orchestration_v2_effect_outbox WHERE effect_id=? AND status='pending' AND attempt_count=0",effect,"")?=="" { return false }
     let target = scalar(tx,r#"SELECT json_array(s.thread_id,s.run_id)
         FROM tot_codex_starts s
         JOIN orchestration_v2_effect_outbox e ON e.effect_id=s.effect_id AND e.thread_id=s.thread_id

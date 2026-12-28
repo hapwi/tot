@@ -77,6 +77,8 @@ priv fn command_fields(tx: Tx, id: str, raw: str, previous: str) -> str needs { 
 fn close_codex_tools(tx: Tx, cmd: std.json.Value, run: str, provider: str, outcome: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let status = if outcome == "completed" { "cancelled" } else { outcome.clone() }
+    if first(tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND run_id=? AND status='running' AND type IN ('file_change','command_execution') LIMIT 1",
+        [attr(cmd,"threadId"),run.clone()],"")?=="" { return }
     loop {
         let row = first(tx,r#"SELECT json_object('id',i.turn_item_id,
             'driver',coalesce(i.payload_json->>'$.nativeItemRef.driver','codex'),

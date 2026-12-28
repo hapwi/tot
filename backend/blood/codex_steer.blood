@@ -215,6 +215,8 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
 // effect once, in the same transaction as its notice and command receipt.
 fn finish_steers(tx: Tx, thread: str, run: str, effect: str, status: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if scalar(tx,"SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.steer' AND status IN ('pending','running') LIMIT 1",
+        thread,"")?=="" { return }
     loop {
         let settled = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,completed_at=?2,updated_at=?2,
             lease_owner=NULL,lease_expires_at=NULL,last_error=CASE WHEN ?1!='succeeded' THEN 'Steering delivery was not confirmed.' END
