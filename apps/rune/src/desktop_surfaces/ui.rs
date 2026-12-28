@@ -199,7 +199,7 @@ fn contrast(a: Color, b: Color) -> f32 {
     a.max(b) / a.min(b)
 }
 
-fn readable_ink(bg: Color, tone: Color) -> Color {
+pub(super) fn readable_ink(bg: Color, tone: Color) -> Color {
     let black = Color::BLACK;
     let white = Color::WHITE;
     let target = if contrast(bg, black) > contrast(bg, white) { black } else { white };
@@ -809,11 +809,12 @@ mod tests {
     }
 
     #[test]
-    fn settings_badge_ink_meets_text_contrast_in_every_palette() {
+    fn settings_tabs_and_badges_meet_text_contrast_in_every_palette() {
         for theme in crate::appearance::bundled_themes() {
             for dark in [false, true] {
                 let c = ThemeColors::from_theme(theme, dark);
                 for (bg, fg) in [
+                    (c.panel, c.muted),
                     (c.working_bg, c.working), (c.paused_bg, c.paused),
                     (c.waiting_bg, c.error), (c.pill, c.muted),
                 ] {

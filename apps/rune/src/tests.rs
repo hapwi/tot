@@ -1485,6 +1485,10 @@ fn settings_open_on_a_page_and_list_every_page_from_the_keyboard() {
         press(&mut rt, "settings-tab-updates");
         settle(&mut rt);
         assert_eq!(rt.state.surfaces.settings_tab, desktop_surfaces::SettingsTab::Updates);
+        rt.update(|s, _| s.surfaces.client_update_confirm_install = true);
+        settle(&mut rt);
+        press(&mut rt, "settings-tab-updates");
+        assert!(rt.state.surfaces.client_update_confirm_install, "a press on the current title must leave a review open");
         rt.update(|_, tx| tx.focus("settings-group-system", true));
         settle(&mut rt);
         for (pressed, focus) in [(rune::Key::Home, "settings-group-personal"), (rune::Key::Right, "settings-group-agents")] {
@@ -1493,6 +1497,7 @@ fn settings_open_on_a_page_and_list_every_page_from_the_keyboard() {
         }
         key(&mut rt, rune::Key::Enter);
         assert_eq!(rt.state.surfaces.settings_tab, desktop_surfaces::SettingsTab::Providers);
+        assert!(!rt.state.surfaces.client_update_confirm_install, "leaving Updates still dismisses its review");
         for (pressed, focus) in [(rune::Key::Down, "settings-tab-providers"), (rune::Key::Right, "settings-tab-personas"),
             (rune::Key::End, "settings-tab-routines"), (rune::Key::Up, "settings-group-agents")] {
             key(&mut rt, pressed);

@@ -557,6 +557,7 @@ fn categories<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut De
 }
 
 fn open_page(s: &mut DesktopSurfacesState, tab: SettingsTab, tx: &mut Tx) {
+    if s.settings_tab == tab { return; }
     tx.instant();
     s.select_settings_tab(tab);
     tx.scroll_to_instant("settings-scroll", 0., 0.);
@@ -566,7 +567,7 @@ fn open_page(s: &mut DesktopSurfacesState, tab: SettingsTab, tx: &mut Tx) {
 fn titles<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
     let group = group_of(s.settings_tab);
     let style = if narrow { NARROW_TITLE } else { TITLE };
-    let quiet = c.text.alpha(if c.dark { 0.42 } else { 0.46 });
+    let quiet = super::ui::readable_ink(c.panel, c.muted);
     group.tabs.iter().fold(row().key("settings-titles").w_full().role("tablist").label(group.label)
         .flex_wrap().gaps(2., if narrow { 16. } else { 24. }).items_center(), |titles, &tab| {
         let on = tab == s.settings_tab;
@@ -574,6 +575,8 @@ fn titles<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
             .role("tab").label(tab.label()).help(summary(tab)).checked(on).focusable(true).press_on_return()
             .cursor(if on { Cursor::Default } else { Cursor::Pointer }).hover_group()
             .child(txt(tab.label(), style, if on { c.text } else { quiet }).max_lines(1).group_color(c.text))
+            .children((on && group.tabs.len() > 1).then(|| el()
+                .pin(Some(0.), None, Some(0.), Some(-4.)).h(2.5).radius(1.25).fill(readable_accent(c)).a11y_hidden()))
             .on_press_tx(move |root: &mut S, tx| open_page(write(root), tab, tx)))
     })
 }
