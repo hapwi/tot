@@ -124,7 +124,7 @@ fn attach_files(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, args:
         // The same files again in this turn: keep the ones already posted.
         run_sql(tx,"DELETE FROM tot_photos WHERE owner='published' AND message_id IS NULL",[])?
     } else {
-        assistant_item(tx,plan,started,native,if caption=="" { std.text.join(names,", ") } else { caption },"commentary","item/completed")?
+        assistant_item(tx,plan,started,native,if caption=="" { std.text.join(names,", ") } else { caption },.Complete,"commentary")?
         claim_photos(tx,claims,plan.thread,message)?
         if pull!="" {
             save_setting(host,"proof-attachment:$message",first(tx,r#"SELECT json_object('taskId',nullif(?1,''),'pullRequest',?2,

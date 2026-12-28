@@ -95,7 +95,9 @@ pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
                 } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,name,sid)? }
                 else if line.contains("Offline turn 1") { decisions(mut buf,mut pos,sid,grok)? }
                 let usage = if grok { r#"{"inputTokens":1600,"cachedReadTokens":300,"cacheCreationTokens":100,"outputTokens":250,"reasoningTokens":60}"# } else { r#"{"inputTokens":1100,"cachedReadTokens":200,"outputTokens":400,"reasoningTokens":80}"# }
-                write("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$name offline reply\"}}}}")?
+                for chunk in [name.clone()," offline"," reply"] {
+                    write("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$chunk\"}}}}")?
+                }
                 if !grok && line.contains("Offline turn 2") {
                     std.sys.write_text("$root/steering","waiting")?
                     let next = fixture_io.read_line(mut buf,mut pos)?
@@ -206,7 +208,9 @@ pub fn pi(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.json.Ba
                 if line.contains("FORCE_PROVIDER_ERROR") {
                     write(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Upstream Pi provider 503"}}"#)?
                 } else {
-                    write(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"pi offline reply"}}"#)?
+                    for chunk in ["pi"," offline"," reply"] {
+                        write(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"TEXT"}}"#.replace("TEXT",chunk))?
+                    }
                     write(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":1000,"cacheRead":400,"cacheWrite":100,"output":220,"totalTokens":1720}}}"#)?
                 }
                 write(r#"{"type":"agent_settled","aborted":false}"#)?
@@ -275,6 +279,10 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
         }
         let id = std.Uuid.v4()?.text()
         let usage = r#"{"input_tokens":1600,"cache_creation_input_tokens":100,"cache_read_input_tokens":300,"output_tokens":180,"reasoning_tokens":45}"#
+        write("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"$id\"}}}")?
+        for chunk in ["Claude"," offline"," reply"] {
+            write(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"TEXT"}}}"#.replace("TEXT",chunk))?
+        }
         write("{\"type\":\"assistant\",\"uuid\":\"$id\",\"message\":{\"id\":\"$id\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Claude offline reply\"}],\"usage\":$usage}}")?
         write("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"$sid\",\"result\":\"Claude offline reply\",\"usage\":$usage}")?
     }

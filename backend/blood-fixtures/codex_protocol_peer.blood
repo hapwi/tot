@@ -64,8 +64,13 @@ priv fn usage_stream(mode: str, id: std.json.Value) needs { std.sys.Stdio } fail
         usage("native/u1","turn/1",tokens(1020,504,105,2),tokens(20,4,5,2))?
     } else if mode == "disconnect" {
         usage("native/u1","turn/1",tokens(1012,503,105,1),tokens(12,3,5,1))?
-        return
     } else { assert mode == "unavailable" }
+    if mode == "interrupted" || mode == "disconnect" {
+        for (item,chunk) in [("a","first"),("a"," part"),("b","next"),("b"," 🩸"),("b","!")] {
+            send("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"native/u1\",\"turnId\":\"turn/1\",\"itemId\":\"$item\",\"delta\":\"$chunk\"}}")?
+        }
+        if mode == "disconnect" { return }
+    }
     let status = if mode == "interrupted" { "interrupted" } else { "completed" }
     send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"native/u1\",\"turn\":{\"id\":\"turn/1\",\"status\":\"$status\"}}}")?
 }

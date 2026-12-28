@@ -186,13 +186,19 @@ priv fn stream(server: std.os.Fd, fd: std.os.Fd, token: str, v1: bool, mcp: std.
             frames.push("{\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":$parent,$sid,\"role\":\"user\",\"time\":{\"created\":1}}}}")
         }
         frames.push("{\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":\"$mid\",$sid,\"role\":\"assistant\",\"parentID\":$parent,\"time\":{\"created\":1}}}}")
+        frames.push("{\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"part-$mid\",$sid,\"messageID\":\"$mid\",\"type\":\"text\",\"text\":\"\"}}}")
+        for chunk in [reply[0..1].clone(),reply[1..2].clone(),reply[2..reply.len()].clone()] {
+            frames.push("{\"type\":\"message.part.delta\",\"properties\":{$sid,\"messageID\":\"$mid\",\"partID\":\"part-$mid\",\"field\":\"text\",\"delta\":\"$chunk\"}}")
+        }
         frames.push("{\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"part-$mid\",$sid,\"messageID\":\"$mid\",\"type\":\"text\",\"text\":\"$reply\"}}}")
         frames.push("{\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"step-$mid\",$sid,\"messageID\":\"$mid\",\"type\":\"step-finish\",\"tokens\":$usage}}}")
         frames.push("{\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":\"$mid\",$sid,\"role\":\"assistant\",\"parentID\":$parent,\"time\":{\"created\":1,\"completed\":2}}}}")
         frames.push("{\"type\":\"session.idle\",\"properties\":{$sid}}")
     } else {
         let sid = r#""sessionID":"oc2-sess-1""#
-        frames.push("{\"type\":\"session.text.delta\",\"data\":{$sid,\"assistantMessageID\":\"$mid\",\"ordinal\":0,\"delta\":\"$reply\"}}")
+        for chunk in [reply[0..1].clone(),reply[1..2].clone(),reply[2..reply.len()].clone()] {
+            frames.push("{\"type\":\"session.text.delta\",\"data\":{$sid,\"assistantMessageID\":\"$mid\",\"ordinal\":0,\"delta\":\"$chunk\"}}")
+        }
         frames.push("{\"type\":\"session.text.ended\",\"data\":{$sid,\"assistantMessageID\":\"$mid\",\"ordinal\":0,\"text\":\"$reply\"}}")
         frames.push("{\"type\":\"session.step.ended\",\"data\":{$sid,\"id\":\"step-$mid\",\"tokens\":$usage}}")
         frames.push("{\"type\":\"session.execution.succeeded\",\"data\":{$sid}}")

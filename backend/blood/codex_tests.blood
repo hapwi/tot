@@ -7,6 +7,21 @@ priv fn protocol_child(scenario: str) -> std.sys.Command {
     cmd
 }
 
+test "pending text bounds the next provider read without changing the startup or control deadline" {
+    provide { std.sys.Host } {
+        let wire = codex_wire()
+        assert stream_read_wait(wire,800_000_000)==800_000_000
+        wire.poll=true
+        assert stream_read_wait(wire,800_000_000)==150_000_000
+        wire.deltas=AssistantDeltas { native: "answer", text: "partial", fragments: 1,
+            next_flush: std.sys.Clock.now()+50_000_000 }
+        assert stream_read_wait(wire,800_000_000)<=50_000_000
+        assert stream_read_wait(wire,500_000)<=500_000
+        wire.deltas.next_flush=std.sys.Clock.now()
+        assert stream_read_wait(wire,800_000_000)==0
+    }
+}
+
 test "Codex transport matches native identities and preserves interleaved notifications" {
     provide { std.sys.Host, SQLite.Blood } {
         for scenario in ["new","resume","wrong"] {
@@ -56,8 +71,33 @@ test "Codex transport matches native identities and preserves interleaved notifi
                     WHERE a.status='running' AND n.status='running' AND a.payload_json->>'nativeThreadId'='native/exact'"#,[],"")? == "turn/1"
                 assert wire.pending.len() == 1
                 assert attr(wire.pending[0].get("params") ?? std.json.Value.Null,"delta") == "🩸"
+                // A burst already buffered while turn/start was in flight. The
+                // provider's final replacement below deliberately differs.
+                let prefix = "🩸"
+                if scenario == "new" {
+                    for i in 0..256 {
+                        let chunk = " fragment $i."
+                        let frame = r#"{"method":"item/agentMessage/delta","params":{"threadId":"native/exact","turnId":"turn/1","itemId":"answer","delta":"TEXT"}}"#.replace("TEXT",chunk)
+                        wire.pending.push(std.json.decode<std.json.Value>(frame)?)
+                        wire.pending_bytes += frame.len()
+                        prefix.push(chunk)
+                    }
+                }
                 let usage = make_codex_turn_token_usage_state()
                 assert codex_stream(db,plan,result,mut child,mut wire,deadline,mut usage)? == "completed"
+                assert wire.pending.len() == 0 && wire.pending_bytes == 0
+                assert first(tx,r#"SELECT group_concat(payload_json->>'status',',' ORDER BY sequence)
+                    FROM orchestration_events WHERE event_type='node.updated' AND payload_json->>'kind'='assistant_message'"#,[],"")? == "running,completed"
+                assert first(tx,r#"SELECT payload_json->>'text' FROM orchestration_events
+                    WHERE event_type='message.updated' AND payload_json->>'role'='assistant'
+                    ORDER BY sequence LIMIT 1"#,[],"")? == "🩸"
+                if scenario == "new" {
+                    assert first(tx,r#"SELECT count(*) < 64 FROM orchestration_events
+                        WHERE event_type='message.updated' AND payload_json->>'role'='assistant'"#,[],"")? == "1"
+                }
+                assert first(tx,r#"SELECT payload_json->>'text' FROM orchestration_events
+                    WHERE event_type='message.updated' AND payload_json->>'role'='assistant' AND payload_json->>'streaming'=1
+                    ORDER BY sequence DESC LIMIT 1"#,[],"")? == "$prefix response"
                 replay_thread(db,"t/1")?
                 assert first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
                     JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)

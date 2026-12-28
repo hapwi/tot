@@ -141,8 +141,7 @@ CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_target_
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_target_run_idx ON orchestration_v2_projection_context_transfers(target_run_id);
 "#
 
-fn apply_run_record(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
-    let data = std.json.encode(event.payload)
+fn apply_run_record(tx: Tx, event: Event, move data: str) needs { SQLite } fails { DbError } {
     let stream = event.stream
     if event.event_type == "run.background-work-cancelled" {
         run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,

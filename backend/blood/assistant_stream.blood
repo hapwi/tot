@@ -1,0 +1,130 @@
+namespace tot
+
+// Each live pipe belongs to one provider turn. Only adjacent appends to the
+// same native item may share a write. A full item always remains authoritative.
+struct AssistantDeltas {
+    native: str = "",
+    text: str = "",
+    fragments: u64 = 0,
+    next_flush: u64 = 0
+}
+
+@derive(Copy)
+enum StreamPeer { Codex, Claude, Antigravity, Grok, Pi }
+
+@derive(Copy, Eq)
+enum AssistantChange { Start, Append, Replace, Complete }
+
+fn commit_assistant(db: u64, plan: CodexStart, started: CodexStarted, native: str, text: str,
+    change: AssistantChange, phase: str = "")
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut t: Tx| -> () {
+        assistant_item(t,plan,started,native,text,change,phase)?
+    })?
+}
+
+fn flush_assistant(db: u64, plan: CodexStart, started: CodexStarted, mut batch: AssistantDeltas)
+    needs { SQLite, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if batch.fragments == 0 { return }
+    commit_assistant(db,plan,started,batch.native,batch.text,.Append)?
+    batch.text = ""
+    batch.fragments = 0
+    batch.next_flush = std.sys.Clock.now() + 50_000_000
+}
+
+fn append_assistant(db: u64, plan: CodexStart, started: CodexStarted, mut batch: AssistantDeltas, native: str, delta: str)
+    needs { SQLite, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if batch.native != native || batch.text.len() + delta.len() > 32_768 {
+        flush_assistant(db,plan,started,mut batch)?
+    }
+    if native == "" { fail DbError { code: 20 } }
+    if delta == "" { return }
+    if batch.native != native {
+        batch.native = native.clone()
+        batch.next_flush = 0
+    }
+    batch.text.push(delta)
+    batch.fragments += 1
+    // Render the first text immediately. Bound both a burst and a slow drip.
+    if batch.fragments >= 64 || batch.text.len() >= 32_768 || std.sys.Clock.now() >= batch.next_flush {
+        flush_assistant(db,plan,started,mut batch)?
+    }
+}
+
+// An incomplete line stays in the transport. Wake to publish text even when
+// the next frame stalls halfway through a UTF-8 character.
+fn stream_read_wait(wire: CodexWire, remaining: u64) -> u64 needs { std.sys.Clock } {
+    if !wire.poll { return remaining }
+    let wait = if remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+    if wire.deltas.fragments == 0 { return wait }
+    let now = std.sys.Clock.now()
+    if now >= wire.deltas.next_flush { return 0 }
+    let left = wire.deltas.next_flush - now
+    if left < wait { left } else { wait }
+}
+
+priv fn may_append(peer: StreamPeer, frame: std.json.Value) -> bool {
+    if frame.is_null() || frame.get_view("id").is_some() { return false }
+    match peer {
+        .Codex => attr(frame,"method") == "item/agentMessage/delta",
+        .Claude => attr(frame,"type") == "stream_event" &&
+            attr(frame.get("event") ?? std.json.Value.Null,"type") == "content_block_delta",
+        .Antigravity | .Grok => {
+            if attr(frame,"method") != "session/update" { return false }
+            let params = frame.get("params") ?? std.json.Value.Null
+            attr(params.get("update") ?? std.json.Value.Null,"sessionUpdate") == "agent_message_chunk"
+        },
+        .Pi => attr(frame,"type") == "message_update" && frame.get_view("usage").is_none() &&
+            attr(frame.get("assistantMessageEvent") ?? std.json.Value.Null,"type") == "text_delta"
+    }
+}
+
+// Drain startup notifications in order without shifting or re-encoding the
+// remaining queue. Flush before returning a tool, decision, terminal or error
+// to the adapter, so recovery can close the last partial reply.
+fn provider_frame(db: u64, plan: CodexStart, started: CodexStarted, mut child: std.sys.IoChild,
+    mut wire: CodexWire, deadline: u64, peer: StreamPeer) -> std.json.Value
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    let frame = if wire.pending_index < wire.pending.len() {
+        let entry = wire.pending.replace(wire.pending_index,.Null) ?? std.json.Value.Null
+        wire.pending_index += 1
+        if wire.pending_index == wire.pending.len() {
+            wire.pending.clear()
+            wire.pending_index = 0
+            wire.pending_bytes = 0
+        }
+        entry
+    } else {
+        try {
+            match peer {
+                .Codex => codex_receive(mut child,mut wire,deadline)?,
+                .Claude | .Grok => codex_read(mut child,mut wire,deadline)?,
+                .Antigravity => antigravity_read_frame(mut child,mut wire,deadline)?,
+                .Pi => pi_read_frame(mut child,mut wire,deadline)?
+            }
+        } catch {
+            error => {
+                flush_assistant(db,plan,started,mut wire.deltas)?
+                fail error
+            }
+        }
+    }
+    if wire.deltas.fragments != 0 && (std.sys.Clock.now() >= wire.deltas.next_flush || !may_append(peer,frame)) {
+        flush_assistant(db,plan,started,mut wire.deltas)?
+    }
+    frame
+}
+
+// MCP tools can write their own activity. Poll between text batches and on
+// every control deadline, never while an older fragment is waiting to commit.
+fn poll_provider_tools(db: u64, plan: CodexStart, started: CodexStarted, mut mcp: OpenCodeMcpServer,
+    mut batch: AssistantDeltas, controls_due: bool)
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    fails { CodexError, DbError, std.json.Bad, std.os.Errno } {
+    if batch.fragments != 0 {
+        if !controls_due && std.sys.Clock.now() < batch.next_flush { return }
+        flush_assistant(db,plan,started,mut batch)?
+    }
+    opencode_mcp_poll(db,plan,.Some(started.clone()),mut mcp)?
+}
