@@ -1258,7 +1258,7 @@ pub(super) fn desktop_update_status_for(s: &DesktopSurfacesState, include_versio
     desktop_update_state(s, include_version, false, c)
 }
 
-/// `brief` keeps the detail to one line, where the run's own steps say the rest.
+/// `brief` keeps the detail to one line where View can show the rest.
 fn desktop_update_state(s: &DesktopSurfacesState, include_version: bool, brief: bool, c: &ThemeColors) -> El {
     use super::self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage};
 
@@ -1372,7 +1372,7 @@ fn desktop_update_state(s: &DesktopSurfacesState, include_version: bool, brief: 
         }))
 }
 
-const UPDATE_STATUS_H: f32 = 90.;
+const UPDATE_STATUS_H: f32 = 92.;
 
 /// A review of updates and restarts, before any of them starts.
 pub(super) fn updates_sheet<S: 'static>(
@@ -1472,6 +1472,7 @@ fn client_self_update_section<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
+    activity: Option<El>,
     include_notes: bool,
 ) -> El {
     use super::self_update::{ClientUpdatePhase, ErrorContext};
@@ -1565,17 +1566,18 @@ fn client_self_update_section<S: 'static>(
             .key("client-updates-target-version").min_w(0.).shrink().wrap_anywhere()));
     // The heading always holds one action, so the card under it never makes room for a button.
     let action = action.unwrap_or_else(|| settings_updates_actions(s, write, c));
-    let in_run = s.fleet.run.as_ref().is_some_and(|run| run.desktop.is_some());
+    let brief = activity.is_some() && (s.fleet.run.as_ref().is_some_and(|run| run.desktop.is_some())
+        || matches!(phase, ClientUpdatePhase::Downloading { .. } | ClientUpdatePhase::Installing { .. } | ClientUpdatePhase::Error { .. }));
     let mut card = col().key("client-updates-card").w_full()
         // Tall enough for a version, its state and a download's progress, so none of them moves
         // what follows.
         .child(row().w_full().min_h(UPDATE_STATUS_H).flex_wrap().justify_end().items_center().gap(12.).px(ROW_X).py(ROW_Y).instant_changes()
             .child(col().grow(1.).min_w(160.).gap(4.)
                 .child(version_line)
-                .child(desktop_update_state(s, false, in_run, c))))
+                .child(desktop_update_state(s, false, brief, c))))
         .child(desktop_update_channel_row(s, write, c).px(ROW_X).py(ROW_Y)
             .border_sides([1., 0., 0., 0.], super::ui::row_line(c)))
-        .child(update_activity_row(s, write, c).border_sides([1., 0., 0., 0.], super::ui::row_line(c)));
+        .children(activity.map(|row| row.border_sides([1., 0., 0., 0.], super::ui::row_line(c))));
 
     if s.coordinates_local_host()
         && matches!(phase, ClientUpdatePhase::Error { retained_offer: Some(offer), .. }
@@ -1918,32 +1920,76 @@ fn run_steps(run: &super::fleet::FleetRun) -> Vec<RunStep<'_>> {
     steps
 }
 
-fn run_summary(run: &super::fleet::FleetRun) -> String {
-    let steps = run_steps(run);
-    let done = steps.iter().filter(|step| step.status.is_done()).count();
-    let failed = steps.iter().filter(|step| step.status.is_failed()).count();
-    let failed = if failed > 0 { format!(", {failed} failed") } else { String::new() };
-    format!("{done} of {} updated{failed}", steps.len())
-}
-
 const ACTIVITY: &str = "updates-activity";
 const ACTIVITY_TITLE: &str = "updates-activity-title";
 const ACTIVITY_VIEW: &str = "updates-activity-view";
+
+/// Compute the ordered steps and their summary once for the heading, progress row and details.
+/// Computers updating independently have their own rows, outside this desktop's run.
+#[derive(Default)]
+struct UpdateActivity<'a> {
+    steps: Vec<RunStep<'a>>,
+    summary: String,
+    rows: Vec<El>,
+    failed: bool,
+    working: bool,
+}
+
+enum ComputerStatus { Working, Ready, Failed }
+
+impl<'a> UpdateActivity<'a> {
+    fn new(run: Option<&'a super::fleet::FleetRun>) -> Self {
+        let Some(run) = run else { return Self::default() };
+        let steps = run_steps(run);
+        let done = steps.iter().filter(|step| step.status.is_done()).count();
+        let failed = steps.iter().filter(|step| step.status.is_failed()).count();
+        let mut summary = format!("{done} of {} updated", steps.len());
+        if failed > 0 { summary.push_str(&format!(", {failed} failed")); }
+        Self { steps, summary, ..Self::default() }
+    }
+
+    fn add(&mut self, name: &str, message: &str, status: ComputerStatus, c: &ThemeColors) {
+        let fault = matches!(status, ComputerStatus::Failed);
+        self.failed |= fault;
+        self.working |= matches!(status, ComputerStatus::Working);
+        self.rows.push(list_row(col().w_full().gap(2.)
+            .child(txt(name, super::ui::SETTINGS_LABEL_STRONG, c.text).w_full().wrap_anywhere())
+            .child(txt(message, META, if fault { c.error } else { c.secondary })
+                .w_full().wrap_anywhere().role(if fault { "alert" } else { "status" }))));
+    }
+
+    fn desktop(&mut self, s: &DesktopSurfacesState, c: &ThemeColors) {
+        use super::self_update::ClientUpdatePhase::*;
+        let (message, status) = match &s.client_update_phase {
+            Downloading { offer, progress, .. } =>
+                (format!("Preparing v{} · {}%", offer.display_version(), (*progress).min(100)), ComputerStatus::Working),
+            Installing { version } => (format!("Installing v{version}. Tot will reopen."), ComputerStatus::Working),
+            Ready { offer, .. } => (format!("Ready to install v{}.", offer.display_version()), ComputerStatus::Ready),
+            Error { message, .. } => (if super::fleet::disconnected(message) { s.reconnect_message().to_owned() } else { message.clone() },
+                ComputerStatus::Failed),
+            _ => return,
+        };
+        self.add("This desktop", &message, status, c);
+    }
+}
 
 /// What updates are doing, in a row that is always there and always one size. The steps, errors
 /// and decisions it sums up are listed at the end of the page, where nothing follows them.
 fn update_activity_row<S: 'static>(
     s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors,
+    computers: &UpdateActivity<'_>,
 ) -> El {
     let decision = blocking_decision(s).cloned();
     let (status, tone) = match (&decision, &s.fleet.run) {
-        (Some(_), _) => ("Waiting for your decision".to_owned(), c.waiting),
-        (None, Some(run)) if run.has_failures() => (run_summary(run), c.error),
-        (None, Some(run)) => (run_summary(run), c.text),
-        (None, None) if s.fleet.peers_error.is_some() => ("Couldn’t read linked hosts".to_owned(), c.waiting),
-        (None, None) => ("No update running".to_owned(), c.secondary),
+        (Some(_), _) => ("Waiting for your decision", c.waiting),
+        (None, Some(run)) => (computers.summary.as_str(), if run.has_failures() { c.error } else { c.text }),
+        (None, None) if s.fleet.peers_error.is_some() => ("Couldn’t read linked hosts", c.waiting),
+        (None, None) if computers.failed => ("Update needs attention", c.error),
+        (None, None) if computers.working => ("Update in progress", c.text),
+        (None, None) if !computers.rows.is_empty() => ("Ready to install", c.working),
+        (None, None) => ("No update running", c.secondary),
     };
-    let idle = decision.is_none() && s.fleet.run.is_none() && s.fleet.peers_error.is_none();
+    let idle = decision.is_none() && s.fleet.run.is_none() && s.fleet.peers_error.is_none() && computers.rows.is_empty();
     let (name, label) = if decision.is_some() { ("Review", "Review the decision holding up the update") } else { ("View", "View update progress") };
     let mut open = secondary_button(ACTIVITY_VIEW.into(), name, false, idle, c, |_: &mut S| {})
         .label(label).min_w(74.).press_on_return();
@@ -1963,19 +2009,20 @@ fn update_activity_row<S: 'static>(
     row().key("updates-activity-row").w_full().px(ROW_X).py(ROW_Y).gap(12.).items_center()
         .child(col().grow(1.).min_w(0.).gap(1.)
             .child(txt("Update progress", LABEL, c.text).w_full().truncate())
-            .child(txt(&status, META, super::ui::readable_ink(c.settings_group_fill(), tone)).key("updates-activity-status")
-                .w_full().truncate().help(&status).role("status")))
+            .child(txt(status, META, super::ui::readable_ink(c.settings_group_fill(), tone)).key("updates-activity-status")
+                .w_full().truncate().help(status).role("status")))
         .child(open)
 }
 
 /// Everything [`update_activity_row`] sums up.
 fn update_activity<S: 'static>(
     s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors,
+    computers: UpdateActivity<'_>,
 ) -> Option<El> {
     let decision = host_update_decision(s, write, c);
     let run = s.fleet.run.as_ref();
     let peers_error = s.fleet.peers_error.as_deref();
-    if decision.is_none() && run.is_none() && peers_error.is_none() { return None; }
+    if decision.is_none() && run.is_none() && peers_error.is_none() && computers.rows.is_empty() { return None; }
     let title = match run {
         None => "Update progress",
         Some(run) if run.all_done() => "Update complete",
@@ -2006,13 +2053,14 @@ fn update_activity<S: 'static>(
     let mut rows = Vec::new();
     rows.extend(decision.map(list_row));
     rows.extend(peers_error.map(|error| list_row(txt(error, META, c.text).w_full().wrap_anywhere().role("alert"))));
-    rows.extend(run.into_iter().flat_map(run_steps).map(|step| list_row(run_step(step, c))));
+    rows.extend(computers.steps.into_iter().map(|step| list_row(run_step(step, c))));
+    rows.extend(computers.rows);
     Some(col().key(ACTIVITY).w_full().gap(6.).role("region").label(title).focus_return(ACTIVITY_VIEW).instant_changes()
         // Where "View" leaves the keyboard: the next Tab goes to what can be done here.
         .child(super::ui::neutral_focus(txt(title, SETTINGS_HEADING, c.text), c).key(ACTIVITY_TITLE).self_start().radius(4.)
             .role("heading").level(2).focusable(true).tab_index(-1).keyboard_focus_only())
-        .children(run.zip(actions).map(|(run, actions)| row().w_full().min_h(34.).gap(10.).items_center()
-            .child(txt(&run_summary(run), META, c.secondary).grow(1.).min_w(0.).wrap())
+        .children(actions.map(|actions| row().w_full().min_h(34.).gap(10.).items_center()
+            .child(txt(&computers.summary, META, c.secondary).grow(1.).min_w(0.).wrap())
             .child(actions)))
         .child(settings_list(rows, c)))
 }
@@ -2050,7 +2098,7 @@ pub fn settings_updates_body<S: 'static>(
     if s.coordinates_local_host() && s.fleet.run.is_none()
         && matches!(s.client_update_phase, super::self_update::ClientUpdatePhase::Installing { .. })
     {
-        return body.child(client_self_update_section(s, write, c, false));
+        return body.child(client_self_update_section(s, write, c, None, false));
     }
     let checking = s.update_check_pending();
     let mutating = s.mutation.is_pending();
@@ -2063,37 +2111,18 @@ pub fn settings_updates_body<S: 'static>(
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
     let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());
     let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
-    if !delegated_local {
-        body = body.child(client_self_update_section(s, write, c, false));
-    }
     // A run keeps these where they were, unavailable, until it's dismissed.
     let in_run = |peer: Option<&str>| s.fleet.run.as_ref().and_then(|run| match peer {
         Some(id) => run.peers.iter().find(|step| step.target.peer.as_deref() == Some(id)),
         None => run.connected_host.as_ref(),
     });
-    // One that starts updating by itself leaves the plan, but not the page.
-    let updating = local.into_iter().chain(s.fleet.peers.iter().filter_map(|peer| peer.status.as_ref())).filter(|view| view.updating()).count();
-    let several = s.fleet.run.as_ref().is_some_and(|run| run_steps(run).len() > 1) || plan.count() + updating > 1;
-    let update_all = several.then(|| {
-        let plan = plan.clone();
-        secondary_button("updates-all".into(), "Update all", false,
-            plan.count() < 2 || checking || s.update_controls_locked() || mutating || s.waiting_for_preparation(&plan), c,
-            move |root: &mut S| {
-                let s = write(root);
-                if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
-            })
-    });
-    let mut plan_actions = None;
-    if let Some(update_all) = update_all {
-        let mut actions = row().flex_wrap().gap(8.).items_center();
-        actions = actions.child(secondary_button("updates-prepare-all".into(), "Download all", false,
-            !s.can_prepare_fleet(&plan) || busy || s.update_controls_locked(), c, move |root: &mut S| write(root).prepare_fleet(None)));
-        plan_actions = Some(actions.child(update_all));
+    let mut visible_updates = plan.count();
+    let mut devices = col().w_full().instant_changes();
+    let mut computers = UpdateActivity::new(s.fleet.run.as_ref());
+    if !delegated_local && s.fleet.run.as_ref().is_none_or(|run| run.desktop.is_none()) {
+        computers.desktop(s, c);
     }
-    let mut devices = col().key("updates-device-list").w_full().instant_changes();
-    // Without an App card, the first row of this group says what updates are doing.
-    if delegated_local { devices = devices.child(update_activity_row(s, write, c)); }
-    let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
+    let mut render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
         let step = in_run(key.strip_prefix("update-peer-"));
         let installed = status.map(|v| v.display_version()).filter(|v| !v.is_empty());
         let uses_latest = status.is_some_and(|view| view.uses_latest());
@@ -2195,18 +2224,27 @@ pub fn settings_updates_body<S: 'static>(
             && super::snapshot_updates::running_snapshot();
         let updating = status.is_some_and(|view| view.updating());
         let needs_update = target.is_some() || snapshot.is_some() || status.is_some_and(|view| next.is_some_and(|v| v != view.backend_version));
-        let (state, tone) = if failed { ("Needs attention", c.error) }
+        let fault = failed || (release_failed && !checking && !needs_update && !updating && preparation.is_none());
+        let (state, tone) = if fault { (if failed { "Needs attention" } else { "Couldn’t check" }, c.error) }
             else if preparation.is_some_and(|r| r.phase == "prepared") { ("Ready to install", c.working) }
             else if preparation.is_some() { ("Preparing update", c.action) }
             else if updating { ("Update in progress", c.action) }
             else if needs_update { ("Update available", c.action) }
             else if checking { ("Checking", c.muted) }
-            else if release_failed { ("Couldn’t check", c.error) }
             else if running_latest || requires_local_stable_switch { ("Running Latest", c.secondary) }
             else if installed.is_none() || (uses_latest && status.is_none_or(|view| !view.latest_checked))
                 || (!uses_latest && connected_host && release_check.is_none())
             { ("Not checked", c.secondary) }
             else { ("Up to date", c.working) };
+        // Keep each device compact. View exposes the full message, including on keyboards
+        // and touch screens where there may be no hover tooltip.
+        let report = step.is_none() && (fault || updating || preparation.is_some());
+        if report {
+            let kind = if fault { ComputerStatus::Failed }
+                else if preparation.is_some_and(|r| r.phase == "prepared") { ComputerStatus::Ready }
+                else { ComputerStatus::Working };
+            computers.add(name, &message, kind, c);
+        }
         // A run names the versions it started from and is going to until it's dismissed.
         let shown_version = step.and_then(|step| step.target.from_version.as_deref()).or(installed.as_deref())
             .map(|version| format!("v{version}"));
@@ -2222,8 +2260,8 @@ pub fn settings_updates_body<S: 'static>(
             .child(col().w_full().gap(2.)
                 .child(row().w_full().gap(7.).items_center()
                     .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
-                    .child(txt(state, super::ui::SETTINGS_LABEL_STRONG, if tone == c.error { c.error } else { c.text })
-                        .min_w(0.).shrink().wrap().role(if tone == c.error { "alert" } else { "status" }).label(state)))
+                    .child(txt(state, super::ui::SETTINGS_LABEL_STRONG, if fault { c.error } else { c.text })
+                        .min_w(0.).shrink().wrap().role(if fault { "alert" } else { "status" }).label(state)))
                 // A run holds this line open and to one line: its steps give errors in full.
                 .children((message != state || step.is_some()).then(|| {
                     let message = match step {
@@ -2232,14 +2270,15 @@ pub fn settings_updates_body<S: 'static>(
                         _ => message.clone(),
                     };
                     let line = txt(&message, META, c.secondary).w_full();
-                    if step.is_some() { line.truncate().help(&message) } else { line.wrap_anywhere() }
+                    if step.is_some() || report { line.truncate().help(&message) } else { line.wrap_anywhere() }
                 })));
         // One width for every set of actions, so replacing them never rewraps the row.
         let mut actions = row().min_w(246.).flex_wrap().gap(6.).items_center().justify_end().self_center();
         // An update leaves its buttons in place, unavailable, until it's over.
         let held = target.is_none() && preparation.is_none() && !read_only
-            && (step.is_some() || status.is_some_and(|view| view.available && view.updating()));
+            && (step.is_some() || status.is_some_and(|view| view.available && (updating || (failed && needs_update))));
         if held {
+            visible_updates += 1;
             actions = actions.child(secondary_button::<S>(key.into(), "Review update", false, true, c, |_| {}));
             if status.is_none_or(|view| view.staging) {
                 actions = actions.child(secondary_button::<S>(format!("{key}-prepare"), "Download only", false, true, c, |_| {}));
@@ -2324,12 +2363,12 @@ pub fn settings_updates_body<S: 'static>(
     let host_target = plan.hosts.iter().find(|t| t.peer.is_none());
     // This desktop runs the host itself: the desktop card above already names this computer and
     // its version, so a second identical card appears only when the host has its own news.
-    let host_news = s.fleet.host_read_error.is_some()
-        || host_target.is_some()
-        || local.is_some_and(|v| v.updating() || v.preparation().is_some() || v.request.as_ref().is_some_and(|r| r.phase == "error"));
-    // A desktop updating with its own host reports both in its card and the run's steps.
+    // A combined run covers both installs. A separate download still needs its own row.
     let combined = s.fleet.run.as_ref().and_then(|run| run.desktop.as_ref()).is_some_and(|desktop| desktop.coordinates_local_host);
-    let show_host = delegated_local || !local_hosted || if combined { host_target.is_some() } else { host_news || in_run(None).is_some() };
+    let host_news = s.fleet.host_read_error.is_some() || in_run(None).is_some()
+        || local.is_some_and(|v| v.updating() || v.request.as_ref().is_some_and(|r| r.phase == "error"));
+    let show_host = delegated_local || !local_hosted || host_target.is_some()
+        || local.is_some_and(|v| v.preparation().is_some()) || (!combined && host_news);
     if show_host {
         let device = render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), host_target, !can_manage)
             .key("updates-host-card");
@@ -2343,15 +2382,38 @@ pub fn settings_updates_body<S: 'static>(
             device.border_sides([1., 0., 0., 0.], super::ui::row_line(c))
         } else { device });
     }
+    let activity = update_activity_row(s, write, c, &computers);
+    if delegated_local {
+        // Without an App card, the device list starts with the progress row.
+        devices = col().w_full().instant_changes().child(activity).child(devices);
+    } else {
+        body = body.child(client_self_update_section(s, write, c, Some(activity), false));
+    }
     if show_host || !s.fleet.peers.is_empty() {
+        // A computer that starts on its own or goes offline leaves the actionable plan.
+        // Keep its place in the page, without adding it back to either bulk request.
+        let several = visible_updates > 1 || computers.steps.len() > 1;
+        let plan_actions = several.then(|| {
+            let locked = plan.count() < 2 || busy || s.update_controls_locked();
+            let plan = plan.clone();
+            row().flex_wrap().gap(8.).items_center()
+                .child(secondary_button("updates-prepare-all".into(), "Download all", false,
+                    locked || !s.can_prepare_fleet(&plan), c, move |root: &mut S| write(root).prepare_fleet(None)))
+                .child(secondary_button("updates-all".into(), "Update all", false,
+                    locked || s.waiting_for_preparation(&plan), c, move |root: &mut S| {
+                        let s = write(root);
+                        if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
+                    }))
+        });
         // Always one short line, so contacting computers or finding updates doesn't move them.
         let note = if s.preparation_request_pending() { "Contacting computers…".to_owned() }
-            else if let Some(run) = s.fleet.run.as_ref().filter(|_| several) { format!("{} computers in this update.", run_steps(run).len()) }
+            else if computers.steps.len() > 1 { format!("{} computers in this update.", computers.steps.len()) }
             else if plan.count() > 1 { format!("{} computers can update.", plan.count()) }
+            else if several && computers.failed { "Check update progress.".to_owned() }
             else if several { "An update is running.".to_owned() }
             else { "Each keeps its own update channel.".to_owned() };
         body = body.child(col().key("updates-machines").w_full().gap(8.)
-            .child(section_heading("Connected computers", Some(&note), plan_actions, c)).child(settings_group(devices, c)));
+            .child(section_heading("Connected computers", Some(&note), plan_actions, c)).child(settings_group(devices.key("updates-device-list"), c)));
     }
     if !delegated_local {
         body = body.children(s.desktop_offer_for_notes()
@@ -2385,7 +2447,7 @@ pub fn settings_updates_body<S: 'static>(
         body = body.child(txt("Reading host update status…", BODY, c.secondary));
     }
 
-    body.children(update_activity(s, write, c))
+    body.children(update_activity(s, write, c, computers))
 }
 
 #[cfg(test)]
@@ -2595,7 +2657,7 @@ mod tests {
         let snapshot = state.desktop_offer_for_notes().unwrap().snapshot.clone().unwrap();
         let mut rt = Runtime::new(
             state,
-            |s: &DesktopSurfacesState, cx| client_self_update_section(s, |s| s, &s.colors(cx.system_dark()), true),
+            |s: &DesktopSurfacesState, cx| client_self_update_section(s, |s| s, &s.colors(cx.system_dark()), None, true),
             (319., 740.),
             Env::new(false, 1.),
         );

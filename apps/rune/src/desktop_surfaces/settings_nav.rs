@@ -374,6 +374,8 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
                 let state = write(root);
                 // An open search or drawer hears Escape itself, wherever focus is.
                 if drawer_open(state, narrow) || searching(state) { return false; }
+                // Rune previews the parent first. Let an edited name handle its own Cancel.
+                if matches!(tx.focused(), Some("settings-owner-name" | "settings-nickname")) { return false; }
                 if state.composer_model_open {
                     state.close_composer_model_picker();
                 } else if !state.escape_settings_sheet() {
@@ -715,30 +717,36 @@ fn settings_content<S: 'static>(
 /// What went wrong, or a note too long for the header, over the foot of the page: it takes no
 /// room from the rows and stays until it's dismissed or the next change replaces it.
 fn alert<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> Option<El> {
+    enum Source { Change, Read, Update, Notice }
     let tab = s.settings_tab;
-    let error = s.settings_error.as_ref().or_else(|| s.settings_read_errors.get(&tab))
-        .or_else(|| s.fleet.feedback.as_ref().filter(|_| tab == SettingsTab::Updates))
-        .filter(|err| !(tab == SettingsTab::Updates && super::fleet::disconnected(err)));
-    let (message, tone) = match error {
-        Some(error) => (error.as_str(), c.error),
-        None => (s.settings_notice.as_deref().filter(|_| header_status(s, narrow).is_none())?, c.secondary),
+    let error = s.settings_error.as_deref().map(|message| (message, Source::Change))
+        .or_else(|| s.settings_read_errors.get(&tab).map(|message| (message.as_str(), Source::Read)))
+        .or_else(|| s.fleet.feedback.as_deref().filter(|_| tab == SettingsTab::Updates).map(|message| (message, Source::Update)))
+        .filter(|(message, _)| !(tab == SettingsTab::Updates && super::fleet::disconnected(message)));
+    let (message, source, tone) = match error {
+        Some((error, source)) => (error, source, c.error),
+        None => (s.settings_notice.as_deref().filter(|_| header_status(s, narrow).is_none())?, Source::Notice, c.secondary),
     };
+    let is_error = !matches!(source, Source::Notice);
     let base = if c.dark { c.raised } else { c.panel };
     Some(row().key("settings-alert").px(12.).py(8.).gap(9.).items_center().radius(10.).continuous_corners()
         .fill(base.mix(tone, 0.06)).border(1., tone.alpha(0.35))
         .shadow(4., 16., c.shadow.alpha(if c.dark { 0.45 } else { 0.14 }))
         .transition(Transition::none())
-        .child(icon(if error.is_some() { &icons::STATUS_WAITING } else { &icons::CHECK }, 14.).color(tone))
+        .child(icon(if is_error { &icons::STATUS_WAITING } else { &icons::CHECK }, 14.).color(tone))
         .child(txt(message, super::ui::SETTINGS_NOTE, c.text).key("settings-alert-text")
-            .role(if error.is_some() { "alert" } else { "status" }).grow(1.).min_w(0.).wrap_anywhere())
+            .role(if is_error { "alert" } else { "status" }).grow(1.).min_w(0.).wrap_anywhere())
         .child(neutral_focus(el(), c).key("settings-alert-dismiss").role("button").label("Dismiss message")
             .size(24., 24.).radius(6.).center().focusable(true).press_on_return().cursor(Cursor::Pointer)
             .hover_fill(c.hover).child(icon(&icons::CLEAR, 12.).color(c.secondary))
             .on_press(move |root: &mut S| {
                 let s = write(root);
-                let shown = s.settings_error.take().or_else(|| s.settings_read_errors.remove(&tab))
-                    .or_else(|| s.fleet.feedback.take().filter(|_| tab == SettingsTab::Updates));
-                if shown.is_none() { s.settings_notice = None; }
+                match source {
+                    Source::Change => s.settings_error = None,
+                    Source::Read => { s.settings_read_errors.remove(&tab); }
+                    Source::Update => s.fleet.feedback = None,
+                    Source::Notice => s.settings_notice = None,
+                }
             })))
 }
 

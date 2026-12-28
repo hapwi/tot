@@ -85,7 +85,7 @@ pub const SETTINGS_NOTE_ON: TextStyle = TextStyle::new(12., 600.).lh(17.);
 
 /// The inset of every row in a group.
 pub const ROW_X: f32 = 16.;
-pub const ROW_Y: f32 = 11.;
+pub const ROW_Y: f32 = 9.;
 /// The inset of a sheet: an open editor or a decision.
 pub const SHEET_PAD: f32 = 18.;
 pub const SETTINGS_RADIUS: f32 = 12.;
@@ -139,7 +139,7 @@ pub fn page_toolbar(note: &str, actions: El, c: &ThemeColors) -> El {
 }
 
 /// The space between two sections of a page.
-pub const SECTION_GAP: f32 = 26.;
+pub const SECTION_GAP: f32 = 20.;
 /// Pulls the list a toolbar controls up under it, against the wider gap between sections.
 pub const TOOLBAR_LIFT: f32 = 10. - SECTION_GAP;
 

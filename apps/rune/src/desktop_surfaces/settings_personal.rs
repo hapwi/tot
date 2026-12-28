@@ -338,7 +338,7 @@ fn identity_row<S: 'static>(
         IdentityField::Assistant => (
             "settings-nickname", "settings-save-nickname", "settings-cancel-nickname", "Assistant name", "What you call Tot.",
             &s.nickname_edit, s.host_prefs.nickname.as_str(), 32,
-            valid_bot_name(&s.nickname_edit.text), s.prefs_writing,
+            valid_bot_name(&s.nickname_edit.text), s.prefs_queue.iter().any(|p| p.nickname.is_some()),
         ),
     };
     let can_write = s.client.scopes().can_write_settings;
@@ -347,6 +347,7 @@ fn identity_row<S: 'static>(
     let ready = active && dirty && valid;
     let input = input_field(key, edit, title, title, c, move |root: &mut S| field.edit(write(root)))
         .py(7.).min_h(32.).disabled(!active)
+        .on_input_change(move |root: &mut S, _| write(root).settings_notice = None)
         .on_submit(move |root: &mut S, _| { if ready { field.save(write(root)); } })
         .on_key_preview(move |root: &mut S, ev, _| {
             if active && dirty && ev.key == Key::Escape {
@@ -375,7 +376,7 @@ fn identity_row<S: 'static>(
     let title = txt(title, LABEL, c.text).w_full();
     if stacked {
         col().w_full().gap(5.)
-            .child(row().w_full().gap(8.).items_center().child(title.grow(1.).w(0.).min_w(0.)).child(actions))
+            .child(row().w_full().gap(8.).items_center().child(title.grow(1.).w(0.).min_w(0.)).child(actions.w(NAME_ACTIONS)))
             .child(row().w_full().child(input)).child(note)
     } else {
         row().w_full().gap(12.).items_center()
@@ -431,10 +432,13 @@ pub fn settings_general_body<S: 'static>(
     let instructions_len = s.instructions_edit.text.chars().count();
     let valid = instructions_len <= 6000;
     let dirty = s.instructions_edit.text != s.host_prefs.custom_instructions;
-    let ready = can_write && !s.prefs_writing && dirty && valid;
+    let saving = s.prefs_queue.iter().any(|p| p.custom_instructions.is_some());
+    let editable = can_write && dirty && !saving;
+    let ready = editable && valid;
     let field = text_input(&s.instructions_edit, BODY).no_focus_ring()
-        .key("settings-instructions").w_full().px(ROW_X).py(ROW_Y).color(c.text)
-        .label("Custom instructions").disabled(!can_write || s.prefs_writing)
+        .key("settings-instructions").w_full().px(ROW_X).color(c.text)
+        .label("Custom instructions").disabled(!can_write || saving)
+        .on_input_change(move |root: &mut S, _| write(root).settings_notice = None)
         .placeholder("Lead with the result, then explain the tradeoffs.", c.muted)
         .on_edit(move |root: &mut S| &mut write(root).instructions_edit)
         .on_key_preview(move |root: &mut S, ev, _| {
@@ -449,11 +453,9 @@ pub fn settings_general_body<S: 'static>(
         6001 => "Remove 1 character to save.".into(),
         over => format!("Remove {} characters to save.", over - 6000),
     };
-    let saving = s.prefs_writing && dirty;
-    let editable = can_write && dirty && !s.prefs_writing;
     let editor = settings_group(col()
-        // As tall as it gets from the start: longer instructions scroll inside it.
-        .child(super::ui::text_box(field, BODY, 6, 6))
+        // Keep five complete lines visible as the draft scrolls, with the actions fixed below.
+        .child(col().w_full().py(ROW_Y).child(super::ui::text_box(field, BODY, 5, 5)))
         .child(draft_footer(
             draft_hint(if saving { "Saving…" } else { &count }, !valid, c),
             Some(secondary_button(

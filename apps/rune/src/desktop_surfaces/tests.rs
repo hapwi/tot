@@ -1938,8 +1938,8 @@ fn pending_theme_changes_survive_navigation_and_save_in_order() {
     s.request_settings_load();
     s.apply_appearance_change(Some(AppearanceMode::Light), None, None);
     assert_eq!(s.appearance.effective().mode, AppearanceMode::Light);
-    assert_eq!(s.prefs_queue.len(), 1);
-    assert_eq!(s.prefs_queue[0].0.theme.as_deref(), Some("light"));
+    let order: Vec<_> = s.prefs_queue.iter().map(|p| p.theme.as_deref()).collect();
+    assert_eq!(order, [Some("dark"), Some("light")]);
     assert!(s.settings_load.take().is_none());
 }
 
@@ -2275,7 +2275,9 @@ fn workspace_project_reentry_revalidates_expired_and_missing_profiles_without_lo
         loop {
             surfaces.poll(-1.);
             assert!(std::time::Instant::now() < deadline, "mock project request timed out");
-            if !surfaces.mutation.is_pending() && !surfaces.projects_load.is_pending() {
+            // Latest stops being pending as soon as the response lands. Apply it
+            // before checking the profile, including any follow-up read it starts.
+            if !surfaces.mutation.is_pending() && !surfaces.projects_load.is_pending() && !surfaces.poll(-1.) {
                 break;
             }
             thread::sleep(Duration::from_millis(5));
@@ -3507,7 +3509,7 @@ fn personal_dialog_name_and_instruction_drafts_cancel_at_wide_and_compact_sizes(
         assert_eq!(rt.state.surfaces.nickname_edit.text, rt.state.surfaces.host_prefs.nickname);
         assert_eq!(rt.state.surfaces.instructions_edit.text, rt.state.surfaces.host_prefs.custom_instructions);
         assert!(!rt.state.surfaces.owner_save.is_pending());
-        assert!(!rt.state.surfaces.prefs_writing);
+        assert!(rt.state.surfaces.prefs_queue.is_empty());
     }
 }
 
@@ -3646,6 +3648,36 @@ fn personal_dialog_memory_retries_a_rejected_edit_and_protects_forget() {
 }
 
 #[test]
+fn settings_refresh_keeps_selections_and_drafts_while_clean_fields_follow_the_host() {
+    let mut s = populated_settings();
+    let mut snapshot = HostSettingsSnapshot {
+        owner_name: Some("Avery".into()),
+        preferences: HostPreferences {
+            nickname: "Studio".into(), custom_instructions: "Be brief".into(),
+            ..HostPreferences::default()
+        },
+        ..HostSettingsSnapshot::default()
+    };
+    s.apply_host_snapshot(snapshot.clone());
+    for field in [&mut s.owner_name_edit, &mut s.nickname_edit, &mut s.instructions_edit] {
+        field.anchor = 1;
+        field.focus = 3;
+    }
+    s.apply_host_snapshot(snapshot.clone());
+    for field in [&s.owner_name_edit, &s.nickname_edit, &s.instructions_edit] {
+        assert_eq!((field.anchor, field.focus), (1, 3), "a background refresh moved the selection");
+    }
+    s.instructions_edit = TextEdit::new("Keep this draft");
+    snapshot.owner_name = Some("Alex".into());
+    snapshot.preferences.nickname = "Tot".into();
+    snapshot.preferences.custom_instructions = "Changed elsewhere".into();
+    s.apply_host_snapshot(snapshot);
+    assert_eq!(s.owner_name_edit.text, "Alex");
+    assert_eq!(s.nickname_edit.text, "Tot");
+    assert_eq!(s.instructions_edit.text, "Keep this draft");
+}
+
+#[test]
 fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_host() {
     let profile = Arc::new(std::sync::Mutex::new("Alex".to_owned()));
     let preferences = Arc::new(std::sync::Mutex::new(serde_json::json!({
@@ -3653,6 +3685,8 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
         "detailedReplies":false, "progressUpdates":true, "promptSuggestions":true,
         "customInstructions":""
     })));
+    let reject_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reject = reject_next.clone();
     let profile_backend = profile.clone();
     let preferences_backend = preferences.clone();
     let (origin, server) = spawn_disposable_http(move |method, path, body| {
@@ -3664,6 +3698,9 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
             }
             ("GET", "/api/profile/name") => (200, serde_json::json!({"name":*profile_backend.lock().unwrap()}).to_string()),
             ("POST", "/api/preferences") => {
+                if reject.swap(false, Ordering::SeqCst) {
+                    return (409, r#"{"error":"Retry this change."}"#.into());
+                }
                 let patch: Value = serde_json::from_str(body).unwrap();
                 preferences_backend.lock().unwrap().as_object_mut().unwrap()
                     .extend(patch.as_object().unwrap().clone());
@@ -3681,27 +3718,58 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
     s.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
     s.owner_name_saved = Some("Alex".into());
     s.owner_name_edit = TextEdit::new("Alex Rivera");
+    // A refresh already in progress must not put the old name back after Save.
+    let (release, waiting) = std::sync::mpsc::channel();
+    s.settings_load.request((), move |_| {
+        let _ = waiting.recv();
+        Ok(HostSettingsSnapshot { owner_name: Some("Alex".into()), ..Default::default() })
+    });
     let mut rt = personal_dialog_rt(s, 1100.);
     personal_dialog_click(&mut rt, "settings-save-owner-name");
     personal_dialog_settle(&mut rt, |s| s.owner_name_saved.as_deref() == Some("Alex Rivera"));
     assert_eq!(&*profile.lock().unwrap(), "Alex Rivera");
-    rt.update(|s, _| s.surfaces.nickname_edit = TextEdit::new("Studio Tot"));
+    let _ = release.send(());
+    personal_dialog_settle(&mut rt, |s| !s.settings_load.is_pending());
+    rt.update(|s, _| { s.surfaces.poll(0.); });
+    assert_eq!(rt.state.surfaces.owner_name_edit.text, "Alex Rivera");
+
+    let retry_text = |rt: &mut Runtime<HarnessState>, key: &str| {
+        reject_next.store(true, Ordering::SeqCst);
+        personal_dialog_click(rt, key);
+        if key == "settings-save-nickname" {
+            // A later successful switch must not confirm the rejected name.
+            personal_dialog_click(rt, "settings-detailed-replies");
+            assert_eq!(rt.state.surfaces.prefs_queue.len(), 2);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("settings-save-instructions") && e.focusable),
+                "saving the name and a switch must leave unrelated draft actions alone");
+        }
+        personal_dialog_settle(rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
+        rt.update(|s, _| { s.surfaces.poll(0.); });
+        rt.frame(0.);
+        assert!(rt.state.surfaces.settings_error.is_some());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && e.focusable),
+            "a rejected edit must still have a Save action");
+        personal_dialog_click(rt, key);
+        personal_dialog_settle(rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
+        assert!(rt.state.surfaces.settings_error.is_none());
+    };
+    rt.update(|s, _| {
+        s.surfaces.nickname_edit = TextEdit::new("Studio Tot");
+        s.surfaces.instructions_edit = TextEdit::new("Start with the result.");
+    });
     rt.frame(1. / 60.);
-    personal_dialog_click(&mut rt, "settings-save-nickname");
-    personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+    retry_text(&mut rt, "settings-save-nickname");
     assert_eq!(preferences.lock().unwrap()["nickname"], "Studio Tot");
-    rt.update(|s, _| s.surfaces.instructions_edit = TextEdit::new("Start with the result."));
-    rt.frame(1. / 60.);
-    personal_dialog_click(&mut rt, "settings-save-instructions");
-    personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+    assert_eq!(preferences.lock().unwrap()["detailedReplies"], true);
+
+    retry_text(&mut rt, "settings-save-instructions");
     assert_eq!(preferences.lock().unwrap()["customInstructions"], "Start with the result.");
     for (key, wire, expected) in [
-        ("settings-detailed-replies", "detailedReplies", true),
         ("settings-progress-updates", "progressUpdates", false),
         ("settings-prompt-suggestions", "promptSuggestions", false),
     ] {
         personal_dialog_click(&mut rt, key);
-        personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+        personal_dialog_settle(&mut rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
         assert_eq!(preferences.lock().unwrap()[wire], expected);
     }
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();

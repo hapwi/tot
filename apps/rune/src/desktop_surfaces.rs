@@ -290,10 +290,10 @@ pub struct DesktopSurfacesState {
 
     // Async slots
     pub(crate) settings_load: Latest<Result<HostSettingsSnapshot, String>>,
-    prefs_writing: bool,
     prefs_save_error: Option<String>,
-    prefs_queue: std::collections::VecDeque<(PreferencesPatch, HostPreferences)>,
-    pub(crate) prefs_save: Latest<Result<(HostPreferences, bool), String>>,
+    // The front is in flight. A field is busy only while its own patch is in the queue.
+    prefs_queue: std::collections::VecDeque<PreferencesPatch>,
+    prefs_save: Latest<Result<(), String>>,
     pub(crate) owner_save: Latest<Result<Option<String>, String>>,
     pub(crate) usage_load: ForegroundRead<Result<UsageLimitsSnapshot, String>>,
     pub(crate) usage_action: Latest<Result<String, String>>,
@@ -526,7 +526,6 @@ impl DesktopSurfacesState {
             usage_error: None,
             usage_notice: None,
             settings_load: Latest::default(),
-            prefs_writing: false,
             prefs_save_error: None,
             prefs_queue: Default::default(),
             prefs_save: Latest::default(),
@@ -901,41 +900,50 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
-        if let Some(result) = self.prefs_save.take() {
-            self.prefs_writing = false;
-            if let Err(error) = &result { self.prefs_save_error.get_or_insert_with(|| error.clone()); }
-            if let Some((patch, expected)) = self.prefs_queue.pop_front() {
-                self.start_prefs_save(patch, expected);
-                self.settings_error = self.prefs_save_error.clone();
-            } else if let Some(error) = &self.prefs_save_error {
-                self.settings_error = Some(error.clone());
-                self.settings_notice = None;
+        if let Some(result) = self.prefs_save.take() && let Some(saved) = self.prefs_queue.pop_front() {
+            // Switches preview immediately. Cancel and retry need the last confirmed
+            // text until the host accepts that field's own change.
+            let synced_appearance = saved.theme.is_some() || saved.motion.is_some();
+            let notice = if saved.nickname.is_some() { "Saved assistant name." }
+                else if saved.custom_instructions.is_some() { "Saved instructions." }
+                else if saved.hapstack.is_some() { "Saved to host." }
+                else { "Saved reply settings." };
+            if let Err(error) = result {
+                self.prefs_save_error.get_or_insert(error);
             } else {
-                match result {
-                    Ok((saved, synced_appearance)) => {
-                        self.host_prefs = saved.clone();
-                        self.appearance.remember_host(saved.appearance);
-                        self.settings_error = None;
-                        if synced_appearance {
-                            self.appearance_toast_until = Some(now + 3.5);
-                            self.settings_notice = None;
-                        } else { self.settings_notice = Some("Saved to host.".into()); }
+                if let Some(name) = saved.nickname {
+                    if self.nickname_edit.text != name && self.nickname_edit.text.trim() == name {
+                        self.nickname_edit = TextEdit::new(&name);
                     }
-                    Err(error) => {
-                        self.settings_error = Some(error);
-                        self.settings_notice = None;
-                    }
+                    self.host_prefs.nickname = name;
                 }
+                if let Some(text) = saved.custom_instructions { self.host_prefs.custom_instructions = text; }
             }
-            if !self.prefs_writing { self.request_settings_load(); }
+            self.settings_error = self.prefs_save_error.clone();
+            if self.prefs_queue.is_empty() {
+                self.settings_notice = None;
+                if self.prefs_save_error.is_none() {
+                    self.appearance.remember_host(self.host_prefs.appearance.clone());
+                    if synced_appearance { self.appearance_toast_until = Some(now + 3.5); }
+                    else { self.settings_notice = Some(notice.into()); }
+                }
+                self.request_settings_load();
+            } else {
+                self.start_prefs_save();
+            }
             changed = true;
         }
 
         if let Some(result) = self.owner_save.take() {
             match result {
                 Ok(name) => {
-                    self.owner_name_saved = name.clone();
-                    self.owner_name_edit = TextEdit::new(name.as_deref().unwrap_or(""));
+                    let saved = name.as_deref().unwrap_or("");
+                    if self.owner_name_edit.text != saved {
+                        self.owner_name_edit = TextEdit::new(saved);
+                    }
+                    self.owner_name_saved = name;
+                    // Discard any refresh started before the host accepted this name.
+                    self.settings_load.cancel();
                     self.settings_error = None;
                     self.settings_notice = Some("Saved your name.".into());
                 }
@@ -1646,11 +1654,14 @@ impl DesktopSurfacesState {
     }
 
     fn apply_host_snapshot(&mut self, snapshot: HostSettingsSnapshot) {
-        let owner_dirty = self.owner_name_edit.text.trim()
-            != self.owner_name_saved.as_deref().unwrap_or("").trim();
-        let nickname_dirty = self.nickname_edit.text.trim() != self.host_prefs.nickname.trim();
-        let instructions_dirty =
-            self.instructions_edit.text != self.host_prefs.custom_instructions;
+        // An unchanged read must keep the selection, undo history and any
+        // composition in progress. Only replace a clean field that changed remotely.
+        let update_owner = self.owner_name_saved != snapshot.owner_name
+            && self.owner_name_edit.text.trim() == self.owner_name_saved.as_deref().unwrap_or("").trim();
+        let update_nickname = self.host_prefs.nickname != snapshot.preferences.nickname
+            && self.nickname_edit.text.trim() == self.host_prefs.nickname.trim();
+        let update_instructions = self.host_prefs.custom_instructions != snapshot.preferences.custom_instructions
+            && self.instructions_edit.text == self.host_prefs.custom_instructions;
 
         self.appearance
             .remember_host(snapshot.preferences.appearance.clone());
@@ -1659,13 +1670,13 @@ impl DesktopSurfacesState {
         self.host_version = snapshot.host_version;
         self.hapstack = snapshot.hapstack;
 
-        if !owner_dirty {
+        if update_owner {
             self.owner_name_edit = TextEdit::new(self.owner_name_saved.as_deref().unwrap_or(""));
         }
-        if !nickname_dirty {
+        if update_nickname {
             self.nickname_edit = TextEdit::new(&self.host_prefs.nickname);
         }
-        if !instructions_dirty {
+        if update_instructions {
             self.instructions_edit = TextEdit::new(&self.host_prefs.custom_instructions);
         }
     }
@@ -1675,7 +1686,7 @@ impl DesktopSurfacesState {
     // -----------------------------------------------------------------------
 
     pub(crate) fn request_settings_load(&mut self) {
-        if self.prefs_writing { return; }
+        if !self.prefs_queue.is_empty() { return; }
         let client = self.client.clone();
         self.settings_load
             .request((), move |_| client.fetch_settings());
@@ -1871,9 +1882,7 @@ impl DesktopSurfacesState {
             return;
         }
 
-        let mut updated = self.host_prefs.clone();
-        updated.appearance = next.clone();
-        self.host_prefs = updated.clone();
+        self.host_prefs.appearance = next.clone();
         self.appearance.sync_host(next.clone());
         let patch = PreferencesPatch {
             theme: Some(next.mode.as_wire().to_owned()),
@@ -1881,7 +1890,7 @@ impl DesktopSurfacesState {
             dark_palette: Some(next.palettes.dark),
             ..PreferencesPatch::default()
         };
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_motion(&mut self) {
@@ -1890,14 +1899,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.motion = !updated.motion;
+        self.host_prefs.motion = !self.host_prefs.motion;
         let patch = PreferencesPatch {
-            motion: Some(updated.motion),
+            motion: Some(self.host_prefs.motion),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_detailed_replies(&mut self) {
@@ -1906,14 +1913,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.detailed_replies = !updated.detailed_replies;
+        self.host_prefs.detailed_replies = !self.host_prefs.detailed_replies;
         let patch = PreferencesPatch {
-            detailed_replies: Some(updated.detailed_replies),
+            detailed_replies: Some(self.host_prefs.detailed_replies),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_progress_updates(&mut self) {
@@ -1922,14 +1927,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.progress_updates = !updated.progress_updates;
+        self.host_prefs.progress_updates = !self.host_prefs.progress_updates;
         let patch = PreferencesPatch {
-            progress_updates: Some(updated.progress_updates),
+            progress_updates: Some(self.host_prefs.progress_updates),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_prompt_suggestions(&mut self) {
@@ -1938,14 +1941,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.prompt_suggestions = !updated.prompt_suggestions;
+        self.host_prefs.prompt_suggestions = !self.host_prefs.prompt_suggestions;
         let patch = PreferencesPatch {
-            prompt_suggestions: Some(updated.prompt_suggestions),
+            prompt_suggestions: Some(self.host_prefs.prompt_suggestions),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_hapstack(&mut self) {
@@ -1954,14 +1955,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.hapstack = !updated.hapstack;
+        self.host_prefs.hapstack = !self.host_prefs.hapstack;
         let patch = PreferencesPatch {
-            hapstack: Some(updated.hapstack),
+            hapstack: Some(self.host_prefs.hapstack),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn trigger_hapstack_check(&mut self) {
@@ -2012,14 +2011,11 @@ impl DesktopSurfacesState {
             self.settings_error = Some("Choose a name of 1 to 32 characters.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.nickname = next.clone();
         let patch = PreferencesPatch {
             nickname: Some(next),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn save_instructions_edit(&mut self) {
@@ -2034,38 +2030,28 @@ impl DesktopSurfacesState {
                 Some("Custom instructions must be at most 6,000 characters.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.custom_instructions = next.clone();
         let patch = PreferencesPatch {
             custom_instructions: Some(next),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
-    fn dispatch_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
-        if !self.prefs_writing { self.prefs_save_error = None; }
+    fn dispatch_prefs_save(&mut self, patch: PreferencesPatch) {
+        if self.prefs_queue.is_empty() { self.prefs_save_error = None; }
         self.settings_error = self.prefs_save_error.clone();
         let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
         self.appearance_toast_until = None;
         self.settings_notice = (!synced_appearance).then(|| "Saving…".into());
         self.settings_load.cancel();
-        if self.prefs_writing {
-            self.prefs_queue.push_back((patch, expected));
-        } else {
-            self.start_prefs_save(patch, expected);
-        }
+        self.prefs_queue.push_back(patch);
+        if self.prefs_queue.len() == 1 { self.start_prefs_save(); }
     }
 
-    fn start_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
-        self.prefs_writing = true;
-        let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
+    fn start_prefs_save(&mut self) {
+        let Some(patch) = self.prefs_queue.front().cloned() else { return };
         let client = self.client.clone();
-        self.prefs_save.request((), move |_| {
-            client.save_preferences(&patch)?;
-            Ok((expected, synced_appearance))
-        });
+        self.prefs_save.request((), move |_| client.save_preferences(&patch));
     }
 
     // -----------------------------------------------------------------------

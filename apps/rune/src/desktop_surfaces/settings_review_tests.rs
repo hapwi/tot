@@ -234,10 +234,11 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                             "{width} {tab:?}: {:?} has no name", e.key);
                     }
                 }
-                for shot in ["search", "mcp", "project", "pairing", "edit", "provider", "persona", "forget", "error"] {
+                for shot in ["search", "mcp", "project", "pairing", "edit", "saved", "provider", "persona", "forget", "error"] {
                     rt.update(|s, tx| {
                         tx.instant();
                         let s = &mut s.surfaces;
+                        s.settings_notice = None;
                         match shot {
                             "search" => {
                                 s.settings_tab = SettingsTab::Providers;
@@ -262,7 +263,11 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                                 s.pairing_panel_open = false;
                                 s.settings_tab = SettingsTab::General;
                                 s.owner_name_edit = rune::TextEdit::new("Avery Lee");
-                                s.settings_notice = Some("Saved to host.".into());
+                                tx.focus("settings-owner-name", false);
+                            }
+                            "saved" => {
+                                s.owner_name_saved = Some(s.owner_name_edit.text.clone());
+                                s.settings_notice = Some("Saved your name.".into());
                             }
                             "provider" => {
                                 s.settings_tab = SettingsTab::Providers;
@@ -279,7 +284,6 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                             }
                             "error" => {
                                 s.settings_tab = SettingsTab::Appearance;
-                                s.settings_notice = None;
                                 s.settings_error = Some("The host didn’t accept the change. Check the connection, then try again.".into());
                             }
                             _ => {
@@ -468,9 +472,7 @@ fn assert_still(before: &Places, rt: &Runtime<State>, at: &str) {
         let same: Vec<_> = now.iter().filter(|(name, _)| name == key).map(|(_, place)| place).collect();
         // Words may change where they stand; what follows them is checked by its own place.
         assert!(!same.is_empty() || key.starts_with('“'), "{at}: {key} went away");
-        // A word's box may take less of its line; the word itself still starts where it did.
-        let width = |i: usize| i == 2 && key.starts_with('“');
-        assert!(same.is_empty() || same.iter().any(|place| (0..4).all(|i| width(i) || (rect[i] - place[i]).abs() < 0.6)),
+        assert!(same.is_empty() || same.iter().any(|place| rect.iter().zip(**place).all(|(a, b)| (a - b).abs() < 0.6)),
             "{at}: {key} moved from {rect:?} to {same:?}");
     }
 }
@@ -592,7 +594,9 @@ fn names_and_instructions_stay_put_from_the_first_key_to_the_answer() {
             ("settings-nickname", "settings-save-nickname", "settings-cancel-nickname")] {
             crate::tests::press(&mut rt, field);
             assert_still(&idle, &rt, &format!("{field} focused at {size:?}"));
+            rt.update(|s, _| s.surfaces.settings_notice = Some("Saved to host.".into()));
             text(&mut rt, "x");
+            assert!(rt.state.surfaces.settings_notice.is_none(), "a fresh edit must not look saved");
             assert!(shown(&rt, save) && shown(&rt, cancel), "{field} at {size:?}");
             assert_still(&idle, &rt, &format!("{field} edited at {size:?}"));
             text(&mut rt, &"y".repeat(81));
@@ -660,6 +664,26 @@ fn hold_requests(s: &mut DesktopSurfacesState) -> Vec<std::sync::mpsc::Sender<()
     }
     hold!(mutation, memory_load, projects_load, personas_load, routines_load, providers_load, lead_model_load, plugins_load, apps_load, host_devices_load);
     held
+}
+
+#[test]
+fn dismissing_a_notice_only_clears_the_message_on_screen() {
+    let mut rt = open((900., 700.), true, FULL_CONTROL_SCOPES);
+    let update = "A newer version is available. Review it before installing.";
+    rt.update(|s, _| {
+        s.surfaces.fleet.feedback = Some(update.into());
+        s.surfaces.settings_notice = Some(LONG_ERROR.into());
+    });
+    settle(&mut rt);
+    crate::tests::press(&mut rt, "settings-alert-dismiss");
+    assert!(rt.state.surfaces.settings_notice.is_none());
+    assert_eq!(rt.state.surfaces.fleet.feedback.as_deref(), Some(update));
+
+    rt.update(|s, _| s.surfaces.settings_tab = SettingsTab::Updates);
+    settle(&mut rt);
+    assert_error_reads(&rt, update, "Updates");
+    crate::tests::press(&mut rt, "settings-alert-dismiss");
+    assert!(rt.state.surfaces.fleet.feedback.is_none());
 }
 
 #[test]
@@ -761,6 +785,34 @@ fn editors_and_questions_open_over_a_page_that_stays_put() {
             assert_still(&idle, &rt, &format!("{at}, closed"));
         });
     });
+}
+
+#[test]
+fn escape_cancels_only_the_focused_name_before_dismissing_settings() {
+    use rune::{Key, KeyEvent, Mods};
+    for size in [(1360., 860.), (900., 700.), (390., 844.)] {
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| s.surfaces.instructions_edit = TextEdit::new("Unrelated draft"));
+        settle(&mut rt);
+        for key in ["settings-owner-name", "settings-nickname"] {
+            crate::tests::press(&mut rt, key);
+            rt.key(KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+            settle(&mut rt);
+            let s = &rt.state.surfaces;
+            assert!(s.owner_name_edit.text != "Avery" || s.nickname_edit.text != "Tot");
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            settle(&mut rt);
+            let s = &rt.state.surfaces;
+            assert!(s.is_open(), "Escape closed Settings at {size:?} in {key}");
+            assert_eq!(s.owner_name_edit.text, "Avery");
+            assert_eq!(s.nickname_edit.text, "Tot");
+            assert_eq!(s.instructions_edit.text, "Unrelated draft");
+            assert!(!s.owner_save.is_pending() && s.prefs_queue.is_empty());
+        }
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        settle(&mut rt);
+        assert!(!rt.state.surfaces.is_open(), "Escape on a clean name at {size:?}");
+    }
 }
 
 #[test]
@@ -1196,8 +1248,89 @@ fn host_progress_outside_a_run_moves_nothing() {
             settle(&mut rt);
             assert_still(&idle, &rt, &at);
             assert_apart(&rt, &at);
+            assert_ne!(element(&rt, "updates-activity-status").text.as_deref(), Some("No update running"), "{at}");
+        }
+
+        // A single computer can update without a fleet run. An error belongs to the same
+        // progress view, in full, regardless of how narrow its row is.
+        for read_error in [false, true] {
+            rt.update(|s, _| {
+                let s = &mut s.surfaces;
+                s.updates_data.as_mut().unwrap().host_update.as_mut().unwrap().request =
+                    (!read_error).then(|| from_value(json!({"id":"r", "version":"1.15.0", "phase":"error", "error":LONG_ERROR})).unwrap());
+                s.fleet.host_read_error = read_error.then(|| LONG_ERROR.to_owned());
+            });
+            let at = format!("read error {read_error}, delegated {delegated}, at {size:?}");
+            settle(&mut rt);
+            assert_still(&idle, &rt, &at);
+            assert_apart(&rt, &at);
+            assert!(element(&rt, "updates-activity-view").focusable, "{at}");
+            rt.update(|_, tx| tx.focus("updates-activity-view", true));
+            settle(&mut rt);
+            rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+            settle(&mut rt);
+            assert_eq!(rt.presented_focus_key(), Some("updates-activity-title"), "{at}");
+            assert!(rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some(LONG_ERROR)
+                && !e.text_cut && e.visible == e.rect), "{at}");
+            rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 0.));
+            settle(&mut rt);
         }
     }); });
+}
+
+#[test]
+fn standalone_desktop_progress_and_retry_leave_the_page_in_place() {
+    use self_update::{ClientUpdatePhase, DownloadStage, ErrorContext};
+    let ClientUpdatePhase::Available { offer, .. } = offered_desktop() else { unreachable!() };
+    for size in [(900., 700.), (390., 844.), (320., 640.)] {
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| { offer_updates(&mut s.surfaces); finish_loads(&mut s.surfaces); });
+        settle(&mut rt);
+        let before = ["client-updates-card", "updates-activity-row", "updates-host-card", "update-peer-h2", "updates-recovery-toggle"]
+            .map(|key| (key.to_owned(), element(&rt, key).rect)).to_vec();
+        for (phase, expected) in [
+            (ClientUpdatePhase::Downloading { offer: offer.clone(), progress: 42, stage: DownloadStage::Downloading }, "Update in progress"),
+            (ClientUpdatePhase::Error { context: ErrorContext::Download, message: LONG_ERROR.to_owned(),
+                retained_offer: Some(offer.clone()), retained_staged: None }, "Update needs attention")
+        ] {
+            rt.update(|s, _| s.surfaces.client_update_phase = phase);
+            settle(&mut rt);
+            assert_still(&before, &rt, &format!("{expected} at {size:?}"));
+            assert_eq!(element(&rt, "updates-activity-status").text.as_deref(), Some(expected));
+            assert!(element(&rt, "updates-activity-view").focusable);
+        }
+        assert!(element(&rt, "client-updates-retry-download").focusable);
+        assert!(rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some(LONG_ERROR) && !e.text_cut));
+    }
+}
+
+#[test]
+fn a_separate_host_download_keeps_its_row_during_a_combined_desktop_update() {
+    for size in [(900., 700.), (320., 640.)] {
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| {
+            let s = &mut s.surfaces;
+            offer_updates(s);
+            finish_loads(s);
+            s.fleet.coordinates_local_host_override = Some(true);
+            s.updates_data.as_mut().unwrap().host_update.as_mut().unwrap().request = read(json!({
+                "id": "r", "version": "1.15.0", "phase": "prepared"
+            }));
+        });
+        settle(&mut rt);
+        let before = ["updates-host-card", "updates-start-host-cancel-prepare", "update-peer-h2", "updates-recovery-toggle"]
+            .map(|key| (key.to_owned(), element(&rt, key).rect)).to_vec();
+        rt.update(|s, _| {
+            s.surfaces.fleet.run = read(json!({
+                "id":"combined", "origin":"http://127.0.0.1:1", "instance_id":"studio", "started_at_ms":0,
+                "desktop": { "version":"1.15.0", "coordinates_local_host":true, "status":"Starting", "started_at_ms":0 }
+            }));
+        });
+        settle(&mut rt);
+        assert!(rt.state.surfaces.fleet.run.is_some());
+        assert_still(&before, &rt, &format!("combined update at {size:?}"));
+        assert!(!element(&rt, "updates-start-host-cancel-prepare").focusable);
+    }
 }
 
 fn shown_text(rt: &Runtime<State>, text: &str) -> bool {
