@@ -10,13 +10,26 @@ pub fn active_transaction(db: u64) -> bool {
 // table and generated columns must be computed by the destination.
 pub struct TransferTable { pub name: str, pub sql: str, pub columns: Vec<str> }
 
+// Read-only admission accepts SQLite pointer maps and planner statistics.
+// Blood writers need a fresh layout without either of those SQLite internals.
+pub fn needs_repack(source: u64) -> bool {
+    let .Ok(held) = claim_db(source) else { return true }
+    defer put_db(move held)
+    if held.data[0].db.session.pager.snap.head.rest.largest_root != 0 { return true }
+    let .Some(cat) = held.data[0].db.session.catalog else { return true }
+    for t in cat.schema.tables {
+        if t.name=="sqlite_stat1" || t.name=="sqlite_stat4" { return true }
+    }
+    false
+}
+
 pub fn transfer_tables(source: u64) -> Option<Vec<TransferTable>> {
     let .Ok(held) = claim_db(source) else { return .None }
     defer put_db(move held)
     let .Some(cat) = held.data[0].db.session.catalog else { return .None }
     let out: Vec<TransferTable> = []
     for t in cat.schema.tables {
-        if t.name=="sqlite_sequence" || fts_is_shadow(cat.schema,t.name) { continue }
+        if t.name=="sqlite_sequence" || t.name=="sqlite_stat1" || t.name=="sqlite_stat4" || fts_is_shadow(cat.schema,t.name) { continue }
         let cols: Vec<str> = []
         if !t.without_rowid && t.rowid_alias is .None {
             let alias = for name in ["_rowid_","rowid","oid"] {
@@ -33,6 +46,10 @@ pub fn transfer_tables(source: u64) -> Option<Vec<TransferTable>> {
     // External content is read from its backing table even if the old
     // installation has an empty index. Re-inserting it rebuilds that index.
     for ft in cat.schema.fts {
+        if ft.name=="tot_message_search" && ft.content is .ContentlessDelete && ft.tokenizer.trigram {
+            out.push(TransferTable { name:ft.name.clone(), sql:ft.sql.clone(), columns:[] })
+            continue
+        }
         if ft.content is .Contentless | .ContentlessDelete { return .None }
         let cols: Vec<str> = ["rowid"]
         for col in ft.cols { cols.push(col.clone()) }

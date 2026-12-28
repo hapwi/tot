@@ -12,7 +12,17 @@ priv fn copy_snapshot(mut db: Database, path: str) needs { std.sys.Fs } fails { 
     errdefer { let _ = try std.sys.Fs.remove(path) }
     defer std.sys.Fs.close_quiet(move fd)
     let pages = page_count(db.session.pager)
+    let geometry = db.session.pager.pool.geometry
+    let reserved = lock_page(geometry)
     for pg in 1..(pages+1) {
+        // SQLite reserves the page containing the 1 GiB lock byte. The pager
+        // rejects reads there, but later pages must keep their file offsets.
+        if pg == reserved {
+            let padding = std.bytes.Bytes.new()
+            padding.resize(geometry.size, 0)
+            std.sys.Fs.write_all(fd,padding.view_of())?
+            continue
+        }
         let token = fetch(mut db.session.pager,PageId { raw: pg.to_u32() },.Committed,.Scan)?
         let bytes = page_view(db.session.pager,token)?
         if pg==1 && bytes[18]==2 && bytes[19]==2 {

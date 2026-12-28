@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed upgrades for large conversation histories and older databases that use incremental vacuum. Older attachments are preserved, including private copies when a project delivery cannot be verified. Update backups now handle databases larger than 1 GiB.
+
 - Desktop updates show a compact status and automatically continue supported active turns when the host restarts.
 
 - Latest updates for Mac and Linux can now publish as soon as each platform passes verification.

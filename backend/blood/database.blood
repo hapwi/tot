@@ -9,6 +9,7 @@ shareable service SQLite {
     fn backup(source: u64, target: str) -> i32;
     fn temporary(db: u64) -> u64;
     fn in_transaction(db: u64) -> bool;
+    fn needs_repack(db: u64) -> bool;
     fn tables(db: u64) -> Option<Vec<bsqlite.TransferTable>>;
     fn transfer(source: u64, target: u64) -> i32;
     fn changes(db: u64) -> Option<bsqlite.ChangeCounts>;
@@ -60,6 +61,7 @@ layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     }
     fn temporary(db: u64) -> u64 { bsqlite.temporary(db,true) }
     fn in_transaction(db: u64) -> bool { bsqlite.active_transaction(db) }
+    fn needs_repack(db: u64) -> bool { bsqlite.needs_repack(db) }
     fn tables(db: u64) -> Option<Vec<bsqlite.TransferTable>> { bsqlite.transfer_tables(db) }
     fn transfer(source: u64, target: u64) -> i32 { db_status(bsqlite.transfer_row(source,target)) }
     fn changes(db: u64) -> Option<bsqlite.ChangeCounts> { bsqlite.watch_changes(db) }

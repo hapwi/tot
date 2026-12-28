@@ -133,17 +133,32 @@ priv fn adopt_conversations(host: Tx, tx: Tx, environment: str) needs { SQLite }
             WHERE r.payload_json->>'userMessageId' IS NOT NULL"#,[])?
     }
     // Project conversations were found through these settings alone.
-    let bots = statement(host,r#"SELECT substr(b.key,length('project-bot-thread:')+1),b.value->>'$',p.value->>'$' FROM settings b
-        JOIN settings p ON p.key='act-as-thread-project:'||substr(b.key,length('project-bot-thread:')+1)
-        WHERE b.key GLOB 'project-bot-thread:*' AND json_type(b.value)='text' AND json_type(p.value)='text'
-        UNION ALL SELECT t.value,substr(l.key,length('act-as-threads:')+1),p.value->>'$' FROM settings l,json_each(l.value) t
-        JOIN settings p ON p.key='act-as-thread-project:'||t.value
-        WHERE l.key GLOB 'act-as-threads:*' AND json_type(l.value)='array' AND t.value GLOB 'tot-persona:*' AND json_type(p.value)='text'"#,[])?
-    defer { let _ = SQLite.finish(bots) }
-    while next_row(bots)? {
-        let thread = column(bots,0)?
-        let bot = column(bots,1)?
-        let project = column(bots,2)?
+    // A self-join over the entire settings history can exhaust the query
+    // budget. Collect just the thread bindings, then look up each project.
+    let bindings: Vec<(str,str)> = []
+    {
+        let bots = statement(host,r#"SELECT key,value,json_type(value) FROM settings
+            WHERE key GLOB 'project-bot-thread:*' OR key GLOB 'act-as-threads:*'"#,[])?
+        defer { let _ = SQLite.finish(bots) }
+        while next_row(bots)? {
+            let key = column(bots,0)?
+            let value = std.json.decode<std.json.Value>(column(bots,1)?)?
+            if key.starts_with("project-bot-thread:") {
+                let .Some(bot) = value.as_str() else { continue }
+                bindings.push((key["project-bot-thread:".len()..key.len()].clone(),bot.clone()))
+            } else if column(bots,2)?=="array" {
+                for i in 0..value.len() {
+                    let item = value.at(i) ?? std.json.Value.Null
+                    let .Some(thread) = item.as_str() else { continue }
+                    if thread.starts_with("tot-persona:") {
+                        bindings.push((thread.clone(),key["act-as-threads:".len()..key.len()].clone()))
+                    }
+                }
+            }
+        }
+    }
+    for (thread,bot) in bindings {
+        let .Some(project) = stored_json(host,"act-as-thread-project:$thread")?.as_str() else { continue }
         if !thread.starts_with("tot-persona:") && bot != bot_id(host,environment,project)? { continue }
         let sent = first(host,r#"SELECT json_group_object(value->>'messageId',substr(key,length('act-as-delivered:')+1)) FROM settings
             WHERE key GLOB 'act-as-delivered:*' AND json_type(value)='object' AND value->>'threadId'=? AND value->>'messageId' IS NOT NULL"#,[thread.clone()],"{}")?
@@ -152,7 +167,7 @@ priv fn adopt_conversations(host: Tx, tx: Tx, environment: str) needs { SQLite }
               'upgraded',?1,?2,?3,r.thread_id,r.payload_json->>'userMessageId',r.run_id,coalesce(r.payload_json->>'requestedAt',t.created_at)
             FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
             WHERE r.thread_id=?4 AND t.project_id=?3 AND r.payload_json->>'userMessageId' IS NOT NULL"#,
-            [environment.clone(),bot,project,thread,sent])?
+            [environment.clone(),bot.clone(),project.clone(),thread.clone(),sent])?
     }
 }
 
@@ -177,20 +192,21 @@ priv fn adopt_workers(host: Tx, tx: Tx, environment: str, stopped: str) -> u64 n
     let origin = first(tx,"SELECT json_object('thread',thread_id,'epoch',epoch) FROM tot_chat_origin",[],"")?
     if origin == "" { return 0u64 }
     let count = 0u64
-    let found: Vec<(str, str, str, str)> = Vec.new()
+    // Keep ordering stable without sorting the full worker payloads. Finish
+    // reading the keys before replacing any of their values.
+    let found: Vec<str> = []
     {
-        let rows = statement(host,r#"SELECT a.key,json_patch(a.value,json_object('parentRunId',coalesce(a.value->>'originRunId',s.value->>'runId',''))),
-              EXISTS(SELECT 1 FROM worker_wakes w WHERE w.run_id=a.value->>'runId' AND w.phase IN ('pending','dispatching','uncertain')),
-              coalesce((SELECT i.value->>'messageId' FROM worker_wakes w JOIN settings i ON i.key='provider-input:'||(w.value->>'inputId')
-                WHERE w.run_id=a.value->>'runId' ORDER BY w.rowid DESC LIMIT 1),'')
-            FROM settings a LEFT JOIN settings s ON s.key='work-source:'||(a.value->>'originId')
-            WHERE a.key GLOB 'acting-for:*' AND json_type(a.value)='object' AND a.value->>'environmentId'=?1
-              AND a.value->>'route' IN ('worker','child') AND a.value->>'runId' IS NOT NULL
-            ORDER BY a.value->>'boundAt',a.rowid"#,[environment.clone()])?
+        let rows = statement(host,r#"SELECT key FROM settings
+            WHERE key GLOB 'acting-for:*' AND json_type(value)='object' AND value->>'environmentId'=?1
+              AND value->>'route' IN ('worker','child') AND value->>'runId' IS NOT NULL
+            ORDER BY value->>'boundAt',rowid"#,[environment.clone()])?
         defer { let _ = SQLite.finish(rows) }
-        while next_row(rows)? { found.push((column(rows,0)?,column(rows,1)?,column(rows,2)?,column(rows,3)?)) }
+        while next_row(rows)? { found.push(column(rows,0)?) }
     }
-    for (key, raw, waiting, notice) in found {
+    for key in found {
+        let original = setting(host,key,"null")?
+        let raw = scalar(host,r#"SELECT json_patch(?1,json_object('parentRunId',coalesce(?1->>'originRunId',
+            (SELECT value->>'runId' FROM settings WHERE key='work-source:'||(?1->>'originId')),'')))"#,original,"")?
         let binding = first(tx,r#"SELECT json_patch(?1,json_object('parentThreadId',coalesce(t.payload_json->>'$.lineage.parentThreadId',?2->>'thread'),
               'messageId',r.payload_json->>'userMessageId','projectId',t.project_id,'runtimeMode',t.runtime_mode,
               'dispatch',CASE ?1->>'route' WHEN 'worker' THEN 'thread_launch' ELSE 'delegate_task' END,'sourceDispatch',?1->>'dispatch'))
@@ -218,8 +234,13 @@ priv fn adopt_workers(host: Tx, tx: Tx, environment: str, stopped: str) -> u64 n
         // Report only what was never told: a wake still waiting, or a run this
         // upgrade stopped. Everything else already reached the conversation.
         let told = ""
+        let waiting = scalar(host,"SELECT 1 FROM worker_wakes WHERE run_id=? AND phase IN ('pending','dispatching','uncertain') LIMIT 1",run,"0")?
         if waiting == "0" && scalar(tx,"SELECT 1 FROM json_each(?1->1) WHERE value=?1->>0",
             first(tx,"SELECT json_array(?,json(?))",[run.clone(),stopped.clone()],"")?,"")? == "" {
+            let notice = scalar(host,r#"SELECT coalesce((SELECT value->>'messageId' FROM settings WHERE key=(
+                SELECT 'provider-input:'||(w.value->>'inputId') FROM worker_wakes w WHERE w.run_id=?
+                  AND EXISTS(SELECT 1 FROM settings i WHERE i.key='provider-input:'||(w.value->>'inputId'))
+                ORDER BY w.rowid DESC LIMIT 1)),'')"#,run,"")?
             told = first(tx,r#"SELECT d.message_id FROM tot_chat_delivery d JOIN orchestration_v2_projection_messages m USING(thread_id,message_id)
                 WHERE d.message_id=? AND m.payload_json->>'createdBy'!='user'"#,[notice.clone()],"")?
             if told == "" {

@@ -473,12 +473,25 @@ test "packaged service lifecycle offline migration and next update" {
             let _ = run(cmd([sqlite_cli(),"-bail","$original/tot.sqlite",r#"INSERT OR REPLACE INTO settings(key,value) VALUES
                 ('host-app-update','{"request":{"phase":"installing"}}'),
                 ('host-app-update-policy','{"approved":false}')"#],dir))?
+            // Early dual deliveries had a user message but no project receipt.
+            // Preserve the attachment without making it available to either view.
+            let _ = run(cmd([sqlite_cli(),"-bail","$original/tot.sqlite",r#"INSERT INTO settings(key,value) VALUES
+                ('persona-photo-intake:upgrade-message-0','"[]"'),
+                ('act-as-delivered:upgrade-message-0','{"persona":"Coach"}')"#],dir))?
             std.sys.Fs.create_dir_mode(target,448u32)?
             std.sys.Fs.create_dir_mode(backup,448u32)?
-            for db in ["$original/tot.sqlite","$original/chat/backend-data/userdata/statev2.sqlite"] {
+            // Legacy maintenance enabled incremental vacuum and collected
+            // query statistics. These files are readable but not writable by Blood.
+            let execution = "$original/chat/backend-data/userdata/statev2.sqlite"
+            let _ = run(cmd([sqlite_cli(),"-bail",execution.clone(),"PRAGMA auto_vacuum=INCREMENTAL; VACUUM; ANALYZE;"],dir))?
+            assert sql(execution,"PRAGMA auto_vacuum")?=="2"
+            for db in ["$original/tot.sqlite",execution.clone()] {
                 assert sql(db,"PRAGMA integrity_check")?=="ok"
             }
             let report = std.json.decode<std.json.Value>(run(upgrade(host,original,target))?)?
+            assert std.json.encode(report.get("photos")?)=="1" && std.json.encode(report.get("skipped")?)=="0"
+            assert sql("$target/tot.db","SELECT count(*) FROM tot_photo_archive")?=="1"
+            assert sql("$target/tot.db","SELECT count(*) FROM tot_downloadable_photos")?=="0"
             let instance = field(report,"instance")?
             let environment = field(made,"environmentId")?
             assert field(report,"environment")?==environment && report.get("stopped")?.at(0)?==made.get("running")?
@@ -498,6 +511,12 @@ test "packaged service lifecycle offline migration and next update" {
             assert sql(saved,rows)?==sql("$original/tot.sqlite",rows)?
             assert sql(saved,"SELECT count(*) FROM memory_message_search WHERE memory_message_search MATCH 'ALPHA'")?=="1"
             assert sql(saved,"SELECT id FROM tot_environment")?==environment
+            assert sql(saved,"PRAGMA auto_vacuum")?=="0"
+            assert sql(execution,"PRAGMA auto_vacuum")?=="2"
+            // Migration appends stop events for interrupted work.
+            let last = sql(execution,"SELECT max(sequence) FROM orchestration_events")?
+            let events = "SELECT sequence,event_id FROM orchestration_events WHERE sequence<=$last ORDER BY sequence"
+            assert sql(saved,events)?==sql(execution,events)?
             refused(prepare,"Cannot open")?
             assert sql(saved,rows)?==sql("$original/tot.sqlite",rows)?
         })?

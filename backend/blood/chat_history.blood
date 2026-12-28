@@ -72,15 +72,21 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     }
     let count = limit+1
     let page = first(host,r#"WITH window AS (
-        SELECT m.rowid AS pos,m.*,s.value AS source,reply.value AS reply_target FROM messages m
-        LEFT JOIN settings reply ON reply.key='message-reply-target:'||m.id AND m.role='user'
-        LEFT JOIN settings s ON s.key='message-source:'||m.id
+        SELECT m.rowid AS pos,m.* FROM messages m
         WHERE (?1='null' OR (m.created_at,m.rowid)<(?1->>0,?1->>1))
         AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
-            SELECT 1 FROM messages item JOIN settings src ON src.key='message-source:'||item.id
-            WHERE item.work_id=m.work_id AND item.text=m.text AND src.value->>'itemId' IS NOT NULL))
+            SELECT 1 FROM messages item
+            WHERE item.work_id=m.work_id AND item.text=m.text AND (SELECT value FROM settings WHERE key='message-source:'||item.id)->>'itemId' IS NOT NULL))
         ORDER BY m.created_at DESC,m.rowid DESC LIMIT CAST(?2 AS INTEGER)
-    ), shown AS (SELECT * FROM window ORDER BY created_at DESC,pos DESC LIMIT CAST(?3 AS INTEGER))
+    ), shown AS (SELECT w.*,
+        (SELECT value FROM settings WHERE key='message-source:'||w.id) AS source,
+        (SELECT value FROM settings WHERE key='message-thread-images:'||w.id) AS thread_images,
+        CASE WHEN w.role='user' THEN (SELECT value FROM settings WHERE key='message-reply-target:'||w.id) END AS reply_target
+        FROM window w ORDER BY created_at DESC,pos DESC LIMIT CAST(?3 AS INTEGER)),
+    previews AS (
+        SELECT message_id,json_group_array(json(preview) ORDER BY position) AS items
+        FROM tot_main_photos GROUP BY message_id
+    )
     SELECT json_object('messages',json_group_array(json_object('id',id,'role',role,'text',text,
         'reply_to_message_id',reply_target->>'messageId','reply_to',json(reply_target),
         'project_id',project_id,'work_id',work_id,'created_at',created_at,'position',pos,
@@ -90,9 +96,9 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
               AND input.value->>'delivery'='steer')
             THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END,
         'photos',json(coalesce((SELECT value FROM settings WHERE key='native-photo-previews:'||shown.id),
-            nullif((SELECT json_group_array(json(json_set(value,'$.url','/api/media?messageId='||replace(replace(shown.id,'%','%25'),':','%3A')||'&attachmentId='||(value->>'id')))) FROM
-              (SELECT a.value FROM settings e,json_each(e.value->'attachments') a WHERE e.key='message-thread-images:'||shown.id)),'[]'),
-            (SELECT json_group_array(json(preview) ORDER BY position) FROM tot_main_photos WHERE message_id=shown.id),'[]')),'artifacts',json_array()) ORDER BY created_at,pos),
+            nullif((SELECT json_group_array(json(json_set(a.value,'$.url','/api/media?messageId='||replace(replace(shown.id,'%','%25'),':','%3A')||'&attachmentId='||(a.value->>'id'))))
+                FROM json_each(shown.thread_images,'$.attachments') a),'[]'),
+            (SELECT items FROM previews WHERE message_id=shown.id),'[]')),'artifacts',json_array()) ORDER BY created_at,pos),
         'hasOlder',json(CASE WHEN (SELECT count(*) FROM window)>count(*) THEN 'true' ELSE 'false' END),
         'cursor',NULL) FROM shown"#,[boundary,"$count","$limit"],"")?
     let next = scalar(host,r#"SELECT json_array(?1->>'$.messages[0].created_at',?1->>'$.messages[0].position')

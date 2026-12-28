@@ -13,6 +13,15 @@ priv fn quoted_column(name: str) -> str {
 
 priv fn copy_table(source: Tx, target: Tx, table: bsqlite.TransferTable) needs { SQLite } fails { DbError } {
     if table_exists(target,table.name)? { fail DbError { code: 26 } }
+    // The v72 contentless index stores no text. Rebuild it from the copied
+    // messages and their original keys before enabling the search triggers.
+    if table.name=="tot_message_search" && table.columns.len()==0 {
+        run_sql(target,table.sql,[])?
+        run_sql(target,r#"INSERT INTO tot_message_search(rowid,text)
+            SELECT keys.id,json_extract(messages.payload_json,'$.text')
+            FROM tot_search_keys AS keys JOIN orchestration_v2_projection_messages AS messages USING(message_id)"#,[])?
+        return
+    }
     let name = quoted_column(table.name)
     let columns: Vec<str> = []
     let params: Vec<str> = []
@@ -65,10 +74,16 @@ fn copy_host_tables(source: Tx, target: Tx) needs { SQLite } fails { DbError } {
 // The original databases are always opened read-only under the owner lock.
 fn combine_stores(host: u64, execution: u64, destination: str) needs { SQLite } fails { DbError } {
     require_v2_store(Tx { db: execution })?
-    copy_store(execution,destination)?
+    let repack = SQLite.needs_repack(execution)
+    if !repack { copy_store(execution,destination)? }
     let db = SQLite.open(destination)
     if db==0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
+    if repack {
+        transaction(execution,false,|mut source: Tx| -> () {
+            transaction(db,true,|mut target: Tx| -> () { copy_host_tables(source,target)? })?
+        })?
+    }
     transaction(host,false,|mut source: Tx| -> () {
         if !table_exists(source,"settings")? || !table_exists(source,"messages")? { fail DbError { code: 26 } }
         transaction(db,true,|mut target: Tx| -> () { copy_host_tables(source,target)? })?
