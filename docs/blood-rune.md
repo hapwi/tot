@@ -53,6 +53,9 @@ state. Use a free port and its own `TOT_BLOOD_DEV_DIR`.
    in the native client. Pairing and device access are described in
    [private connections](private-network.md).
 
+See [reply streaming and recovery](blood-streaming.md) for the provider
+write boundaries, live delivery rules and the offline comparison.
+
 ## Stage a host without activating it
 
 Start with a clean commit and a new, private destination. Staging uses a

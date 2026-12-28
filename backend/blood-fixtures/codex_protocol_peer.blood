@@ -64,14 +64,41 @@ priv fn usage_stream(mode: str, id: std.json.Value) needs { std.sys.Stdio } fail
         usage("native/u1","turn/1",tokens(1020,504,105,2),tokens(20,4,5,2))?
     } else if mode == "disconnect" {
         usage("native/u1","turn/1",tokens(1012,503,105,1),tokens(12,3,5,1))?
-        return
     } else { assert mode == "unavailable" }
+    if mode == "interrupted" || mode == "disconnect" {
+        for (item,chunk) in [("a","first"),("a"," part"),("b","next"),("b"," 🩸"),("b","!")] {
+            send("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"native/u1\",\"turnId\":\"turn/1\",\"itemId\":\"$item\",\"delta\":\"$chunk\"}}")?
+        }
+        if mode == "disconnect" { return }
+    }
     let status = if mode == "interrupted" { "interrupted" } else { "completed" }
     send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"native/u1\",\"turn\":{\"id\":\"turn/1\",\"status\":\"$status\"}}}")?
 }
 
+// Codex may start the next prompt before acknowledging turn/steer, without
+// ever completing the first answer. Both item notifications echo the client ID.
+priv fn steer_stream(mut input: Reader, early_ack: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let steer=read(mut input,"turn/steer")?
+    let params=steer.get("params")?
+    assert params.get("threadId")? == .Str("native") && params.get("expectedTurnId")? == .Str("native-turn")
+    let prompt=r#"{"method":"item/started","params":{"threadId":"native","turnId":"native-turn","item":{"type":"userMessage","id":"new-prompt","clientId":"follow-up-message-1"}}}"#
+    if early_ack { send("{\"id\":${steer.get("id")?},\"result\":{\"turnId\":\"native-turn\"}}")? }
+    send(prompt.replace("native-turn","foreign-turn"))?
+    send(prompt.replace("follow-up-message-1","unrelated"))?
+    send(r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"native-turn","itemId":"before","delta":" part"}}"#)?
+    send(prompt)?
+    send(r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"native-turn","itemId":"after","delta":"new"}}"#)?
+    send(prompt.replace("item/started","item/completed"))?
+    send(r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"native-turn","itemId":"before","delta":" stale"}}"#)?
+    send(r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"native-turn","itemId":"after","delta":" answer"}}"#)?
+    send(r#"{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"native-turn","status":"completed"}}}"#)?
+    assert params.get("clientUserMessageId")? == .Str("follow-up-message-1")
+}
+
 priv fn run(mode: str) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, NotFound } {
     let input = Reader { buf: std.bytes.Bytes.new() }
+    if mode=="steer-ack" || mode=="steer-recorded" { return steer_stream(mut input,mode=="steer-ack")? }
     let init = read(mut input,"initialize")?
     assert init.get("params")?.get("capabilities")?.get("experimentalApi")? == .Bool(true)
     send("{\"id\":${init.get("id")?},\"result\":{\"userAgent\":\"test/0.171.0\"}}")?

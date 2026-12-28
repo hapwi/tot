@@ -210,10 +210,14 @@ fn claim_antigravity_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> O
 
 fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str needs { SQLite } fails { DbError } {
     let .Some(claim) = claim_steer_row(tx,plan,started)? else { return "" }
+    codex_steer_request(tx,started,id,move claim)?
+}
+
+priv fn codex_steer_request(tx: Tx, started: CodexStarted, id: str, move claim: SteerClaim) -> str needs { SQLite } fails { DbError } {
     let request = first(tx,r#"SELECT json_object('effect',?1,'request',json_object('id',?2,'method','turn/steer',
-        'params',json_object('threadId',?3,'expectedTurnId',?4,'input',json_array(json_object('type','text',
+        'params',json_object('threadId',?3,'expectedTurnId',?4,'clientUserMessageId',?6,'input',json_array(json_object('type','text',
         'text',?5)))))"#,
-        [claim.effect,id.clone(),started.native_thread.clone(),started.native_turn.clone(),claim.prompt],"")?
+        [claim.effect,id.clone(),started.native_thread.clone(),started.native_turn.clone(),claim.prompt,claim.message_id],"")?
     if request == "" { fail DbError { code: 19 } }
     request
 }
@@ -325,12 +329,7 @@ fn claim_antigravity_project_steer(execution: Tx, plan: CodexStart, started: Cod
 fn claim_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let .Some(claim) = claim_project_steer_row(execution,plan,started)? else { return "" }
-    let request = first(execution,r#"SELECT json_object('effect',?1,'request',json_object('id',?2,'method','turn/steer',
-        'params',json_object('threadId',?3,'expectedTurnId',?4,'input',json_array(json_object('type','text',
-        'text',?5)))))"#,
-        [claim.effect,id.clone(),started.native_thread.clone(),started.native_turn.clone(),claim.prompt],"")?
-    if request == "" { fail DbError { code: 19 } }
-    request
+    codex_steer_request(execution,started,id,move claim)?
 }
 
 // Drain only the eligible prefix observed behind this exact startup. Never

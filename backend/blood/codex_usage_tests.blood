@@ -122,6 +122,14 @@ test "Codex stream persists turnTokenUsage across complete, interrupted, disconn
             child.close_stdin()
             assert child.wait_within(2_000_000_000)? is .Some(.Code { code: 0 })
             replay_thread(db, "t/1")?
+            if scenario == "interrupted" || scenario == "disconnect" {
+                assert first(tx,r#"SELECT group_concat(m.payload_json->>'text','|' ORDER BY i.ordinal)
+                    FROM orchestration_v2_projection_messages m
+                    JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)
+                    JOIN orchestration_v2_projection_nodes n USING(thread_id,node_id,run_id)
+                    WHERE m.role='assistant' AND m.streaming=0 AND i.status=n.status AND i.status!='running'
+                      AND i.payload_json->>'text'=m.payload_json->>'text'"#,[],"")? == "first part|next 🩸!"
+            }
             let stored = first(tx, "SELECT payload_json->'turnTokenUsage' FROM orchestration_v2_projection_provider_turns WHERE thread_id='t/1'", [], "")?
             if scenario == "complete" {
                 assert stored == r#"{"usageStatus":"complete","usageScope":"main_agent","inputTokens":30,"cachedInputTokens":15,"outputTokens":8,"reasoningTokens":3,"hasSubagents":true}"#

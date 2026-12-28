@@ -234,3 +234,96 @@ test "queued promotion requires exact eligible runs and replays the saved receip
         assert scalar(tx,"SELECT ?->>'$.projection.providerTurns[0].status'",conversation_snapshot(tx,thread)?,"")?=="running"
     }
 }
+
+test "live reply batches keep both mirrors, boundaries and cursor while catch-up retains every update" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let t = Tx { db: SQLite.open(":memory:") }
+        defer { let _ = SQLite.close(t.db) }
+        init_events(t.db)?
+        let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"","",0)
+        c.subscription="1"
+        c.after=0
+        // The two families share a node but have separate replacement keys.
+        // Switching identities, a user row and the final answer are barriers.
+        // When both keys change in succession, the first message for the
+        // new item (sequence 8) must stay before its matching item (9).
+        let entries = r#"["m","i","m","i","user","m","i","other","j","other","m","m","done"]"#
+        run_sql(t,r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
+            event_type,occurred_at,actor_kind,payload_json,metadata_json,application_event_version)
+          SELECT 'e'||key,'thread','chat',key,CASE WHEN value IN ('i','j') THEN 'turn-item.updated' ELSE 'message.updated' END,
+            'now','server',json_object('id',CASE value WHEN 'done' THEN 'm' ELSE value END,
+              'nodeId','node','runId','run','role',CASE value WHEN 'user' THEN 'user' ELSE 'assistant' END,
+              'createdBy',CASE value WHEN 'user' THEN 'user' ELSE 'agent' END,
+              'type','assistant_message','messageId',CASE value WHEN 'j' THEN 'other' ELSE 'm' END,'text','text-'||key,
+              'streaming',json(CASE WHEN value IN ('done','user') THEN 'false' ELSE 'true' END),
+              'status',CASE value WHEN 'done' THEN 'completed' ELSE 'running' END),'{}',2
+          FROM json_each(?) ORDER BY key"#,[entries])?
+        assert conversation_replay(t,"chat",mut c,13)?
+        let live = socket_text(c.output)
+        let sequences = "SELECT group_concat(value->>'sequence',',' ORDER BY key) FROM json_each(?,'$.values')"
+        assert scalar(t,sequences,live,"")?=="3,4,5,6,7,8,9,10,12,13"
+        assert c.awaiting && c.after==13 && !live.contains("synchronized")
+        c.output.clear()
+        c.awaiting=false
+        c.after=0
+        c.through=13
+        assert conversation_replay(t,"chat",mut c,13)?
+        let replay = socket_text(c.output)
+        assert scalar(t,sequences,replay,"")?=="1,2,3,4,5,6,7,8,9,10,11,12,13"
+        assert c.after==13 && replay.contains("synchronized")
+        run_sql(t,"DELETE FROM orchestration_events WHERE sequence=2",[])?
+        c.after=0
+        c.output.clear()
+        assert !conversation_replay(t,"chat",mut c,13)?
+        assert c.after==0 && c.output.len()==0
+    }
+}
+
+test "quiet sockets invalidate on child-only changes and untracked commits without moving the parent cursor" {
+    let changes=std.sync.Shared.new_mutex(HostChanges { recent: [] })
+    defer std.sync.Shared.release_mutex(move changes)
+    provide { std.sys.Host, SQLite.Blood, SQLite.Live(changes), std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-socket-tail",|dir: str| -> () {
+            let file="$dir/tot.db"
+            let other=Tx { db: SQLite.open(file) }
+            defer { let _=SQLite.close(other.db) }
+            init_execution(other.db)?
+            initialize(other.db)?
+            pending_owner_fixture(other)?
+            run_sql(other,r#"INSERT INTO orchestration_v2_projection_threads VALUES('child','tot-chat-project:env','Child','codex',
+                'approval-required','default',NULL,'now','now',NULL,NULL,'{"lineage":{"relationshipToParent":"subagent","parentThreadId":"tot-chat:s"}}','codex')"#,[])?
+            run_sql(other,r#"INSERT INTO orchestration_v2_projection_runs VALUES('child-run','child',1,'codex','codex',
+                NULL,'running','now',NULL,'{}')"#,[])?
+            let tx=Tx { db: bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1 }
+            let writer=Tx { db: bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1 }
+            defer { let _=SQLite.close(tx.db); let _=SQLite.close(writer.db) }
+            assert bsqlite.watch_changes(tx.db).is_some() && bsqlite.watch_changes(writer.db).is_some()
+            let c=new_conversation(http.ConnId { slot: 0,gen: 1 },"",r#"{"threadId":"tot-chat:s"}"#,0)
+            c.subscription="1"
+            for status in ["running","running","waiting","completed"] {
+                let saved=c.at_tail
+                if status!="running" {
+                    run_sql(if status=="waiting" { writer.clone() } else { other.clone() },
+                        "UPDATE orchestration_v2_projection_runs SET status=? WHERE thread_id='child'",[status.clone()])?
+                }
+                c.output.clear()
+                c.awaiting=false
+                transaction(tx.db,false,|mut t: Tx| -> () {
+                    // Pin the read snapshot, as the access check does on the live path.
+                    let _=first(t,"SELECT thread_id FROM orchestration_v2_projection_threads LIMIT 1",[],"")?
+                    conversation_refresh(t,t,mut c)?
+                })?
+                assert c.at_tail.is_some() && c.after==0
+                if status=="running" && saved.is_some() {
+                    assert c.at_tail==saved && c.output.len()==0
+                } else {
+                    assert c.at_tail!=saved
+                    let chunk=socket_text(c.output)
+                    assert chunk.contains("synchronized")
+                    assert scalar(tx,"SELECT coalesce(?->>'$.values[0].projection.subagents[0].status','gone')",chunk,"")?==
+                        (if status=="completed" { "gone" } else { status.clone() })
+                }
+            }
+        })?
+    }
+}

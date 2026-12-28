@@ -95,13 +95,17 @@ fn apply_thread(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
     } else if event.event_type == "provider-thread.updated" {
         project_provider_thread(tx,event.stream,data)?
     } else if !event.event_type.starts_with("thread.") {
-        apply_run_record(tx,event)?
+        apply_run_record(tx,event,move data)?
     } else {
         apply_thread_snapshot(tx,event,data)?
         return
     }
+    // An item, its message and node share a timestamp. Touch the indexed
+    // thread and its JSON once for that group, including during replay.
     run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET updated_at=?1,
-        payload_json=json_set(payload_json,'$.updatedAt',?1) WHERE thread_id=?2"#,[event.occurred.clone(),event.stream.clone()])?
+        payload_json=json_set(payload_json,'$.updatedAt',?1) WHERE thread_id=?2
+          AND (updated_at!=?1 OR payload_json->>'updatedAt' IS NOT ?1)"#,
+        [event.occurred.clone(),event.stream.clone()])?
 }
 
 fn apply_thread_snapshot(tx: Tx, event: Event, data: str) needs { SQLite } fails { DbError } {

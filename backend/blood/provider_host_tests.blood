@@ -303,34 +303,36 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
                     std.sys.Clock.sleep(std.time.millis(50))
                 }
                 assert scalar(exec,run,"provider-interrupt-00001","")?=="interrupted"
-                if name!="claudeAgent" {
-                    let idle = "SELECT 1 FROM settings WHERE key GLOB 'chat-session:*' AND value->>'state'='idle'"
-                    for _ in 0..150 {
-                        let _ = provider_site_call(site,"api/state?native=1&messages=1","",200)?
-                        if first(tx,idle,[],"")?=="1" { break }
+                let idle = "SELECT 1 FROM settings WHERE key GLOB 'chat-session:*' AND value->>'state'='idle'"
+                for _ in 0..150 {
+                    let _ = provider_site_call(site,"api/state?native=1&messages=1","",200)?
+                    if first(tx,idle,[],"")?=="1" { break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                assert first(tx,idle,[],"")?=="1"
+                let _ = provider_site_call(site,"api/message",r#"{"id":"provider-error-000001","text":"FORCE_PROVIDER_ERROR"}"#,202)?
+                if name=="antigravity" {
+                    for _ in 0..100 {
+                        if std.sys.Fs.exists("$root/quota-path")? { break }
                         std.sys.Clock.sleep(std.time.millis(50))
                     }
-                    assert first(tx,idle,[],"")?=="1"
-                    let _ = provider_site_call(site,"api/message",r#"{"id":"provider-error-000001","text":"FORCE_PROVIDER_ERROR"}"#,202)?
-                    if name=="antigravity" {
-                        for _ in 0..100 {
-                            if std.sys.Fs.exists("$root/quota-path")? { break }
-                            std.sys.Clock.sleep(std.time.millis(50))
-                        }
-                        let path = std.sys.Fs.read_text("$root/quota-path")?
-                        assert path.starts_with("$root/") && !path.contains("/../")
-                        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
-                        let conv = SQLite.open(path)
-                        defer { let _ = SQLite.close(conv) }
-                        run_sql(Tx { db: conv },"CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_payload BLOB)",[])?
-                        run_sql(Tx { db: conv },"INSERT INTO steps VALUES(1,17,cast('RESOURCE_EXHAUSTED (code 429): reason: QUOTA_EXHAUSTED' AS blob))",[])?
-                        std.sys.write_text("$root/quota-ready","done")?
-                    }
-                    for _ in 0..150 {
-                        if scalar(exec,run,"provider-error-000001","")?=="failed" { break }
-                        std.sys.Clock.sleep(std.time.millis(50))
-                    }
-                    assert scalar(exec,run,"provider-error-000001","")?=="failed"
+                    let path = std.sys.Fs.read_text("$root/quota-path")?
+                    assert path.starts_with("$root/") && !path.contains("/../")
+                    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+                    let conv = SQLite.open(path)
+                    defer { let _ = SQLite.close(conv) }
+                    run_sql(Tx { db: conv },"CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_payload BLOB)",[])?
+                    run_sql(Tx { db: conv },"INSERT INTO steps VALUES(1,17,cast('RESOURCE_EXHAUSTED (code 429): reason: QUOTA_EXHAUSTED' AS blob))",[])?
+                    std.sys.write_text("$root/quota-ready","done")?
+                }
+                for _ in 0..150 {
+                    if scalar(exec,run,"provider-error-000001","")?=="failed" { break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                assert scalar(exec,run,"provider-error-000001","")?=="failed"
+                if name=="claudeAgent" {
+                    assert first(exec,r#"SELECT count(*) FROM orchestration_v2_projection_messages
+                        WHERE role='assistant' AND payload_json->>'text'='DISCARD_ERROR_RESULT'"#,[],"")?=="0"
                 }
             }
         }
@@ -342,7 +344,7 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
             _ => r#""is_resume":true"#
         }
         assert log.contains(marker)
-        assert log.split(if name=="claudeAgent" { "claude_prompt" } else { "prompt" }).len()==(if name=="claudeAgent" { 4u64 } else { 5u64 })
+        assert log.split(if name=="claudeAgent" { "claude_prompt" } else { "prompt" }).len()==5
     })?
 }
 
@@ -361,6 +363,26 @@ test "provider host Pi resumes RPC session with thinking options" {
         exercise_provider_turns("pi","pi","PI","openrouter/deepseek/deepseek-v4-flash",r#"{"thinking":"xhigh"}"#,"pi offline reply")?
     }
 }
+test "Claude result keeps zero-turn task notices distinct from completion, failures and interruption" {
+    let raw = r#"{"type":"result","subtype":"success","num_turns":0,"is_error":false,"result":"","origin":{"kind":"task-notification"}}"#
+    let notice = std.json.decode<std.json.Value>(raw)?
+    assert claude_result_status(notice,false).is_none()
+    assert claude_result_status(with_member(notice,"origin",.Null),false)==.Some("completed")
+    assert claude_result_status(with_member(notice,"num_turns",std.json.Value.from_i64(1)),false)==.Some("completed")
+    assert claude_result_status(with_member(notice,"result",.Str("finished")),false)==.Some("completed")
+    assert claude_result_status(with_member(notice,"is_error",.Bool(true)),false)==.Some("failed")
+    assert claude_result_status(with_member(notice,"is_error",.Bool(true)),true)==.Some("interrupted")
+    for reason in ["aborted_streaming","aborted_tools"] {
+        assert claude_result_status(with_member(notice,"terminal_reason",.Str(reason.clone())),false)==.Some("interrupted")
+    }
+    for reason in ["api_error","budget_exhausted","prompt_too_long","model_error"] {
+        assert claude_result_status(with_member(notice,"terminal_reason",.Str(reason.clone())),false)==.Some("failed")
+    }
+    for code in [429i64,529i64] {
+        assert claude_result_status(with_member(notice,"api_error_status",std.json.Value.from_i64(code)),false)==.Some("failed")
+    }
+}
+
 test "provider host Claude resumes with effort and extended context" {
     provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         exercise_provider_turns("claudeAgent","claude","CLAUDE","claude-opus-4-6",r#"{"effort":"high","contextWindow":"1m","fastMode":true}"#,"Claude offline reply")?
