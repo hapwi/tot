@@ -16,7 +16,8 @@ use std::collections::{HashMap, HashSet};
 
 const MAX_ANSWER_CHARS: usize = 24_000;
 
-const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
+const TITLE_LINE: f32 = 19.;
+const TITLE: TextStyle = TextStyle::new(14., 600.).lh(TITLE_LINE);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(21.);
 const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
 const SECTION: TextStyle = TextStyle::new(12., 500.).lh(16.);
@@ -2466,12 +2467,18 @@ where
         );
         prompts = prompts.child(lbl(&context, META, c.secondary).w_full().wrap_anywhere().selectable(true));
     }
+    let mut question_context = None;
     if let Some(summary) = &card.summary
         && (card.id.owner == DecisionOwner::WorkerPermission || summary.trim() != card.title.trim())
         && !(is_question && (is_boilerplate_summary(summary)
             || card.questions.iter().any(|q| q.question.trim() == summary.trim())))
     {
-        prompts = prompts.child(lbl(summary, BODY, c.prose).w_full().wrap_anywhere().selectable(true));
+        let context = lbl(summary, BODY, c.prose).w_full().wrap_anywhere().selectable(true);
+        if compact && is_question && !card.questions.is_empty() {
+            question_context = Some(context);
+        } else {
+            prompts = prompts.child(context);
+        }
     }
 
     if card.schema_changed {
@@ -2503,8 +2510,25 @@ where
 
     if is_question {
         for question in &card.questions {
+            let mut prompt = lbl(&question.question, TITLE, c.text).w_full().wrap_anywhere().selectable(true);
+            if compact {
+                // Keep the first choices or text field visible. The outer
+                // drawer still scrolls through extra answers and questions.
+                let lines = match (narrow, question.options.is_empty()) {
+                    (true, false) => 4.,
+                    (false, false) => 6.,
+                    (true, true) => 7.,
+                    (false, true) => 10.,
+                };
+                prompt = col()
+                    .key(format!("question-prompt/{}/{}", card.id.stable_key(), question.id))
+                    .w_full().min_h(0.).max_h(lines * TITLE_LINE).gap(10.)
+                    .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(8.)
+                    .children(question_context.take())
+                    .child(prompt);
+            }
             prompts = prompts.child(render_question(
-                state, &card.id, question, actionable, c, narrow, access,
+                state, &card.id, question, prompt, actionable, c, narrow, access,
             ));
         }
     }
@@ -2742,6 +2766,7 @@ fn render_question<S, A>(
     state: &DecisionState,
     decision_id: &DecisionId,
     question: &DecisionQuestion,
+    prompt: El,
     enabled: bool,
     c: &ThemeColors,
     narrow: bool,
@@ -2754,9 +2779,8 @@ where
     let mut block = col()
         .key(format!("q/{}/{}", decision_id.stable_key(), question.id))
         .w_full()
-        .gap(7.);
-
-    block = block.child(lbl(&question.question, TITLE, c.text).w_full().wrap().selectable(true));
+        .gap(7.)
+        .child(prompt);
     let edit = state.custom_input(decision_id, &question.id);
     let typing = question.allows_custom() && if question.initial_answer.is_some() {
         !edit.text.is_empty()

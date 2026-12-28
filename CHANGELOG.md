@@ -6,6 +6,7 @@
 - Finished work reaches chat even when several older results are waiting on a teammate or belong to closed requests.
 - Text follow-ups sent while Tot starts a reply now reach that reply in order as soon as the provider supports steering.
 - Tot chat retries messages automatically when another host update briefly blocks delivery. If the host stays busy, Tot tells you to retry the message.
+- Long questions in desktop chat scroll above the answers so you can see the choices or start typing a reply right away.
 - Tot uses less CPU while idle. The sidebar looks up persona settings directly, reuses unchanged worker history, and skips repeated checks of an empty In flight list.
 - Desktop updates free the space used by temporary database copies once the new Blood host is verified and saved.
 - Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.
