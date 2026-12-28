@@ -115,6 +115,7 @@ fn engine_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
     let lock = std.sys.Fs.read_text("$cwd/engine/upstream.lock")?
     std.sys.write_text("$pkg/package.blood",r#"Package {
     name: "sources"
+    toolchain: "0.0.25"
     deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock,.Fs,.Stdio] }]
 }"#)?
     std.sys.write_text("$pkg/package.lock",lock)?

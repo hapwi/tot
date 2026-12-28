@@ -12,7 +12,7 @@ Push the topic branch and open a PR. Refresh the base before merging and resolve
 
 ## Run Tot Dev
 
-Use **Blood 0.0.25** and a C toolchain for the host, Rust and Rune's native libraries for the window, and **Bun 1.5.0** for document viewers and packaging. Tot's host and desktop do not need Node.js. A provider CLI may have its own runtime requirements.
+Use **Blood 0.0.25** and a C toolchain for the host, Rust and Rune's native libraries for the window, and **Bun 1.5.0** for document viewers and packaging. Tot's Blood manifests pin `toolchain: "0.0.25"`, so installing `0.0.25` side-by-side (`blood toolchain install 0.0.25`) dispatches automatically without changing your global default. Tot's host and desktop do not need Node.js. A provider CLI may have its own runtime requirements.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
