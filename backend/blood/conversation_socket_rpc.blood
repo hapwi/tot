@@ -190,7 +190,7 @@ fn conversation_write(host: Tx, tx: Tx, binding: str, cmd: str, enabled: bool) -
 // Use the worker command's durable identity. A retransmission can arrive after
 // the target run ends, so check the exact receipt before checking eligibility.
 fn conversation_promote(tx: Tx, env: str, thread: str, cmd: std.json.Value) -> str
-    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, Refused } {
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let queued = attr(cmd,"queuedRunId")
     let target = attr(cmd,"targetRunId")
     if queued=="" || target=="" || attr(cmd,"threadId")!=thread || attr(cmd,"commandId")!="tot-ios:steer:$queued:$target" { return "" }
@@ -204,12 +204,7 @@ fn conversation_promote(tx: Tx, env: str, thread: str, cmd: std.json.Value) -> s
           AND NOT EXISTS(SELECT 1 FROM tot_worker_results WHERE message_id=d.message_id)
           AND NOT EXISTS(SELECT 1 FROM tot_background_deliveries WHERE message_id=d.message_id)"#,
         [steer_candidates(tx,thread,target)?,thread.clone(),queued.clone()],"")?=="" { return "" }
-    if remove_queued(tx,env,thread,queued,target)?.status!=200 { fail Refused { error: "Not queued." } }
-    // The message now belongs to the active run. Keep its original identity
-    // and device so chat reconciliation and retries see the same input.
-    run_sql(tx,r#"INSERT INTO tot_chat_steers SELECT message_id,thread_id,?,identity_hash,device_id
-        FROM tot_chat_delivery WHERE thread_id=? AND run_id=?"#,[target,thread.clone(),queued.clone()])?
-    run_sql(tx,"DELETE FROM tot_chat_delivery WHERE thread_id=? AND run_id=?",[thread.clone(),queued])?
+    promote_chat_input(tx,env,thread,queued,target)?
     let seq = first(tx,lookup,[key,thread.clone()],"")?
     if seq=="" { fail DbError { code: 19 } }
     seq
