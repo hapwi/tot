@@ -2026,9 +2026,6 @@ impl State {
             self.leave_for_surface();
         }
         self.surfaces.open(surface);
-        if surface == desktop_surfaces::DesktopSurface::Settings {
-            self.surfaces.settings_directory_open = true;
-        }
     }
     fn prepare_settings(&mut self) {
         self.changes_menu.open = false;
@@ -2214,14 +2211,13 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
         if (ev.is_command('f') || ev.is_command('k')) && !ev.mods.shift && !ev.mods.alt {
-            tx.focus("settings-search", true);
-            tx.select_all_text("settings-search");
+            desktop_surfaces::focus_settings_search(&mut s.surfaces, tx);
             return true;
         }
         if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.shift && !ev.mods.alt {
             if s.surfaces.composer_model_open {
                 s.surfaces.close_composer_model_picker();
-            } else if !s.surfaces.cancel_settings_confirmation() {
+            } else if !s.surfaces.escape_settings_sheet() {
                 s.surfaces.dismiss_settings();
                 tx.focus_when_shown(if s.narrow.get() || s.rail_hidden { "message" } else { "settings" }, tx.by_keys());
             }

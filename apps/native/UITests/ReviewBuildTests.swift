@@ -449,22 +449,22 @@ final class ReviewBuildTests: XCTestCase {
         app.openTotSettings()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
         capture("settings-sections")
-        for (label, title) in [("Appearance", "Appearance"), ("Replies & instructions", "Conversation")] {
-            reveal(app.buttons[label], in: app)
-            app.buttons[label].tap()
+        for title in ["Appearance", "Replies & instructions"] {
+            reveal(app.buttons[title], in: app)
+            app.buttons[title].tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
             if title == "Appearance" { reveal(app.switches["Animate the orb"], in: app); XCTAssertTrue(app.switches["Animate the orb"].exists) }
-            if title == "Conversation" { XCTAssertTrue(app.switches["Detailed replies"].exists); XCTAssertTrue(app.switches["Progress updates"].exists) }
+            if title == "Replies & instructions" { XCTAssertTrue(app.switches["Detailed replies"].exists); XCTAssertTrue(app.switches["Progress updates"].exists) }
             capture("settings-" + title.lowercased())
             app.navigationBars[title].buttons["BackButton"].tap()
         }
         reveal(app.buttons["Connection & access"], in: app)
         app.buttons["Connection & access"].tap()
-        XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Connection & access"].waitForExistence(timeout: 5))
         reveal(app.staticTexts["Status, Connected"], in: app)
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("connection-access")
-        app.navigationBars["Connection"].buttons["BackButton"].tap()
+        app.navigationBars["Connection & access"].buttons["BackButton"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
 
         app.openTotSettings()

@@ -16,11 +16,13 @@ mod update_notes;
 mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
-pub(crate) use settings_nav::{settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
+pub(crate) use settings_nav::{focus_search as focus_settings_search, settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_FORM_MIN_WIDTH, SETTINGS_WIDE_MIN_WIDTH};
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;
 mod routine_webhook;
+#[cfg(test)]
+mod settings_review_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) mod ui;
@@ -288,10 +290,10 @@ pub struct DesktopSurfacesState {
 
     // Async slots
     pub(crate) settings_load: Latest<Result<HostSettingsSnapshot, String>>,
-    prefs_writing: bool,
     prefs_save_error: Option<String>,
-    prefs_queue: std::collections::VecDeque<(PreferencesPatch, HostPreferences)>,
-    pub(crate) prefs_save: Latest<Result<(HostPreferences, bool), String>>,
+    // The front is in flight. A field is busy only while its own patch is in the queue.
+    prefs_queue: std::collections::VecDeque<PreferencesPatch>,
+    prefs_save: Latest<Result<(), String>>,
     pub(crate) owner_save: Latest<Result<Option<String>, String>>,
     pub(crate) usage_load: ForegroundRead<Result<UsageLimitsSnapshot, String>>,
     pub(crate) usage_action: Latest<Result<String, String>>,
@@ -524,7 +526,6 @@ impl DesktopSurfacesState {
             usage_error: None,
             usage_notice: None,
             settings_load: Latest::default(),
-            prefs_writing: false,
             prefs_save_error: None,
             prefs_queue: Default::default(),
             prefs_save: Latest::default(),
@@ -715,6 +716,92 @@ impl DesktopSurfacesState {
         }
     }
 
+    /// What Escape does before it leaves Settings: closes the question or editor over the page.
+    /// One with unsaved text stays, and says so.
+    pub(crate) fn escape_settings_sheet(&mut self) -> bool {
+        if self.cancel_settings_confirmation() {
+            return true;
+        }
+        if self.mutation.is_pending() {
+            return false;
+        }
+        let blank = |fields: &[&TextEdit]| fields.iter().all(|field| field.text.trim().is_empty());
+        let unsaved = match self.settings_tab {
+            SettingsTab::Memory => {
+                let Some(id) = &self.memory_editing_id else { return false };
+                let saved = self.memory_data.as_ref().and_then(|data| data.entries.iter().find(|entry| entry.stable_id() == *id));
+                let unsaved = saved.is_some_and(|entry| entry.value.trim() != self.memory_edit_draft.text.trim());
+                if !unsaved { self.cancel_memory_edit(); }
+                unsaved
+            }
+            SettingsTab::Projects if self.project_detail.is_some() => {
+                if self.storage_report.is_none() { return false; }
+                let unsaved = !self.storage_selection.is_empty();
+                if !unsaved { self.storage_report = None; }
+                unsaved
+            }
+            SettingsTab::Projects => {
+                if self.project_folders.take().is_some() { return true; }
+                let Some(members) = &self.group_members else { return false };
+                let unsaved = !members.is_empty() || !blank(&[&self.group_name]);
+                if !unsaved { self.group_members = None; }
+                unsaved
+            }
+            SettingsTab::Personas => {
+                if !self.persona_form_open && self.persona_edit_previous_id.is_none() { return false; }
+                let saved = self.persona_edit_previous_id.as_ref().and_then(|id|
+                    self.personas_data.as_ref()?.personas.iter().find(|persona| persona.id == *id));
+                let unsaved = match saved {
+                    Some(saved) => self.persona_name.text != saved.name || self.persona_id.text != saved.id
+                        || self.persona_description.text != saved.description || self.persona_instructions.text != saved.instructions,
+                    None => !blank(&[&self.persona_name, &self.persona_id, &self.persona_description, &self.persona_instructions]),
+                };
+                if !unsaved { self.reset_persona_form(); }
+                unsaved
+            }
+            SettingsTab::Routines => {
+                let Some(id) = &self.routine_editing_id else { return false };
+                let saved = self.routines_data.as_ref().and_then(|data| data.routines.iter().find(|routine| routine.id == *id));
+                let unsaved = saved.is_some_and(|routine| routine.title != self.routine_edit_title.text.trim()
+                    || routine.prompt != self.routine_edit_prompt.text.trim());
+                if !unsaved { self.routine_editing_id = None; }
+                unsaved
+            }
+            SettingsTab::Providers => {
+                if let Some(id) = &self.provider_editing_id {
+                    let Some(row) = self.providers_data.as_ref().and_then(|data| data.providers.iter().find(|row| row.instance_id == *id))
+                        else { return false };
+                    let config = row.config.clone().unwrap_or_default();
+                    let name = if row.name == row.instance_id { "" } else { row.name.as_str() };
+                    let unsaved = [(&self.provider_edit_name, name), (&self.provider_edit_binary, config.binary_path.as_str()),
+                        (&self.provider_edit_home, config.home_path.as_str()), (&self.provider_edit_args, config.launch_args.as_str())]
+                        .iter().any(|(edit, saved)| edit.text.trim() != saved.trim());
+                    if unsaved { self.settings_notice = Some("Save or cancel first.".into()); }
+                    else { self.provider_editing_id = None; }
+                    return true;
+                }
+                if !self.provider_add_open { return false; }
+                let unsaved = !blank(&[&self.provider_add_display_name, &self.provider_add_instance_id]);
+                if !unsaved { self.clear_provider_add(); }
+                unsaved
+            }
+            SettingsTab::HostDevices if self.pairing_panel_open => {
+                self.toggle_pairing_panel();
+                false
+            }
+            SettingsTab::HostDevices if self.network_options_open => {
+                let unsaved = self.network_hostname_dirty || self.network_port_dirty;
+                self.network_options_open = unsaved;
+                unsaved
+            }
+            _ => return false,
+        };
+        if unsaved {
+            self.settings_notice = Some("Save or cancel first.".into());
+        }
+        true
+    }
+
     pub fn close(&mut self) -> bool {
         self.routine_webhook.clear();
         self.settings_over_usage = false;
@@ -813,41 +900,50 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
-        if let Some(result) = self.prefs_save.take() {
-            self.prefs_writing = false;
-            if let Err(error) = &result { self.prefs_save_error.get_or_insert_with(|| error.clone()); }
-            if let Some((patch, expected)) = self.prefs_queue.pop_front() {
-                self.start_prefs_save(patch, expected);
-                self.settings_error = self.prefs_save_error.clone();
-            } else if let Some(error) = &self.prefs_save_error {
-                self.settings_error = Some(error.clone());
-                self.settings_notice = None;
+        if let Some(result) = self.prefs_save.take() && let Some(saved) = self.prefs_queue.pop_front() {
+            // Switches preview immediately. Cancel and retry need the last confirmed
+            // text until the host accepts that field's own change.
+            let synced_appearance = saved.theme.is_some() || saved.motion.is_some();
+            let notice = if saved.nickname.is_some() { "Saved assistant name." }
+                else if saved.custom_instructions.is_some() { "Saved instructions." }
+                else if saved.hapstack.is_some() { "Saved to host." }
+                else { "Saved reply settings." };
+            if let Err(error) = result {
+                self.prefs_save_error.get_or_insert(error);
             } else {
-                match result {
-                    Ok((saved, synced_appearance)) => {
-                        self.host_prefs = saved.clone();
-                        self.appearance.remember_host(saved.appearance);
-                        self.settings_error = None;
-                        if synced_appearance {
-                            self.appearance_toast_until = Some(now + 3.5);
-                            self.settings_notice = None;
-                        } else { self.settings_notice = Some("Saved to host.".into()); }
+                if let Some(name) = saved.nickname {
+                    if self.nickname_edit.text != name && self.nickname_edit.text.trim() == name {
+                        self.nickname_edit = TextEdit::new(&name);
                     }
-                    Err(error) => {
-                        self.settings_error = Some(error);
-                        self.settings_notice = None;
-                    }
+                    self.host_prefs.nickname = name;
                 }
+                if let Some(text) = saved.custom_instructions { self.host_prefs.custom_instructions = text; }
             }
-            if !self.prefs_writing { self.request_settings_load(); }
+            self.settings_error = self.prefs_save_error.clone();
+            if self.prefs_queue.is_empty() {
+                self.settings_notice = None;
+                if self.prefs_save_error.is_none() {
+                    self.appearance.remember_host(self.host_prefs.appearance.clone());
+                    if synced_appearance { self.appearance_toast_until = Some(now + 3.5); }
+                    else { self.settings_notice = Some(notice.into()); }
+                }
+                self.request_settings_load();
+            } else {
+                self.start_prefs_save();
+            }
             changed = true;
         }
 
         if let Some(result) = self.owner_save.take() {
             match result {
                 Ok(name) => {
-                    self.owner_name_saved = name.clone();
-                    self.owner_name_edit = TextEdit::new(name.as_deref().unwrap_or(""));
+                    let saved = name.as_deref().unwrap_or("");
+                    if self.owner_name_edit.text != saved {
+                        self.owner_name_edit = TextEdit::new(saved);
+                    }
+                    self.owner_name_saved = name;
+                    // Discard any refresh started before the host accepted this name.
+                    self.settings_load.cancel();
                     self.settings_error = None;
                     self.settings_notice = Some("Saved your name.".into());
                 }
@@ -1558,11 +1654,14 @@ impl DesktopSurfacesState {
     }
 
     fn apply_host_snapshot(&mut self, snapshot: HostSettingsSnapshot) {
-        let owner_dirty = self.owner_name_edit.text.trim()
-            != self.owner_name_saved.as_deref().unwrap_or("").trim();
-        let nickname_dirty = self.nickname_edit.text.trim() != self.host_prefs.nickname.trim();
-        let instructions_dirty =
-            self.instructions_edit.text != self.host_prefs.custom_instructions;
+        // An unchanged read must keep the selection, undo history and any
+        // composition in progress. Only replace a clean field that changed remotely.
+        let update_owner = self.owner_name_saved != snapshot.owner_name
+            && self.owner_name_edit.text.trim() == self.owner_name_saved.as_deref().unwrap_or("").trim();
+        let update_nickname = self.host_prefs.nickname != snapshot.preferences.nickname
+            && self.nickname_edit.text.trim() == self.host_prefs.nickname.trim();
+        let update_instructions = self.host_prefs.custom_instructions != snapshot.preferences.custom_instructions
+            && self.instructions_edit.text == self.host_prefs.custom_instructions;
 
         self.appearance
             .remember_host(snapshot.preferences.appearance.clone());
@@ -1571,13 +1670,13 @@ impl DesktopSurfacesState {
         self.host_version = snapshot.host_version;
         self.hapstack = snapshot.hapstack;
 
-        if !owner_dirty {
+        if update_owner {
             self.owner_name_edit = TextEdit::new(self.owner_name_saved.as_deref().unwrap_or(""));
         }
-        if !nickname_dirty {
+        if update_nickname {
             self.nickname_edit = TextEdit::new(&self.host_prefs.nickname);
         }
-        if !instructions_dirty {
+        if update_instructions {
             self.instructions_edit = TextEdit::new(&self.host_prefs.custom_instructions);
         }
     }
@@ -1587,7 +1686,7 @@ impl DesktopSurfacesState {
     // -----------------------------------------------------------------------
 
     pub(crate) fn request_settings_load(&mut self) {
-        if self.prefs_writing { return; }
+        if !self.prefs_queue.is_empty() { return; }
         let client = self.client.clone();
         self.settings_load
             .request((), move |_| client.fetch_settings());
@@ -1783,9 +1882,7 @@ impl DesktopSurfacesState {
             return;
         }
 
-        let mut updated = self.host_prefs.clone();
-        updated.appearance = next.clone();
-        self.host_prefs = updated.clone();
+        self.host_prefs.appearance = next.clone();
         self.appearance.sync_host(next.clone());
         let patch = PreferencesPatch {
             theme: Some(next.mode.as_wire().to_owned()),
@@ -1793,7 +1890,7 @@ impl DesktopSurfacesState {
             dark_palette: Some(next.palettes.dark),
             ..PreferencesPatch::default()
         };
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_motion(&mut self) {
@@ -1802,14 +1899,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.motion = !updated.motion;
+        self.host_prefs.motion = !self.host_prefs.motion;
         let patch = PreferencesPatch {
-            motion: Some(updated.motion),
+            motion: Some(self.host_prefs.motion),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_detailed_replies(&mut self) {
@@ -1818,14 +1913,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.detailed_replies = !updated.detailed_replies;
+        self.host_prefs.detailed_replies = !self.host_prefs.detailed_replies;
         let patch = PreferencesPatch {
-            detailed_replies: Some(updated.detailed_replies),
+            detailed_replies: Some(self.host_prefs.detailed_replies),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_progress_updates(&mut self) {
@@ -1834,14 +1927,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.progress_updates = !updated.progress_updates;
+        self.host_prefs.progress_updates = !self.host_prefs.progress_updates;
         let patch = PreferencesPatch {
-            progress_updates: Some(updated.progress_updates),
+            progress_updates: Some(self.host_prefs.progress_updates),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_prompt_suggestions(&mut self) {
@@ -1850,14 +1941,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.prompt_suggestions = !updated.prompt_suggestions;
+        self.host_prefs.prompt_suggestions = !self.host_prefs.prompt_suggestions;
         let patch = PreferencesPatch {
-            prompt_suggestions: Some(updated.prompt_suggestions),
+            prompt_suggestions: Some(self.host_prefs.prompt_suggestions),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn toggle_hapstack(&mut self) {
@@ -1866,14 +1955,12 @@ impl DesktopSurfacesState {
                 Some("Changing host settings requires settings:write access.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.hapstack = !updated.hapstack;
+        self.host_prefs.hapstack = !self.host_prefs.hapstack;
         let patch = PreferencesPatch {
-            hapstack: Some(updated.hapstack),
+            hapstack: Some(self.host_prefs.hapstack),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn trigger_hapstack_check(&mut self) {
@@ -1924,14 +2011,11 @@ impl DesktopSurfacesState {
             self.settings_error = Some("Choose a name of 1 to 32 characters.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.nickname = next.clone();
         let patch = PreferencesPatch {
             nickname: Some(next),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
     pub(crate) fn save_instructions_edit(&mut self) {
@@ -1946,38 +2030,28 @@ impl DesktopSurfacesState {
                 Some("Custom instructions must be at most 6,000 characters.".into());
             return;
         }
-        let mut updated = self.host_prefs.clone();
-        updated.custom_instructions = next.clone();
         let patch = PreferencesPatch {
             custom_instructions: Some(next),
             ..PreferencesPatch::default()
         };
-        self.host_prefs = updated.clone();
-        self.dispatch_prefs_save(patch, updated);
+        self.dispatch_prefs_save(patch);
     }
 
-    fn dispatch_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
-        if !self.prefs_writing { self.prefs_save_error = None; }
+    fn dispatch_prefs_save(&mut self, patch: PreferencesPatch) {
+        if self.prefs_queue.is_empty() { self.prefs_save_error = None; }
         self.settings_error = self.prefs_save_error.clone();
         let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
         self.appearance_toast_until = None;
         self.settings_notice = (!synced_appearance).then(|| "Saving…".into());
         self.settings_load.cancel();
-        if self.prefs_writing {
-            self.prefs_queue.push_back((patch, expected));
-        } else {
-            self.start_prefs_save(patch, expected);
-        }
+        self.prefs_queue.push_back(patch);
+        if self.prefs_queue.len() == 1 { self.start_prefs_save(); }
     }
 
-    fn start_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
-        self.prefs_writing = true;
-        let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
+    fn start_prefs_save(&mut self) {
+        let Some(patch) = self.prefs_queue.front().cloned() else { return };
         let client = self.client.clone();
-        self.prefs_save.request((), move |_| {
-            client.save_preferences(&patch)?;
-            Ok((expected, synced_appearance))
-        });
+        self.prefs_save.request((), move |_| client.save_preferences(&patch));
     }
 
     // -----------------------------------------------------------------------
@@ -2284,6 +2358,28 @@ impl DesktopSurfacesState {
         if self.scopes().can_manage_limits && !self.project_profile_is_fresh(&id) {
             self.project_preferences(id, None);
         }
+    }
+
+    /// The field or dialog on the open project that closing it would throw away, and what to do.
+    fn project_details_unfinished(&self) -> Option<(String, &'static str)> {
+        if let Some(removal) = &self.project_inspection {
+            return Some((format!("project-delete-input-{}", removal.project_id), "Remove this project or cancel first, then search again."));
+        }
+        let saved = self.project_profile.as_ref();
+        let field = if self.profile_title.text != saved.map_or("", |p| p.title.as_str()) {
+            "project-profile-title"
+        } else if self.profile_icon.text != saved.map_or("", |p| p.icon.as_str()) {
+            "project-profile-icon"
+        } else if !self.action_name.text.is_empty() {
+            "project-action-name"
+        } else if !self.action_command.text.is_empty() {
+            "project-action-command"
+        } else if !self.storage_selection.is_empty() {
+            return Some(("storage-remove-selected".into(), "Remove the selected worktrees or clear the selection, then search again."));
+        } else {
+            return None;
+        };
+        Some((field.into(), "This project has unsaved changes. Save or clear them, then search again."))
     }
 
     fn close_project_details(&mut self) {
@@ -3092,9 +3188,14 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn set_apps_subtab(&mut self, subtab: AppsSubTab) {
+        self.show_apps_subtab(subtab);
+        self.request_apps_load();
+    }
+
+    /// Switches the panel only. Opening the page loads it.
+    fn show_apps_subtab(&mut self, subtab: AppsSubTab) {
         self.apps_subtab = subtab;
         self.set_settings_read_error(SettingsTab::Apps, None);
-        self.request_apps_load();
     }
 
     pub(crate) fn select_apps_provider(&mut self, instance_id: String) {
@@ -4035,7 +4136,7 @@ pub fn view<S: 'static>(
 ) -> El {
     let s = read(state);
     match s.active {
-        Some(DesktopSurface::Settings) => settings_view(s, write, c, narrow, marks, dock_room, false),
+        Some(DesktopSurface::Settings) => settings_view(s, write, c, narrow, narrow, marks, false),
         Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow, dock_room),
         None => el().w_full().grow(1.),
     }

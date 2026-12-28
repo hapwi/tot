@@ -77,7 +77,7 @@ final class PrimaryFlowTests: XCTestCase {
         if !visualOnly { XCTAssertTrue(app.staticTexts["Connected backend"].waitForExistence(timeout: 5)) }
         if !visualOnly { XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 15)) }
         capture("connection")
-        app.navigationBars["Connection"].buttons["BackButton"].tap()
+        app.navigationBars["Connection & access"].buttons["BackButton"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
         app.openTotLimits()
         XCTAssertTrue(app.navigationBars["Provider limits"].waitForExistence(timeout: 5))

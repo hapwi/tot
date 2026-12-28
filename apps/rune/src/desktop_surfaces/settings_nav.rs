@@ -1,20 +1,19 @@
-//! Settings shell: grouped navigation (Personal, Workspace, Tools, System),
-//! live search filter, and active page dispatch.
+//! Settings shell: one fixed sidebar with search and every page, and the open page beside it.
 
 use super::DesktopSurfacesState;
-use super::models::SettingsTab;
+use super::models::{AppsSubTab, SettingsTab};
 use super::settings_integrations::{
-    settings_apps_body, settings_browser_body, settings_providers_body,
+    apps_sheet, providers_sheet, settings_apps_body, settings_browser_body, settings_providers_body,
 };
 use super::settings_personal::{
-    settings_appearance_body, settings_general_body, settings_memory_body,
+    memory_sheet, settings_appearance_body, settings_general_body, settings_memory_body,
 };
-use super::settings_system::{settings_host_devices_body, settings_updates_body};
+use super::settings_system::{devices_sheet, settings_host_devices_body, settings_updates_body, updates_sheet};
 use super::settings_workspace::{
-    settings_hapstack_body, settings_personas_body, settings_projects_body,
-    settings_routines_body,
+    personas_sheet, projects_sheet, routines_sheet, settings_hapstack_body, settings_personas_body,
+    settings_projects_body, settings_routines_body,
 };
-use super::ui::{BODY, LABEL, META, badge_pill, banner, neutral_focus, txt};
+use super::ui::{BODY, META, SECTION_GAP, Sheet, neutral_focus, txt};
 use crate::{appearance::ThemeColors, browser, hugeicons, icons};
 use rune::{Curve, Cursor, Easing, El, Icon, Key, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text_input};
 
@@ -24,46 +23,25 @@ struct SettingsGroup {
 }
 
 const GROUPS: &[SettingsGroup] = &[
-    SettingsGroup {
-        label: "Personal",
-        tabs: &[
-            SettingsTab::General,
-            SettingsTab::Memory,
-            SettingsTab::Appearance,
-        ],
-    },
-    SettingsGroup {
-        label: "Workspace",
-        tabs: &[
-            SettingsTab::Projects,
-            SettingsTab::Personas,
-            SettingsTab::Routines,
-            SettingsTab::Hapstack,
-        ],
-    },
-    SettingsGroup {
-        label: "Tools",
-        tabs: &[
-            SettingsTab::Providers,
-            SettingsTab::Apps,
-            SettingsTab::Browser,
-        ],
-    },
-    SettingsGroup {
-        label: "System",
-        tabs: &[SettingsTab::HostDevices, SettingsTab::Updates],
-    },
+    SettingsGroup { label: "Personal", tabs: &[SettingsTab::General, SettingsTab::Appearance, SettingsTab::Memory] },
+    SettingsGroup { label: "Agents", tabs: &[SettingsTab::Providers, SettingsTab::Personas, SettingsTab::Routines] },
+    SettingsGroup { label: "Tools", tabs: &[SettingsTab::Apps, SettingsTab::Hapstack, SettingsTab::Browser] },
+    SettingsGroup { label: "Workspace", tabs: &[SettingsTab::Projects] },
+    SettingsGroup { label: "System", tabs: &[SettingsTab::HostDevices, SettingsTab::Updates] },
 ];
 
-const TITLE: TextStyle = TextStyle::new(22., 600.).lh(28.);
-const NAV_TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
-pub(crate) const NAV_WIDTH: f32 = 232.;
-pub(crate) const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 740.;
-const NARROW_SIDE: f32 = 14.;
-const NARROW_TOP: f32 = 10.;
-const WIDE_SIDE: f32 = 12.;
-const WIDE_TOP: f32 = 14.;
-const HEADER_HEIGHT: f32 = 36.;
+const TITLE: TextStyle = TextStyle::new(17., 600.).lh(24.);
+/// Below this width the sidebar becomes a drawer over the page, and rows stack.
+pub(crate) const SETTINGS_WIDE_MIN_WIDTH: f32 = 740.;
+/// Below this width, a name, its field and its buttons no longer share a line beside the sidebar.
+pub(crate) const SETTINGS_FORM_MIN_WIDTH: f32 = 900.;
+pub(crate) const NAV_WIDTH: f32 = 224.;
+const DRAWER_WIDTH: f32 = 272.;
+/// The search field, the page title and Close share this band, whatever page is open.
+const HEADER_HEIGHT: f32 = 56.;
+const PAGE_WIDTH: f32 = 720.;
+/// Room under the last row, so it can always scroll clear of an error at the bottom.
+const PAGE_END: f32 = 88.;
 
 const MEMORY: Icon = hugeicons::BRAIN;
 const APPEARANCE: Icon = hugeicons::PALETTE;
@@ -91,16 +69,14 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
     }
 }
 
-
 fn close_settings_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
     neutral_focus(row(), c).key("settings-close").size(36., 36.).center()
-        .radius(8.).continuous_corners().hover_group()
+        .radius(9.).continuous_corners().hover_fill(c.hover).press_fill(c.active)
         .role("button").label("Close settings").help("Close settings (Esc)")
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
         .child(el().key("settings-close-face").size(28., 28.).center().radius(7.)
-            .continuous_corners().fill(c.card).border(1., super::ui::hairline(c))
-            .group_opacity(0.72, 1.).a11y_hidden()
-            .child(icon(&icons::CLEAR, 13.).color(c.text)))
+            .continuous_corners().a11y_hidden()
+            .child(icon(&icons::CLEAR, 14.).color(c.secondary)))
         .on_press_tx(move |root: &mut S, tx| {
             write(root).dismiss_settings();
             tx.instant();
@@ -125,75 +101,258 @@ fn summary(tab: SettingsTab) -> &'static str {
     }
 }
 
-fn page_description(tab: SettingsTab) -> &'static str {
-    match tab {
-        SettingsTab::General => "Change how Tot talks with you and works by default.",
-        SettingsTab::Memory => "Review what Tot remembers across your conversations.",
-        SettingsTab::Appearance => "Make threads, themes and motion feel right for you.",
-        SettingsTab::Projects => "Manage the folders and repositories Tot works in.",
-        SettingsTab::Personas => "Set up specialist agents you can call into a conversation.",
-        SettingsTab::Routines => "Automate work on a schedule or when an event happens.",
-        SettingsTab::Hapstack => "Configure the reusable tools and workflows available to Tot.",
-        SettingsTab::Providers => "Connect providers and choose models for Tot and workers.",
-        SettingsTab::Apps => "Manage provider plugins and connect MCP servers.",
-        SettingsTab::Browser => "See which browser features are available on this computer.",
-        SettingsTab::HostDevices => "Manage your Tot host, paired devices and worker computers.",
-        SettingsTab::Updates => "Check for new versions and see what changed.",
+/// One setting search can open directly: its page scrolls to `key` and focuses it.
+pub(super) struct Setting {
+    pub(super) tab: SettingsTab,
+    pub(super) label: &'static str,
+    pub(super) key: &'static str,
+    /// Other words people use for it.
+    words: &'static str,
+    needs: Needs,
+}
+
+/// The access that makes a setting's control usable. Without it, search still shows the row.
+#[derive(Clone, Copy)]
+enum Needs { Nothing, SettingsAccess, FullControl }
+use Needs::{FullControl, Nothing, SettingsAccess};
+
+const fn setting(tab: SettingsTab, label: &'static str, key: &'static str, words: &'static str, needs: Needs) -> Setting {
+    Setting { tab, label, key, words, needs }
+}
+
+pub(super) const SETTINGS: &[Setting] = &[
+    setting(SettingsTab::General, "Your name", "settings-owner-name", "my owner name", SettingsAccess),
+    setting(SettingsTab::General, "Assistant name", "settings-nickname", "nickname rename tot", SettingsAccess),
+    setting(SettingsTab::General, "Detailed replies", "settings-detailed-replies", "verbose explain", SettingsAccess),
+    setting(SettingsTab::General, "Progress updates", "settings-progress-updates", "status notifications", SettingsAccess),
+    setting(SettingsTab::General, "Suggested replies", "settings-prompt-suggestions", "prompt suggestions tab", SettingsAccess),
+    setting(SettingsTab::General, "Custom instructions", "settings-instructions", "rules guidance prompt", SettingsAccess),
+    #[cfg(not(target_os = "ios"))]
+    setting(SettingsTab::General, "Record audio for models", "settings-record-audio", "microphone voice dictation", Nothing),
+    #[cfg(not(target_os = "ios"))]
+    setting(SettingsTab::General, "Remove filler words", "settings-dictation-cleanup", "dictation voice um uh", Nothing),
+    setting(SettingsTab::Appearance, "Color mode", "appearance-mode-system", "dark mode light mode colour system", Nothing),
+    setting(SettingsTab::Appearance, "Theme sync", "appearance-target-device", "save theme changes to location sync device", Nothing),
+    setting(SettingsTab::Appearance, "Animate the Tot orb", "settings-motion-toggle", "reduced motion animation", SettingsAccess),
+    #[cfg(not(target_os = "ios"))]
+    setting(SettingsTab::Appearance, "Interface font", "appearance-font-OpenMono", "ui font fonts typography", Nothing),
+    #[cfg(not(target_os = "ios"))]
+    setting(SettingsTab::Appearance, "Thread font", "appearance-thread-font-OpenMono", "chat font message font fonts typography", Nothing),
+    setting(SettingsTab::Memory, "Search memories", "memory-search", "find remembered", Nothing),
+    setting(SettingsTab::Providers, "Main conversation model", "lead-model-picker-toggle", "lead model default", SettingsAccess),
+    setting(SettingsTab::Providers, "Worker model", "worker-model-picker-toggle", "default model workers", SettingsAccess),
+    setting(SettingsTab::Providers, "Check for provider updates automatically", "providers-update-checks-toggle", "cli version", SettingsAccess),
+    setting(SettingsTab::Personas, "New persona", "persona-new", "create add persona agent", SettingsAccess),
+    setting(SettingsTab::Apps, "Provider extensions", "apps-subtab-provider", "plugins apps", Nothing),
+    setting(SettingsTab::Apps, "MCP servers", "apps-subtab-direct", "connections add server tools", Nothing),
+    setting(SettingsTab::Hapstack, "Hapstack skills", "settings-hapstack-toggle", "enable turn off playbooks", SettingsAccess),
+    setting(SettingsTab::Projects, "Add project", "projects-browse", "register repository folder", FullControl),
+    setting(SettingsTab::Projects, "Group repositories", "projects-group", "repository groups", FullControl),
+    setting(SettingsTab::Projects, "Import from T3 Code", "projects-import-endpoint", "t3 endpoint", FullControl),
+    setting(SettingsTab::HostDevices, "Private connection", "network-tailscale-toggle", "tailscale https remote access", FullControl),
+    setting(SettingsTab::HostDevices, "Pair a device", "pair-device-toggle", "pairing qr code iphone phone", FullControl),
+    setting(SettingsTab::HostDevices, "Add a Tot host", "host-link-input", "link host computer", FullControl),
+    setting(SettingsTab::Updates, "Update channel", "updates-channel-stable", "stable latest", Nothing),
+];
+
+/// A row of the sidebar: a page, or one setting on a page.
+#[derive(Clone, Copy)]
+enum Found {
+    Page(SettingsTab),
+    Setting(&'static Setting),
+}
+
+impl Found {
+    /// Its row's key: a page's own in the sidebar, and a result's while searching.
+    fn key(self, searching: bool) -> String {
+        match self {
+            Self::Page(tab) if !searching => tab.key().into(),
+            Self::Page(tab) => format!("settings-result-{}", tab.key()),
+            Self::Setting(setting) => format!("settings-result-{}", setting.key),
+        }
+    }
+
+    fn tab(self) -> SettingsTab {
+        match self {
+            Self::Page(tab) => tab,
+            Self::Setting(setting) => setting.tab,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Page(tab) => tab.label(),
+            Self::Setting(setting) => setting.label,
+        }
+    }
+
+    /// Best match first; `None` when the query isn't about this. Whole words come before parts
+    /// of words, and titles before the words behind them.
+    fn rank(self, query: &str) -> Option<u8> {
+        let label = self.label().to_ascii_lowercase();
+        let (about, words) = match self {
+            Self::Page(tab) => (summary(tab).to_ascii_lowercase(), tab.keywords().to_ascii_lowercase()),
+            Self::Setting(setting) => (String::new(), setting.words.to_owned()),
+        };
+        let all = format!("{label} {words}");
+        let opens = |text: &str, end: &str| text.strip_prefix(query)
+            .map(|rest| rest.strip_prefix(end).unwrap_or(rest))
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+        let whole = |text: &str| query.split_whitespace()
+            .all(|term| text.split(|c: char| !c.is_alphanumeric()).any(|word| word == term));
+        let part = |text: &str| query.split_whitespace().all(|term| text.contains(term));
+        let page = u8::from(matches!(self, Self::Page(_)));
+        Some(if opens(&label, "s") {
+            0
+        } else if opens(&about, "") {
+            1
+        } else if whole(&label) {
+            2
+        } else if label.starts_with(query) {
+            3
+        } else if part(&label) {
+            4
+        } else if whole(&all) {
+            5 + page
+        } else if match self { Self::Page(tab) => tab.matches_query(query), Self::Setting(_) => part(&all) } {
+            7 + page
+        } else {
+            return None;
+        })
     }
 }
 
-struct SettingTarget {
-    tab: SettingsTab,
-    label: &'static str,
-    key: &'static str,
-    aliases: &'static [&'static str],
-}
-
-const TARGETS: &[SettingTarget] = &[
-    #[cfg(not(target_os = "ios"))]
-    SettingTarget { tab: SettingsTab::Appearance, label: "Thread font", key: "appearance-thread-font-OpenMono", aliases: &["thread font", "chat font", "message font"] },
-    #[cfg(not(target_os = "ios"))]
-    SettingTarget { tab: SettingsTab::Appearance, label: "Interface font", key: "appearance-font-OpenMono", aliases: &["interface font", "ui font", "font", "fonts", "typography"] },
-    SettingTarget { tab: SettingsTab::Appearance, label: "Color mode", key: "appearance-mode-system", aliases: &["dark mode", "light mode", "color mode", "colour mode"] },
-    SettingTarget { tab: SettingsTab::Appearance, label: "Tot orb animation", key: "settings-motion-toggle", aliases: &["reduced motion", "orb", "motion", "animation"] },
-    SettingTarget { tab: SettingsTab::General, label: "Your name", key: "settings-owner-name", aliases: &["your name", "my name", "owner name"] },
-];
-
-fn target(tab: SettingsTab, query: &str) -> Option<&'static SettingTarget> {
-    TARGETS.iter().find(|entry| entry.tab == tab && entry.aliases.contains(&query))
-}
-
-fn results(query: &str) -> Vec<SettingsTab> {
+/// Every page in order without a query; otherwise the pages and settings it matches, best first.
+fn results(query: &str) -> Vec<Found> {
     let query = query.trim().to_ascii_lowercase();
-    let mut tabs: Vec<_> = SettingsTab::ALL.iter().copied().filter(|tab| tab.matches_query(&query) || target(*tab, &query).is_some()).collect();
-    tabs.sort_by_key(|tab| (!tab.label().to_ascii_lowercase().starts_with(&query), target(*tab, &query).is_none()));
-    tabs
+    let pages = SettingsTab::ALL.iter().copied().map(Found::Page);
+    if query.is_empty() {
+        return pages.collect();
+    }
+    let mut found: Vec<_> = pages.chain(SETTINGS.iter().map(Found::Setting))
+        .filter_map(|entry| Some((entry.rank(&query)?, entry))).collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, entry)| entry).collect()
 }
 
-fn open_page(s: &mut DesktopSurfacesState, tab: SettingsTab, narrow: bool, tx: &mut Tx) {
-    let target = target(tab, &s.settings_search.text.trim().to_ascii_lowercase());
-    tx.instant();
-    s.select_settings_tab(tab);
-    if let Some(target) = target {
-        tx.scroll_center_in_instant("settings-scroll", target.key);
-        if target.key != "settings-owner-name" {
-            tx.focus_when_shown(target.key, true);
-            return;
+/// Settings on a view inside their page can't open while that page's own switch is off for a save.
+fn can_open(s: &DesktopSurfacesState, found: Found) -> bool {
+    let Found::Setting(setting) = found else { return true };
+    !s.mutation.is_pending() || !(setting.key.starts_with("apps-subtab-")
+        || setting.tab == SettingsTab::Projects && s.project_detail.is_some())
+}
+
+/// Shows the view that holds a setting. Returns the control to focus there, and why another
+/// one takes its place when unfinished work keeps the current view open.
+fn reveal(s: &mut DesktopSurfacesState, setting: &Setting) -> (String, Option<&'static str>) {
+    if setting.tab == SettingsTab::Projects && s.project_detail.is_some() {
+        if let Some(held) = s.project_details_unfinished() {
+            return (held.0, Some(held.1));
         }
-        if s.scopes().can_write_settings && !s.owner_save.is_pending() {
-            s.owner_name_edit.focused = true;
-            tx.focus_when_shown(target.key, true);
+        s.close_project_details();
+    }
+    match setting.key {
+        "apps-subtab-provider" => s.show_apps_subtab(AppsSubTab::ProviderApps),
+        "apps-subtab-direct" => s.show_apps_subtab(AppsSubTab::DirectConnections),
+        // An open form stands in for the button that opens it.
+        "persona-new" if s.persona_form_open || s.persona_edit_previous_id.is_some() => return ("persona-name-input".into(), None),
+        "projects-group" if s.group_members.is_some() => return ("group-name".into(), None),
+        _ => {}
+    }
+    (setting.key.into(), None)
+}
+
+/// Opens a setting as its search result does.
+#[cfg(test)]
+pub(super) fn open_setting(s: &mut DesktopSurfacesState, key: &str, tx: &mut Tx) {
+    let setting = SETTINGS.iter().find(|setting| setting.key == key).unwrap();
+    open_found(s, Found::Setting(setting), false, tx);
+}
+
+fn open_found(s: &mut DesktopSurfacesState, found: Found, narrow: bool, tx: &mut Tx) {
+    if !can_open(s, found) {
+        return;
+    }
+    let tab = found.tab();
+    tx.instant();
+    let (mut key, mut held) = if let Found::Setting(setting) = found { reveal(s, setting) } else { Default::default() };
+    if tab == s.settings_tab && matches!(found, Found::Page(_)) {
+        // The page is already here, with any review it has open.
+        close_list(s);
+    } else {
+        s.select_settings_tab(tab);
+    }
+    // An editor over the page keeps its draft and the keyboard; a question just closes.
+    let sheet = |s: &DesktopSurfacesState| open_sheet(s, |s| s, &s.colors(true), narrow, &Default::default());
+    if matches!(found, Found::Setting(_)) && held.is_none() && sheet(s).is_some() {
+        s.cancel_settings_confirmation();
+        if let Some(sheet) = sheet(s) && sheet.focus != key {
+            key = sheet.focus;
+            held = Some("Finish or close this first, then search again.");
+        }
+    }
+    if let Some(held) = held {
+        s.settings_notice = Some(held.into());
+    }
+    if let Found::Setting(setting) = found {
+        tx.scroll_center_in_instant("settings-scroll", key.clone());
+        let scopes = s.scopes();
+        if match setting.needs {
+            Nothing => true,
+            SettingsAccess => scopes.can_write_settings,
+            FullControl => scopes.can_manage_limits,
+        } {
+            // A field left focused on another page would take focus back as that page returns.
+            for field in [&mut s.owner_name_edit, &mut s.nickname_edit, &mut s.instructions_edit,
+                &mut s.memory_search, &mut s.project_import_endpoint, &mut s.host_link_input] {
+                field.focused = false;
+            }
+            tx.focus_when_shown(key, true);
             return;
         }
     } else {
         tx.scroll_to_instant("settings-scroll", 0., 0.);
     }
-    if narrow {
-        tx.focus_when_shown("settings-directory-toggle", tx.by_keys());
+    focus_page(tab, narrow, tx);
+}
+
+fn open_page(s: &mut DesktopSurfacesState, tab: SettingsTab, narrow: bool, tx: &mut Tx) {
+    tx.instant();
+    if s.settings_tab == tab {
+        close_list(s);
     } else {
-        tx.focus_when_shown(tab.key(), tx.by_keys());
-        tx.scroll_into_view_in("settings-nav-scroll", tab.key());
+        s.select_settings_tab(tab);
+        tx.scroll_to_instant("settings-scroll", 0., 0.);
     }
+    focus_page(tab, narrow, tx);
+}
+
+/// The open page's row keeps the keyboard. Where the drawer took that row with it, the button
+/// that brings it back does.
+fn focus_page(tab: SettingsTab, narrow: bool, tx: &mut Tx) {
+    tx.focus_when_shown(if narrow { "settings-directory-toggle" } else { tab.key() }, tx.by_keys());
+}
+
+/// Move to the search field, opening the drawer that holds it in a narrow window.
+pub(crate) fn focus_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
+    s.settings_directory_open = true;
+    tx.focus_when_shown("settings-search", true);
+    s.settings_search.anchor = 0;
+    s.settings_search.focus = s.settings_search.text.len();
+}
+
+fn searching(s: &DesktopSurfacesState) -> bool {
+    !s.settings_search.text.trim().is_empty()
+}
+
+/// Whether a narrow window shows the sidebar over the page, which can't be reached until it closes.
+fn drawer_open(s: &DesktopSurfacesState, narrow: bool) -> bool {
+    narrow && (s.settings_directory_open || searching(s))
+}
+
+fn close_list(s: &mut DesktopSurfacesState) {
+    s.settings_directory_open = false;
+    s.settings_search = TextEdit::new("");
 }
 
 fn clear_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
@@ -207,18 +366,19 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
         .on_key_preview(move |root: &mut S, ev, tx| {
             if ev.mods.shift || ev.mods.alt { return false; }
             if ev.is_command('f') || ev.is_command('k') {
-                tx.focus("settings-search", true);
-                tx.select_all_text("settings-search");
+                focus_search(write(root), tx);
                 return true;
             }
             if ev.mods.ctrl || ev.mods.cmd { return false; }
             if ev.key == Key::Escape {
                 let state = write(root);
-                if !state.settings_search.text.is_empty() {
-                    clear_search(state, tx);
-                } else if state.composer_model_open {
+                // An open search or drawer hears Escape itself, wherever focus is.
+                if drawer_open(state, narrow) || searching(state) { return false; }
+                // Rune previews the parent first. Let an edited name handle its own Cancel.
+                if matches!(tx.focused(), Some("settings-owner-name" | "settings-nickname")) { return false; }
+                if state.composer_model_open {
                     state.close_composer_model_picker();
-                } else if !state.cancel_settings_confirmation() {
+                } else if !state.escape_settings_sheet() {
                     state.dismiss_settings();
                     tx.focus_when_shown(if narrow { "message" } else { "settings" }, tx.by_keys());
                 }
@@ -226,36 +386,35 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
                 return true;
             }
             let Some(key) = tx.focused() else { return false; };
+            let s = write(root);
             let search = key == "settings-search";
-            if !search && key != "settings-search-clear" && !key.starts_with("settings-tab-") {
+            if !search && !key.starts_with("settings-result-") && !key.starts_with("settings-tab-") {
                 return false;
             }
-            let s = write(root);
             if !matches!(ev.key, Key::Down | Key::Up | Key::Home | Key::End) { return false; }
-            let tabs = results(&s.settings_search.text);
+            let searching = searching(s);
+            let mut found = results(&s.settings_search.text);
+            found.retain(|entry| can_open(s, *entry));
             let next = if search {
                 match ev.key {
-                    Key::Down => tabs.first(),
-                    Key::Up => tabs.last(),
+                    Key::Down => found.first(),
+                    Key::Up => found.last(),
                     _ => return false,
                 }
-            } else if let Some(i) = tabs.iter().position(|tab| tab.key() == key) {
+            } else if let Some(i) = found.iter().position(|entry| entry.key(searching) == key) {
                 match ev.key {
-                    Key::Down => tabs.get(i + 1),
-                    Key::Up => i.checked_sub(1).and_then(|prev| tabs.get(prev)),
-                    Key::Home => tabs.first(),
-                    Key::End => tabs.last(),
+                    Key::Down => found.get(i + 1),
+                    Key::Up => i.checked_sub(1).and_then(|prev| found.get(prev)),
+                    Key::Home => found.first(),
+                    Key::End => found.last(),
                     _ => return false,
                 }
             } else {
                 return false;
             };
-            if let Some(tab) = next {
-                if s.settings_search.text.trim().is_empty() {
-                    s.settings_directory_open = true;
-                }
-                tx.focus_when_shown(tab.key(), true);
-                tx.scroll_into_view_in("settings-nav-scroll", tab.key());
+            if let Some(entry) = next {
+                tx.focus(entry.key(searching), true);
+                tx.scroll_into_view_in("settings-nav-scroll", entry.key(searching));
             } else {
                 tx.focus("settings-search", true);
             }
@@ -278,94 +437,158 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
                 .child(txt(shortcut, TextStyle::new(10., 500.).lh(14.), c.secondary))
         })
     };
-    super::ui::field_box(row().key("settings-search-box").w_full().h(36.).px(9.).gap(7.).items_center(), c, 8.)
+    super::ui::field_box(row().key("settings-search-box").w_full().h(32.).px(9.).gap(7.).items_center(), c, 8.)
         .focus_within_ring(1., -1., c.secondary.alpha(if c.dark { 0.58 } else { 0.72 }))
         .focus_ring_radius(8.)
-        .child(icon(&icons::SEARCH, 15.).color(c.secondary))
+        .child(icon(&icons::SEARCH, 14.).color(c.secondary))
         .child(
             text_input(&s.settings_search, BODY).single_line().no_focus_ring()
-                .key("settings-search").grow(1.).min_w(0.).h(30.).py(5.)
-                .label("Search settings").placeholder("Search settings", c.muted).color(c.text)
-                .help("Use the arrow keys to browse results. Enter opens a page. Esc clears the search.")
+                .key("settings-search").grow(1.).min_w(0.).h(28.).py(4.)
+                .label("Search settings").placeholder("Search", c.muted).color(c.text)
+                // Spoken only: a tooltip here would cover the first results.
+                .description("Use the arrow keys to browse results. Enter opens the highlighted one. Esc clears the search.")
                 .on_edit(move |root: &mut S| &mut write(root).settings_search)
                 .on_input_change(|_: &mut S, tx| tx.scroll_to_instant("settings-nav-scroll", 0., 0.))
                 .on_submit(move |root: &mut S, tx| {
                     let state = write(root);
                     let query = state.settings_search.text.trim();
-                    if !query.is_empty() && let Some(&tab) = results(query).first() {
-                        open_page(state, tab, narrow, tx);
+                    if !query.is_empty() && let Some(found) = results(query).into_iter().find(|found| can_open(state, *found)) {
+                        open_found(state, found, narrow, tx);
                     }
                 }),
         )
         .children(action)
 }
 
+/// Every page by group, or what the query matches in the same place.
 fn directory<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
 ) -> El {
-    let query = s.settings_search.text.trim().to_ascii_lowercase();
-    let section = |label: &str, tabs: &[SettingsTab], searching: bool| {
-        let mut entries = col().w_full().gap(2.).role("tablist").label(label);
-        for &tab in tabs {
-            let active = s.settings_tab == tab;
-            let fg = if active { c.text } else { c.secondary };
-            let subtitle = target(tab, &query).map_or(summary(tab), |target| target.label);
-            let title = txt(tab.label(), if active { super::ui::LABEL_STRONG } else { BODY }, fg).truncate();
-            let mut item = row().key(tab.key()).w_full().min_h(34.).px(10.).py(6.).gap(9.).items_center()
-                .radius(8.).continuous_corners()
-                .role("tab").label(tab.label()).help(subtitle).checked(active)
-                .focusable(true).press_on_return().cursor(Cursor::Pointer)
-                .hover_fill(if active { c.active } else { c.hover })
-                .press_fill(c.active).focus_ring(1.5, 1., c.secondary)
-                .child(icon(tab_icon(tab), 16.).color(fg))
-                .child(col().min_w(0.).grow(1.).gap(2.).child(title)
-                    .children((searching || narrow).then(|| txt(subtitle, META, c.secondary).wrap())))
-                .on_press_tx(move |root: &mut S, tx| open_page(write(root), tab, narrow, tx));
-            if active {
-                item = crate::workspace_view::rail_selected(item, c);
-            }
-            entries = entries.child(item);
-        }
-        col().w_full().gap(4.)
-            .child(txt(label, super::ui::META_ON, c.secondary).px(10.).role("heading").level(2))
-            .child(entries)
+    let searching = searching(s);
+    let found = results(&s.settings_search.text);
+    // What Enter opens from the field.
+    let first = (searching && s.settings_search.focused).then(|| found.iter().find(|found| can_open(s, **found)).map(|found| found.key(true))).flatten();
+    let item = |found: Found| {
+        let tab = found.tab();
+        let page = matches!(found, Found::Page(_));
+        let context = if page { summary(tab) } else { tab.label() };
+        let open = can_open(s, found);
+        let active = !searching && s.settings_tab == tab;
+        let key = found.key(searching);
+        let ready = first.as_ref() == Some(&key);
+        let line = row().key(key).w_full().min_h(if searching { 44. } else if narrow { 36. } else { 32. })
+            .px(9.).py(4.).gap(9.).items_center().radius(8.).continuous_corners()
+            .role(if searching { "option" } else { "tab" })
+            .label(if page { found.label().to_owned() } else { format!("{}, {}", found.label(), tab.label()) })
+            .description(context).checked(if searching { ready } else { active })
+            .focusable(true).press_on_return().cursor(Cursor::Pointer).hover_group()
+            .hover_fill(if active { c.active } else { c.hover }).press_fill(c.active).focus_ring(1.5, 0., c.secondary)
+            .child(icon(tab_icon(tab), 16.).color(if active { c.text } else { c.secondary }))
+            .child(col().min_w(0.).grow(1.)
+                .child(txt(found.label(), super::ui::LABEL, if active || searching { c.text } else { c.secondary })
+                    .group_color(c.text).w_full().wrap())
+                .children(searching.then(|| txt(context, META, c.secondary).w_full().wrap())))
+            .disabled(!open).opacity(if open { 1. } else { 0.55 })
+            .on_press_tx(move |root: &mut S, tx| match found {
+                Found::Page(tab) => open_page(write(root), tab, narrow, tx),
+                Found::Setting(_) => open_found(write(root), found, narrow, tx),
+            });
+        if active { crate::workspace_view::rail_selected(line, c) } else if ready { line.fill(c.hover) } else { line }
     };
-    let mut list = col().key("settings-directory").w_full().gap(12.).px(2.).pt(2.).pb(16.);
-    if query.is_empty() {
-        for group in GROUPS {
-            list = list.child(section(group.label, group.tabs, false));
-        }
-    } else {
-        let tabs = results(&query);
-        list = list.child(match tabs.len() {
-            0 => super::ui::settings_section("No settings found", None,
-                txt("Try “font” or “dictation”.", META, c.secondary).wrap(), c)
-                .key("settings-empty").role("status").px(10.).py(8.),
-            1 => section("1 result", &tabs, true),
-            n => section(&format!("{n} results"), &tabs, true),
+    let section = |label: &str, entries: Vec<El>| col().w_full().gap(3.)
+        .child(txt(label, META, c.muted).px(9.).pb(1.).role("heading").level(2))
+        .child(col().w_full().gap(1.).role(if searching { "listbox" } else { "tablist" }).label(label).children(entries));
+    let mut list = col().key("settings-directory").w_full().gap(13.).px(10.).pt(2.).pb(14.);
+    if searching {
+        list = list.child(match found.len() {
+            0 => col().key("settings-empty").role("status").w_full().px(9.).py(8.).gap(3.)
+                .child(txt("No settings found", super::ui::LABEL, c.text))
+                .child(txt("Try “font” or “dictation”.", META, c.secondary).w_full().wrap()),
+            n => {
+                let count = if n == 1 { "1 result".to_owned() } else { format!("{n} results") };
+                section(&count, found.into_iter().map(item).collect())
+            }
         });
+    } else {
+        for group in GROUPS {
+            list = list.child(section(group.label, group.tabs.iter().map(|tab| item(Found::Page(*tab))).collect()));
+        }
     }
     col().key("settings-nav-scroll").w_full().grow(1.).min_h(0.)
         .scroll(ScrollSpec { stick_bottom: false }).child(list)
 }
 
+/// Search and every page, always on the left: beside the page, or over it in a narrow window.
+fn sidebar<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool, dialog: bool) -> El {
+    let rail = col().key("settings-nav-sidebar").role("navigation").label("Settings pages")
+        .h_full().min_h(0.).fill(c.chrome).border_sides([0., 1., 0., 0.], c.edge_soft)
+        .child(row().w_full().h(HEADER_HEIGHT).px(10.).items_center().child(search(s, write, c, narrow, dialog)))
+        .child(directory(s, write, c, narrow));
+    let rail = if narrow { rail.w(DRAWER_WIDTH) } else { rail.w(NAV_WIDTH) };
+    if !searching(s) && !drawer_open(s, narrow) { return rail; }
+    rail.on_escape(move |root: &mut S, tx| {
+        let s = write(root);
+        if s.settings_search.text.is_empty() {
+            close_list(s);
+            tx.focus_when_shown("settings-directory-toggle", tx.by_keys());
+        } else {
+            clear_search(s, tx);
+        }
+        tx.instant();
+    })
+}
+
+/// How the last change went, when it fits whole beside the title at the least width this layout
+/// is used for. Longer notes go under the page.
+fn header_status(s: &DesktopSurfacesState, narrow: bool) -> Option<&str> {
+    let room = if narrow { 189. } else { 400. };
+    let badge = if s.settings_tab == SettingsTab::Apps { 56. } else { 0. };
+    let taken = s.settings_tab.label().chars().count() as f32 * 9. + badge;
+    s.settings_notice.as_deref().filter(|note| taken + note.chars().count() as f32 * 6.4 <= room)
+}
+
+/// The open page's name, what just happened to it, and Close: in one place on every page.
+fn header<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool, side: f32) -> El {
+    let quiet = super::ui::readable_ink(c.panel, c.muted);
+    let title = row().w_full().max_w(PAGE_WIDTH + 2. * side).h_full().px(side).gap(10.).items_center()
+        .child(txt(s.settings_tab.label(), TITLE, c.text).key("settings-title").role("heading").level(1).max_lines(1))
+        .children((s.settings_tab == SettingsTab::Apps).then(|| super::ui::state_pill("Alpha", c.paused_bg, c.paused)))
+        .children(header_status(s, narrow).map(|note| row().key("settings-status").grow(1.).min_w(0.).gap(5.).items_center()
+            .children((!note.ends_with('…')).then(|| icon(&icons::CHECK, 12.).color(c.working)))
+            .child(txt(note, META, quiet).role("status").shrink().min_w(0.).truncate().help(note))));
+    let bar = row().key(if narrow { "settings-nav-narrow" } else { "settings-header" }).w_full().h(HEADER_HEIGHT);
+    let bar = if narrow {
+        bar.pl(8.).pr(48.).items_center().child(neutral_focus(row(), c).key("settings-directory-toggle").size(36., 36.).center()
+            .radius(9.).continuous_corners().hover_fill(c.hover).press_fill(c.active)
+            .role("button").label("All settings").help("All settings").expanded(drawer_open(s, narrow))
+            .focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .child(icon(&hugeicons::PANEL_LEFT, 17.).color(c.secondary))
+            // The field Settings opens on is in the drawer here, so its button starts with the keyboard.
+            .on_mount(|_: &mut S, tx| if tx.focused().is_none() { tx.focus_when_shown("settings-directory-toggle", tx.by_keys()) })
+            .on_press_tx(move |root: &mut S, tx| {
+                tx.instant();
+                write(root).settings_directory_open = true;
+                tx.scroll_to_instant("settings-nav-scroll", 0., 0.);
+                tx.focus_when_shown("settings-search", tx.by_keys());
+            }))
+            .child(title.px(6.).grow(1.).w(0.).min_w(0.))
+    } else {
+        bar.justify_center().child(title.pr(48.))
+    };
+    bar.child(close_settings_button(write, c, narrow).pin(None, Some(10.), Some(if narrow { 8. } else { 12. }), None))
+}
+
 impl DesktopSurfacesState {
     /// The Appearance sync confirmation as a window overlay: centered on the whole window
     /// (whatever the sidebar, split or narrow layout) just below the chrome band at `top`.
-    /// It drops in and lifts out; with reduced motion it only fades. Its lifetime stays the
-    /// poll deadline in `appearance_toast_until`.
-    pub(crate) fn appearance_toast(&self, c: &ThemeColors, top: f32, reduced_motion: bool) -> Option<El> {
+    /// It fades in place. Its lifetime stays the poll deadline in `appearance_toast_until`.
+    pub(crate) fn appearance_toast(&self, c: &ThemeColors, top: f32) -> Option<El> {
         if self.settings_tab != SettingsTab::Appearance || self.appearance_toast_until.is_none() {
             return None;
         }
-        let motion = if reduced_motion {
-            Transition::opacity()
-        } else {
-            Transition::offset(0., -12.).combined(Transition::opacity())
-        };
         let toast = row()
             .key("appearance-sync-toast")
             .role("status")
@@ -382,7 +605,7 @@ impl DesktopSurfacesState {
             .fill(c.raised)
             .border_gradient(1., c.shine, c.edge)
             .box_shadow(Shadow { x: 0., y: 6., blur: 18., spread: 0., color: c.shadow, inset: false })
-            .transition(motion)
+            .transition(Transition::opacity())
             .transition_motion(
                 Curve::tween(0.22, Easing::EASE_OUT),
                 Curve::tween(0.16, Easing::EASE_IN),
@@ -405,15 +628,12 @@ pub fn settings_view<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
+    stacked: bool,
     marks: &std::collections::HashMap<String, Option<rune::Image>>,
-    dock_room: f32,
     dialog: bool,
 ) -> El {
-    let content = settings_content(s, write, c, narrow, marks, dock_room, dialog);
-    if s.settings_tab != SettingsTab::Projects {
-        return content;
-    }
-    let inspection = s.project_inspection.as_ref();
+    let content = settings_content(s, write, c, narrow, stacked, marks, dialog);
+    let inspection = s.project_inspection.as_ref().filter(|_| s.settings_tab == SettingsTab::Projects);
     col().key("settings-project-review").w_full().h_full().min_h(0.)
         .child(if inspection.is_some() { content.inert().a11y_hidden() } else { content })
         .children(inspection.map(|inspection| el().key("project-review-scrim").pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -421,38 +641,38 @@ pub fn settings_view<S: 'static>(
             .child(super::settings_workspace::remove_dialog(s, inspection, write, c))))
 }
 
+/// The editor or decision the open page has over it.
+fn open_sheet<S: 'static>(
+    s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
+) -> Option<Sheet> {
+    match s.settings_tab {
+        SettingsTab::Memory => memory_sheet(s, write, c),
+        SettingsTab::Projects => projects_sheet(s, write, c, marks),
+        SettingsTab::Personas => personas_sheet(s, write, c, narrow),
+        SettingsTab::Routines => routines_sheet(s, write, c),
+        SettingsTab::Providers => providers_sheet(s, write, c),
+        SettingsTab::Apps => apps_sheet(s, write, c),
+        SettingsTab::HostDevices => devices_sheet(s, write, c),
+        SettingsTab::Updates => updates_sheet(s, write, c),
+        _ => None,
+    }
+}
+
 fn settings_content<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
+    stacked: bool,
     marks: &std::collections::HashMap<String, Option<rune::Image>>,
-    dock_room: f32,
     dialog: bool,
 ) -> El {
-    let title = row().items_center().gap(8.).flex_wrap().min_w(0.)
-        .child(txt(s.settings_tab.label(), TITLE, c.text).role("heading").level(1).wrap().min_w(0.))
-        .children((s.settings_tab == SettingsTab::Apps).then(|| badge_pill("Alpha", c.paused_bg, c.paused)));
-    let description = txt(page_description(s.settings_tab), BODY, c.secondary).w_full().wrap();
-    let heading = col().key("settings-header").w_full().gap(5.).pb(if narrow { 12. } else { 17. })
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
-            .child(title.grow(1.))
-            .children((!narrow).then(|| close_settings_button(write, c, narrow))))
-        .child(description);
-    let mut content = col().w_full().gap(22.).pt(20.).pb(32.);
-
-    let error = s.settings_error.as_ref().or_else(|| s.settings_read_errors.get(&s.settings_tab));
-    if let Some(err) = error && !(s.settings_tab == SettingsTab::Updates && super::fleet::disconnected(err)) {
-        content = content.child(banner(err, true, c));
-    } else if let Some(note) = &s.settings_notice {
-        content = content.child(banner(note, false, c));
-    }
-
-    content = match s.settings_tab {
-        SettingsTab::General => settings_general_body(s, write, c, content, narrow),
+    let content = col().w_full().max_w(PAGE_WIDTH).gap(SECTION_GAP).pt(4.).pb(PAGE_END);
+    let content = match s.settings_tab {
+        SettingsTab::General => settings_general_body(s, write, c, content, narrow, stacked),
         SettingsTab::Memory => settings_memory_body(s, write, c, content),
-        SettingsTab::Appearance => settings_appearance_body(s, write, c, content),
+        SettingsTab::Appearance => settings_appearance_body(s, write, c, content, narrow),
         SettingsTab::Projects => settings_projects_body(s, write, c, content, marks),
         SettingsTab::Personas => settings_personas_body(s, write, c, content, narrow),
         SettingsTab::Routines => settings_routines_body(s, write, c, content, narrow),
@@ -463,56 +683,117 @@ fn settings_content<S: 'static>(
         SettingsTab::HostDevices => settings_host_devices_body(s, write, c, content),
         SettingsTab::Updates => settings_updates_body(s, write, c, content),
     };
+    let sheet = open_sheet(s, write, c, narrow, marks);
 
-    let page = col().key("settings-page").role("region").label(s.settings_tab.label())
-        .w_full().max_w(820.).grow(1.).min_h(0.).child(heading)
-        .child(col().key("settings-scroll").w_full().grow(1.).min_h(0.)
-            .scroll(ScrollSpec { stick_bottom: false }).child(content));
+    let side = if narrow { 14. } else { 28. };
+    let alert = alert(s, write, c, narrow);
+    let scroll = col().key("settings-scroll").w_full().grow(1.).min_h(0.).px(side).items_center()
+        .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.).child(content);
+    let page = col().key("settings-page").role("region").label(s.settings_tab.label()).w_full().grow(1.).min_h(0.);
+    let page = if let Some(sheet) = sheet {
+        page.child(scroll.inert().a11y_hidden()).child(sheet_layer::<S>(sheet, alert, c, narrow))
+    } else {
+        page.child(scroll).children(alert.map(|alert| row().key("settings-alert-layer")
+            .pin(Some(side), None, Some(side), Some(14.)).justify_center().child(alert.w_full().max_w(PAGE_WIDTH))))
+    };
+    let main = col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
+        .child(header(s, write, c, narrow, side)).child(page);
 
-    if narrow {
-        let show_directory = s.settings_directory_open || !s.settings_search.text.trim().is_empty();
-        let browse = if show_directory {
-            txt("Settings", NAV_TITLE, c.text).role("heading").level(1)
-        } else {
-            neutral_focus(row(), c).key("settings-directory-toggle").h(HEADER_HEIGHT).px(10.).gap(6.).items_center()
-                .role("button").label("Browse settings sections").focusable(true).press_on_return().cursor(Cursor::Pointer)
-                .radius(8.).hover_fill(c.hover).press_fill(c.active)
-                .child(icon(&hugeicons::PANEL_LEFT, 15.).color(c.secondary))
-                .child(txt("Settings", LABEL, c.text))
-                .on_press_tx(move |root: &mut S, tx| {
-                    tx.instant();
-                    write(root).settings_directory_open = true;
-                    tx.scroll_to_instant("settings-nav-scroll", 0., 0.);
-                    tx.focus_when_shown("settings-search", tx.by_keys());
-                })
-        };
-        return surface(write, narrow).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
-            .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center()
-                .child(browse).child(el().grow(1.)).child(close_settings_button(write, c, narrow)))
-            .child(search(s, write, c, narrow, false))
-            .child(if show_directory { directory(s, write, c, narrow) } else { page });
+    let shell = surface(write, narrow);
+    if !narrow {
+        return shell.child(row().key("settings-layout").w_full().h_full().min_h(0.)
+            .child(sidebar(s, write, c, false, dialog)).child(main));
     }
+    if !drawer_open(s, narrow) { return shell.child(main); }
+    // The drawer covers the page, which stays where it was; pressing the page puts it away.
+    shell.child(main.inert())
+        .child(el().key("settings-directory-scrim").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .fill(rune::Color::BLACK.alpha(if c.dark { 0.4 } else { 0.2 })).transition(Transition::none())
+            .on_press(move |root: &mut S| close_list(write(root))))
+        .child(sidebar(s, write, c, true, false).pin(Some(0.), Some(0.), None, Some(0.))
+            .shadow(8., 28., c.shadow.alpha(if c.dark { 0.5 } else { 0.18 })).transition(Transition::none()))
+}
 
-    let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.)
-        .px(WIDE_SIDE).pt(WIDE_TOP).gap(12.).items_start()
-        .border_sides([0., 1., 0., 0.], c.edge_soft)
-        .child(row().px(3.).h(HEADER_HEIGHT).items_center().gap(9.)
-            .child(el().size(28., 28.).center().radius(8.).fill(c.card)
-                .border(1., super::ui::hairline(c)).child(icon(&icons::SETTINGS, 15.).color(c.text)))
-            .child(txt("Settings", NAV_TITLE, c.text)))
-        .child(search(s, write, c, narrow, dialog))
-        .child(directory(s, write, c, narrow));
-    surface(write, narrow).items_center()
-        .child(row().key("settings-layout").w_full().h_full().min_h(0.)
-            .child(nav)
-            .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
-                .px(24.).pt(WIDE_TOP).items_center().child(page)))
+/// What went wrong, or a note too long for the header, over the foot of the page: it takes no
+/// room from the rows and stays until it's dismissed or the next change replaces it.
+fn alert<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> Option<El> {
+    enum Source { Change, Read, Update, Notice }
+    let tab = s.settings_tab;
+    let error = s.settings_error.as_deref().map(|message| (message, Source::Change))
+        .or_else(|| s.settings_read_errors.get(&tab).map(|message| (message.as_str(), Source::Read)))
+        .or_else(|| s.fleet.feedback.as_deref().filter(|_| tab == SettingsTab::Updates).map(|message| (message, Source::Update)))
+        .filter(|(message, _)| !(tab == SettingsTab::Updates && super::fleet::disconnected(message)));
+    let (message, source, tone) = match error {
+        Some((error, source)) => (error, source, c.error),
+        None => (s.settings_notice.as_deref().filter(|_| header_status(s, narrow).is_none())?, Source::Notice, c.secondary),
+    };
+    let is_error = !matches!(source, Source::Notice);
+    let base = if c.dark { c.raised } else { c.panel };
+    Some(row().key("settings-alert").px(12.).py(8.).gap(9.).items_center().radius(10.).continuous_corners()
+        .fill(base.mix(tone, 0.06)).border(1., tone.alpha(0.35))
+        .shadow(4., 16., c.shadow.alpha(if c.dark { 0.45 } else { 0.14 }))
+        .transition(Transition::none())
+        .child(icon(if is_error { &icons::STATUS_WAITING } else { &icons::CHECK }, 14.).color(tone))
+        .child(txt(message, super::ui::SETTINGS_NOTE, c.text).key("settings-alert-text")
+            .role(if is_error { "alert" } else { "status" }).grow(1.).min_w(0.).wrap_anywhere())
+        .child(neutral_focus(el(), c).key("settings-alert-dismiss").role("button").label("Dismiss message")
+            .size(24., 24.).radius(6.).center().focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .hover_fill(c.hover).child(icon(&icons::CLEAR, 12.).color(c.secondary))
+            .on_press(move |root: &mut S| {
+                let s = write(root);
+                match source {
+                    Source::Change => s.settings_error = None,
+                    Source::Read => { s.settings_read_errors.remove(&tab); }
+                    Source::Update => s.fleet.feedback = None,
+                    Source::Notice => s.settings_notice = None,
+                }
+            })))
+}
+
+/// An open editor or decision over its page. It grows downward, so what's in it stays put too.
+fn sheet_layer<S: 'static>(sheet: Sheet, alert: Option<El>, c: &ThemeColors, narrow: bool) -> El {
+    let focus = sheet.focus.clone();
+    let clear = rune::Color::TRANSPARENT;
+    col().key(format!("settings-sheet/{}", sheet.focus)).pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .items_center().px(if narrow { 10. } else { 24. }).pt(if narrow { 4. } else { 12. }).pb(14.)
+        .fill(c.panel.alpha(0.74)).transition(Transition::none()).instant_changes()
+        .on_mount(move |_: &mut S, tx| tx.focus_when_shown(focus.clone(), true))
+        .child(col().key("settings-sheet").w_full().max_w(560.).min_h(0.).shrink()
+            .fill(if c.dark { c.raised } else { c.panel }).radius(14.).clip_rounded(14.).continuous_corners()
+            .border(1., super::ui::hairline(c)).shadow(10., 34., c.shadow.alpha(if c.dark { 0.55 } else { 0.18 }))
+            .focus_return(sheet.back)
+            .child(col().key("settings-sheet-scroll").w_full().min_h(0.).shrink()
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(sheet.body.w_full().fill(clear).border(0., clear).radius(0.)))
+            .children(alert.map(|alert| el().w_full().px(12.).pb(12.).child(alert.w_full()))))
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{State, on_key, tests::{find, press, settle, state}, workspace_view};
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn settings_search_finds_providers_by_every_supported_name() {
+        use super::{Found, SettingsTab, results};
+        for name in ["codex", "ChatGPT", "chat gpt", "OpenAI", "Claude", "Claude Code", "Anthropic", "OpenCode",
+            "open code", "Grok", "xAI", "Pi", "Antigravity", "Gemini", "Google"] {
+            assert!(results(name).iter().any(|found| matches!(found, Found::Page(SettingsTab::Providers))), "{name}");
+        }
+    }
+
+    #[test]
+    fn settings_search_ranks_whole_words_before_parts_of_words() {
+        use super::{Found, results};
+        let labels = |query: &str| results(query).into_iter().map(Found::label).collect::<Vec<_>>();
+        let model = labels("model");
+        assert_eq!(model[..2], ["Main conversation model", "Worker model"]);
+        for (query, first) in [("models", "Providers"), ("provider", "Providers"), ("update", "Updates"),
+            ("mcp", "MCP servers"), ("extensions", "Extensions"), ("Appearance", "Appearance"), ("font", "Interface font"),
+            ("audio", "Record audio for models"), ("chatgpt", "Providers"), ("pi", "Providers")] {
+            assert_eq!(labels(query)[0], first, "{query}");
+        }
+    }
 
     #[test]
     fn settings_search_opens_real_routines_and_personas_across_desktop_widths() {
@@ -535,14 +816,16 @@ mod tests {
             assert_eq!(find(&rt, "settings-nav-narrow").is_some(), compact);
             assert!(find(&rt, "settings-close").is_some());
             for (query, dest, content) in [
-                ("automations", "settings-tab-routines", "routine-row-morning"),
-                ("create persona", "settings-tab-personas", "persona-new"),
+                ("automations", "settings-result-settings-tab-routines", "routine-row-morning"),
+                ("create persona", "settings-result-settings-tab-personas", "persona-new"),
             ] {
-                press(&mut rt, "settings-search");
+                press(&mut rt, if compact { "settings-directory-toggle" } else { "settings-search" });
+                settle(&mut rt);
+                assert_eq!(rt.presented_focus_key(), Some("settings-search"));
                 rt.key(KeyEvent { key: Key::Text(query.into()), mods: Mods::default() });
                 settle(&mut rt);
                 assert!(find(&rt, dest).is_some(), "{query} at width {width}");
-                assert!(find(&rt, "settings-tab-projects").is_none());
+                assert!(find(&rt, "settings-result-settings-tab-projects").is_none());
                 press(&mut rt, dest);
                 assert!(!rt.elements().iter().any(|el| el.exiting), "the old page leaves immediately at {width}");
                 settle(&mut rt);
@@ -595,17 +878,17 @@ mod tests {
             key(&mut rt, Key::Command('f'));
             assert_eq!(rt.presented_focus_key(), Some("settings-search"));
             key(&mut rt, Key::Text("Apps & connections".into()));
-            assert!(find(&rt, "settings-tab-apps").is_some());
+            assert!(find(&rt, "settings-result-settings-tab-apps").is_some());
             key(&mut rt, Key::Down);
             key(&mut rt, Key::Escape);
-            assert_eq!(find(&rt, "settings-page").is_some(), width >= 740.);
+            assert!(find(&rt, "settings-page").is_some(), "the page stays put under the list");
             key(&mut rt, Key::Text("nothing matches".into()));
             assert!(find(&rt, "settings-empty").is_some());
             key(&mut rt, Key::Escape);
             assert!(rt.state.surfaces.settings_search.text.is_empty());
             assert_eq!(rt.presented_focus_key(), Some("settings-search"));
             key(&mut rt, Key::Text("thread font".into()));
-            assert!(find(&rt, "settings-tab-appearance").is_some());
+            assert!(find(&rt, "settings-result-appearance-thread-font-OpenMono").is_some());
             key(&mut rt, Key::Enter);
             assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Appearance);
             assert!(find(&rt, "settings-page").is_some());
@@ -620,9 +903,9 @@ mod tests {
             key(&mut rt, Key::Command('f'));
             key(&mut rt, Key::Text("updates".into()));
             key(&mut rt, Key::Down);
-            assert_eq!(rt.presented_focus_key(), Some("settings-tab-updates"));
+            assert_eq!(rt.presented_focus_key(), Some("settings-result-settings-tab-updates"));
             key(&mut rt, Key::Down);
-            assert_eq!(rt.presented_focus_key(), Some("settings-tab-general"));
+            assert_eq!(rt.presented_focus_key(), Some("settings-result-settings-progress-updates"));
             key(&mut rt, Key::Up);
             key(&mut rt, Key::Enter);
             assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Updates);
@@ -650,7 +933,7 @@ mod tests {
                 key(&mut rt, Key::Text("your name".into()));
                 if select_result {
                     key(&mut rt, Key::Down);
-                    assert_eq!(rt.presented_focus_key(), Some("settings-tab-general"));
+                    assert_eq!(rt.presented_focus_key(), Some("settings-result-settings-owner-name"));
                 }
                 key(&mut rt, Key::Enter);
                 assert_eq!(rt.presented_focus_key(), Some("settings-owner-name"), "{width}px; result focused = {select_result}");
@@ -663,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn appearance_toast_drops_in_centered_on_the_window_below_the_chrome() {
+    fn appearance_toast_fades_in_place_centered_below_the_chrome() {
         use super::super::{DesktopSurface, models::SettingsTab};
         for (width, rail_hidden, work_area) in [(1360., false, false), (1360., true, false), (1360., false, true), (640., false, false)] {
             let mut state = state("http://127.0.0.1:1", false);
@@ -678,8 +961,11 @@ mod tests {
                 s.surfaces.select_settings_tab(SettingsTab::Appearance);
                 s.surfaces.appearance_toast_until = Some(f64::MAX);
             });
+            // It never travels: the first frame already draws it where it stays.
+            rt.frame(1. / 60.);
+            let (first, _) = rt.presented("appearance-sync-toast").unwrap();
             settle(&mut rt);
-            for _ in 0..30 { rt.frame(1. / 60.); }
+            assert_eq!(rt.presented("appearance-sync-toast"), Some((first, 1.)), "at {width}");
             let toast = find(&rt, "appearance-sync-toast").unwrap_or_else(|| panic!("toast at {width}"));
             let center = toast[0] + toast[2] / 2.;
             assert!((center - width / 2.).abs() < 1., "centered on the window at {width}/{rail_hidden}/{work_area}: {toast:?}");

@@ -39,12 +39,12 @@ final class DeviceReviewTests: XCTestCase {
         app.buttons["Replies & instructions"].tap()
         XCTAssertTrue(app.switches["Detailed replies"].waitForExistence(timeout: 5))
         capture("phone-conversation-settings")
-        app.navigationBars["Conversation"].buttons["BackButton"].tap()
+        app.navigationBars["Replies & instructions"].buttons["BackButton"].tap()
         reveal(app.buttons["Connection & access"], in: app)
         app.buttons["Connection & access"].tap()
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("phone-host-connection")
-        app.navigationBars["Connection"].buttons["BackButton"].tap()
+        app.navigationBars["Connection & access"].buttons["BackButton"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
 
         app.buttons["tot.attach"].tap()
@@ -177,10 +177,8 @@ final class DeviceReviewTests: XCTestCase {
             capture("phone-" + id)
             if id == "settings" {
                 XCTAssertFalse(app.buttons["iPhone settings"].exists)
-                for (row, screen) in [("Appearance", "Appearance"),
-                                      ("Replies & instructions", "Conversation"),
-                                      ("Connection & access", "Connection")] {
-                    let item = app.buttons[row].firstMatch
+                for screen in ["Appearance", "Replies & instructions", "Connection & access"] {
+                    let item = app.buttons[screen].firstMatch
                     reveal(item, in: app)
                     item.tap()
                     XCTAssertTrue(app.navigationBars[screen].waitForExistence(timeout: 8))
@@ -197,7 +195,7 @@ final class DeviceReviewTests: XCTestCase {
         continueAfterFailure = false
         let app = pairedPhone()
         app.openTotSettings()
-        for title in ["Provider limits", "Model & options", "Projects", "Personas", "Routines", "Hapstack",
+        for title in ["Usage", "Model & options", "Projects", "Personas", "Routines", "Hapstack",
                       "Providers", "Apps & connections", "Workflows", "Host & devices", "Host updates"] {
             let row = app.buttons[title].firstMatch
             reveal(row, in: app)

@@ -813,7 +813,10 @@ fn worker_settings_reconcile_host_status_and_actions_after_refresh() {
     }
     click_key(&mut rt, "env-remove-env-1234567890");
     assert!(rt.state.surfaces.env_confirm_remove_key.is_some());
+    // The page behind the question can't be pressed; a refresh still withdraws it.
     click_key(&mut rt, "host-devices-refresh");
+    assert!(rt.state.surfaces.env_confirm_remove_key.is_some() && !rt.state.surfaces.host_devices_load.is_pending());
+    rt.update(|s, _| s.surfaces.request_host_devices_load());
     assert!(rt.state.surfaces.env_confirm_remove_key.is_none());
     settle(&mut rt, &|s| !s.host_devices_load.is_pending());
     click_key(&mut rt, "env-enable-env-1234567890");
@@ -1101,6 +1104,10 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
             .any(|el| el.key.as_deref() == Some("provider-edit-home-codex_work"))
     );
 
+    // Cancel puts the editor away before the next one opens.
+    click_key(&mut rt, "provider-edit-cancel-codex_work");
+    assert!(rt.state.surfaces.provider_editing_id.is_none());
+
     // Expanding Add a provider renders driver choices from host data (codex, claudeAgent).
     click_key(&mut rt, "provider-add-toggle");
     assert!(
@@ -1135,13 +1142,12 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
     let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
     s.settings_tab = SettingsTab::Providers;
+    s.active = Some(DesktopSurface::Settings);
     s.providers_data = Some(serde_json::from_str(catalog).unwrap());
     let mut rt = Runtime::new(
         HarnessState { surfaces: s },
-        |st: &HarnessState, cx| settings_integrations::settings_providers_body(
-            &st.surfaces, |st: &mut HarnessState| &mut st.surfaces,
-            &st.surfaces.colors(cx.system_dark()), rune::col().gap(12.),
-        ),
+        |st: &HarnessState, cx| view(st, |st| &st.surfaces, |st| &mut st.surfaces,
+            &st.surfaces.colors(cx.system_dark()), true, &Default::default(), 0.),
         (480., 1200.),
         Env::new(false, 1.),
     );
@@ -1172,6 +1178,15 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
 
+    // Escape never drops what was typed; Cancel does, and Escape closes an untouched editor.
+    press(&mut rt, rune::Key::Escape);
+    assert_eq!(rt.state.surfaces.provider_editing_id.as_deref(), Some("fixture"));
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Save or cancel first."));
+    click_key(&mut rt, "provider-edit-cancel-fixture");
+    assert!(rt.state.surfaces.provider_editing_id.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("provider-configure-fixture"));
+    press(&mut rt, rune::Key::Enter);
+    assert_eq!(rt.state.surfaces.provider_editing_id.as_deref(), Some("fixture"));
     press(&mut rt, rune::Key::Escape);
     assert!(rt.state.surfaces.provider_editing_id.is_none());
     assert_eq!(rt.presented_focus_key(), Some("provider-configure-fixture"));
@@ -1257,15 +1272,15 @@ fn lead_settings_picker_preserves_query_and_current_selection_until_success() {
 fn provider_editor_links_to_instructions_only_when_sign_in_is_needed() {
     let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
     let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.active = Some(DesktopSurface::Settings);
+    s.settings_tab = SettingsTab::Providers;
     s.providers_data = Some(serde_json::from_str(
         r#"{"available":true,"drivers":["codex"],"providers":[{"instanceId":"fixture","driver":"codex","name":"Example profile","enabled":true,"installed":true,"auth":"unauthenticated"}]}"#,
     ).unwrap());
     let mut rt = Runtime::new(
         HarnessState { surfaces: s },
-        |st: &HarnessState, cx| settings_integrations::settings_providers_body(
-            &st.surfaces, |st: &mut HarnessState| &mut st.surfaces,
-            &st.surfaces.colors(cx.system_dark()), rune::col().gap(12.),
-        ),
+        |st: &HarnessState, cx| view(st, |st| &st.surfaces, |st| &mut st.surfaces,
+            &st.surfaces.colors(cx.system_dark()), true, &Default::default(), 0.),
         (480., 1200.),
         Env::new(false, 1.),
     );
@@ -1579,10 +1594,13 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
 
     // Claude can be pinned before the first usage snapshot arrives.
     assert!(find_rect("provider-pin-claude")[2] > 0.);
-    // Confusing old "In use" badge is gone; distinct Lead model & Active worker labels appear.
+    // Confusing old "In use" badge is gone; the main conversation's and workers' accounts say so.
     assert!(!texts.contains(&"In use"), "old 'In use' badge must not render: {texts:?}");
-    assert!(texts.contains(&"Lead model"));
-    assert!(texts.contains(&"Active worker"));
+    let role = |id: &str| {
+        let badge = elements.iter().position(|el| el.key.as_deref() == Some(&format!("provider-role-{id}"))).unwrap();
+        elements.iter().find(|el| el.parent == Some(badge)).and_then(|el| el.text.as_deref())
+    };
+    assert_eq!((role("codex"), role("claude")), (Some("Main conversation"), Some("Active worker")));
     assert!(texts.contains(&"Ready"));
     assert!(texts.contains(&"Not installed"));
 
@@ -1635,6 +1653,8 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
     assert!(!rt.state.surfaces.mutation.is_pending(), "the removed offer must not start");
     assert!(rt.state.surfaces.provider_update_review.is_none());
     assert!(rt.state.surfaces.settings_error.as_deref().is_some_and(|error| error.contains("offer changed")));
+    rt.invalidate();
+    rt.frame(1. / 60.);
 
     // Apps action works on enabled installed provider.
     assert!(
@@ -1656,6 +1676,8 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
         Some("codex_work")
     );
     assert!(!rt.state.surfaces.mutation.is_pending());
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-scroll", "provider-remove-confirm-codex_work-cancel"));
+    for _ in 0..30 { rt.frame(1. / 60.); }
     click_key(&mut rt, "provider-remove-confirm-codex_work-cancel");
     assert!(rt.state.surfaces.provider_confirm_remove_id.is_none());
 
@@ -1916,8 +1938,8 @@ fn pending_theme_changes_survive_navigation_and_save_in_order() {
     s.request_settings_load();
     s.apply_appearance_change(Some(AppearanceMode::Light), None, None);
     assert_eq!(s.appearance.effective().mode, AppearanceMode::Light);
-    assert_eq!(s.prefs_queue.len(), 1);
-    assert_eq!(s.prefs_queue[0].0.theme.as_deref(), Some("light"));
+    let order: Vec<_> = s.prefs_queue.iter().map(|p| p.theme.as_deref()).collect();
+    assert_eq!(order, [Some("dark"), Some("light")]);
     assert!(s.settings_load.take().is_none());
 }
 
@@ -1934,7 +1956,7 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
             let c = s.surfaces.colors(cx.system_dark());
             settings_personal::settings_general_body(
                 &s.surfaces, |state: &mut HarnessState| &mut state.surfaces,
-                &c, rune::col().w_full(), false,
+                &c, rune::col().w_full(), false, false,
             )
         },
         (900., 1000.),
@@ -1978,6 +2000,8 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
             assert_eq!(value["action"], "save");
             assert_eq!(value["id"], "release-help");
             assert_eq!(value["name"], "Release help");
+            // Leaves the form a moment to show it is saving.
+            thread::sleep(Duration::from_millis(100));
             if persona_calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 (409, r#"{"error":"Fixture rejected persona"}"#.into())
             } else {
@@ -1989,6 +2013,8 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
             assert_eq!(value["id"], "r1");
             assert_eq!(value["action"], "update");
             assert_eq!(value["prompt"], "Give me a concise changelog.");
+            // Leaves the form a moment to show it is saving.
+            thread::sleep(Duration::from_millis(100));
             if routine_calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 (409, r#"{"error":"Fixture rejected routine"}"#.into())
             } else {
@@ -2044,7 +2070,7 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
     rt.update(|s, _| s.surfaces.persona_id = rune::TextEdit::new("release-help"));
     settle(&mut rt);
     assert!(enabled(&rt, "persona-form-save"));
-    click(&mut rt, "persona-form-save");
+    click_key(&mut rt, "persona-form-save");
     assert!(rt.state.surfaces.persona_form_open);
     assert!(!enabled(&rt, "persona-form-save"));
     complete(&mut rt);
@@ -2063,7 +2089,8 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
     rt.update(|s, _| s.surfaces.routine_edit_prompt = rune::TextEdit::new("Give me a concise changelog."));
     settle(&mut rt);
     assert!(enabled(&rt, "routine-edit-save-r1"));
-    click(&mut rt, "routine-edit-save-r1");
+    // One frame on, before the host can answer.
+    click_key(&mut rt, "routine-edit-save-r1");
     assert_eq!(rt.state.surfaces.routine_editing_id.as_deref(), Some("r1"));
     assert!(!enabled(&rt, "routine-edit-save-r1"));
     complete(&mut rt);
@@ -2181,6 +2208,8 @@ fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
     assert!(rt.state.surfaces.storage_selection.contains("/fixture/tot-worktree"));
     click(&mut rt, "storage-select-all");
     assert!(rt.state.surfaces.storage_selection.is_empty());
+    click(&mut rt, "storage-done");
+    assert!(rt.state.surfaces.storage_report.is_none());
 
     click(&mut rt, "project-inspect-p1");
     complete(&mut rt);
@@ -2246,7 +2275,9 @@ fn workspace_project_reentry_revalidates_expired_and_missing_profiles_without_lo
         loop {
             surfaces.poll(-1.);
             assert!(std::time::Instant::now() < deadline, "mock project request timed out");
-            if !surfaces.mutation.is_pending() && !surfaces.projects_load.is_pending() {
+            // Latest stops being pending as soon as the response lands. Apply it
+            // before checking the profile, including any follow-up read it starts.
+            if !surfaces.mutation.is_pending() && !surfaces.projects_load.is_pending() && !surfaces.poll(-1.) {
                 break;
             }
             thread::sleep(Duration::from_millis(5));
@@ -2429,8 +2460,9 @@ fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
             let action = find(&rt, key);
             assert!(action.focusable && action.rect == action.visible, "{width} {tab:?} clipped or disabled: {:?}", action.rect);
             if tab == SettingsTab::Hapstack {
-                for label in ["Hapstack skills", "v0.8.0", "Last used by a worker · v0.6.0"] {
-                    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)),
+                for label in ["Hapstack skills", "v0.8.0", "Last used v0.6.0"] {
+                    assert!(rt.elements().iter().any(|e| !e.exiting && !e.text_cut
+                        && e.text.as_deref().is_some_and(|text| text == label || text.ends_with(&format!("· {label}")))),
                         "{width}px {tab:?}: missing {label}");
                 }
             }
@@ -2542,9 +2574,13 @@ fn routine_settings_actions_fit_and_keep_local_flows() {
                 }
                 assert_eq!(button.focusable, !read_only);
                 let [x, y, w, h] = button.rect;
-                assert!(x >= previous_right && x + w <= left + card_width - 12.);
-                assert!(y >= top + 12. && y + h <= top + card_height - 12.);
-                if width <= 720 {
+                assert!(x >= previous_right && x + w <= left + card_width);
+                assert!(y >= top + super::ui::ROW_Y && y + h <= top + card_height - super::ui::ROW_Y);
+                if width >= 680 {
+                    // Beside the details, or on a line of their own under them.
+                    assert!(x >= badge.rect[0] + badge.rect[2] + 8. || y >= badge.rect[1] + badge.rect[3] + 8.,
+                        "{width}px {label} runs into the details");
+                } else {
                     assert!(y >= badge.rect[1] + badge.rect[3] + 8., "{width}px {label} did not move below the details");
                 }
                 assert_eq!(button.visible, button.rect, "{width}px {label} is clipped");
@@ -3391,11 +3427,7 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
         let rect = |key| elements.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
         let [_, row_top, _, row_height] = rect("appearance-thread-font-row");
         let [_, preview_top, _, _] = rect("appearance-font-live-preview");
-        if narrow {
-            assert!(preview_top >= row_top + row_height, "stack the preview under the font controls");
-        } else {
-            assert!(preview_top < row_top, "put the preview beside the font controls");
-        }
+        assert!(preview_top >= row_top + row_height, "the preview follows the font controls it shows");
 
         let preview = |rt: &Runtime<HarnessState>, ui, thread| {
             let elements = rt.elements();
@@ -3407,6 +3439,11 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
                 assert_eq!(sample.text_style.as_ref().and_then(|style| style.family.as_deref()), Some(family), "{key}");
                 assert!(!sample.text_cut, "{key} is cut off");
             }
+        };
+        let click_key = |rt: &mut Runtime<HarnessState>, key: &str| {
+            rt.update(|_, tx| tx.scroll_center_in_instant("settings-scroll", key));
+            rt.frame(1. / 60.);
+            click_key(rt, key);
         };
         let fonts = |rt: &Runtime<HarnessState>| {
             let appearance = rt.state.surfaces.appearance();
@@ -3472,7 +3509,7 @@ fn personal_dialog_name_and_instruction_drafts_cancel_at_wide_and_compact_sizes(
         assert_eq!(rt.state.surfaces.nickname_edit.text, rt.state.surfaces.host_prefs.nickname);
         assert_eq!(rt.state.surfaces.instructions_edit.text, rt.state.surfaces.host_prefs.custom_instructions);
         assert!(!rt.state.surfaces.owner_save.is_pending());
-        assert!(!rt.state.surfaces.prefs_writing);
+        assert!(rt.state.surfaces.prefs_queue.is_empty());
     }
 }
 
@@ -3611,6 +3648,36 @@ fn personal_dialog_memory_retries_a_rejected_edit_and_protects_forget() {
 }
 
 #[test]
+fn settings_refresh_keeps_selections_and_drafts_while_clean_fields_follow_the_host() {
+    let mut s = populated_settings();
+    let mut snapshot = HostSettingsSnapshot {
+        owner_name: Some("Avery".into()),
+        preferences: HostPreferences {
+            nickname: "Studio".into(), custom_instructions: "Be brief".into(),
+            ..HostPreferences::default()
+        },
+        ..HostSettingsSnapshot::default()
+    };
+    s.apply_host_snapshot(snapshot.clone());
+    for field in [&mut s.owner_name_edit, &mut s.nickname_edit, &mut s.instructions_edit] {
+        field.anchor = 1;
+        field.focus = 3;
+    }
+    s.apply_host_snapshot(snapshot.clone());
+    for field in [&s.owner_name_edit, &s.nickname_edit, &s.instructions_edit] {
+        assert_eq!((field.anchor, field.focus), (1, 3), "a background refresh moved the selection");
+    }
+    s.instructions_edit = TextEdit::new("Keep this draft");
+    snapshot.owner_name = Some("Alex".into());
+    snapshot.preferences.nickname = "Tot".into();
+    snapshot.preferences.custom_instructions = "Changed elsewhere".into();
+    s.apply_host_snapshot(snapshot);
+    assert_eq!(s.owner_name_edit.text, "Alex");
+    assert_eq!(s.nickname_edit.text, "Tot");
+    assert_eq!(s.instructions_edit.text, "Keep this draft");
+}
+
+#[test]
 fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_host() {
     let profile = Arc::new(std::sync::Mutex::new("Alex".to_owned()));
     let preferences = Arc::new(std::sync::Mutex::new(serde_json::json!({
@@ -3618,6 +3685,8 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
         "detailedReplies":false, "progressUpdates":true, "promptSuggestions":true,
         "customInstructions":""
     })));
+    let reject_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reject = reject_next.clone();
     let profile_backend = profile.clone();
     let preferences_backend = preferences.clone();
     let (origin, server) = spawn_disposable_http(move |method, path, body| {
@@ -3629,6 +3698,9 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
             }
             ("GET", "/api/profile/name") => (200, serde_json::json!({"name":*profile_backend.lock().unwrap()}).to_string()),
             ("POST", "/api/preferences") => {
+                if reject.swap(false, Ordering::SeqCst) {
+                    return (409, r#"{"error":"Retry this change."}"#.into());
+                }
                 let patch: Value = serde_json::from_str(body).unwrap();
                 preferences_backend.lock().unwrap().as_object_mut().unwrap()
                     .extend(patch.as_object().unwrap().clone());
@@ -3646,27 +3718,58 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
     s.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
     s.owner_name_saved = Some("Alex".into());
     s.owner_name_edit = TextEdit::new("Alex Rivera");
+    // A refresh already in progress must not put the old name back after Save.
+    let (release, waiting) = std::sync::mpsc::channel();
+    s.settings_load.request((), move |_| {
+        let _ = waiting.recv();
+        Ok(HostSettingsSnapshot { owner_name: Some("Alex".into()), ..Default::default() })
+    });
     let mut rt = personal_dialog_rt(s, 1100.);
     personal_dialog_click(&mut rt, "settings-save-owner-name");
     personal_dialog_settle(&mut rt, |s| s.owner_name_saved.as_deref() == Some("Alex Rivera"));
     assert_eq!(&*profile.lock().unwrap(), "Alex Rivera");
-    rt.update(|s, _| s.surfaces.nickname_edit = TextEdit::new("Studio Tot"));
+    let _ = release.send(());
+    personal_dialog_settle(&mut rt, |s| !s.settings_load.is_pending());
+    rt.update(|s, _| { s.surfaces.poll(0.); });
+    assert_eq!(rt.state.surfaces.owner_name_edit.text, "Alex Rivera");
+
+    let retry_text = |rt: &mut Runtime<HarnessState>, key: &str| {
+        reject_next.store(true, Ordering::SeqCst);
+        personal_dialog_click(rt, key);
+        if key == "settings-save-nickname" {
+            // A later successful switch must not confirm the rejected name.
+            personal_dialog_click(rt, "settings-detailed-replies");
+            assert_eq!(rt.state.surfaces.prefs_queue.len(), 2);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("settings-save-instructions") && e.focusable),
+                "saving the name and a switch must leave unrelated draft actions alone");
+        }
+        personal_dialog_settle(rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
+        rt.update(|s, _| { s.surfaces.poll(0.); });
+        rt.frame(0.);
+        assert!(rt.state.surfaces.settings_error.is_some());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && e.focusable),
+            "a rejected edit must still have a Save action");
+        personal_dialog_click(rt, key);
+        personal_dialog_settle(rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
+        assert!(rt.state.surfaces.settings_error.is_none());
+    };
+    rt.update(|s, _| {
+        s.surfaces.nickname_edit = TextEdit::new("Studio Tot");
+        s.surfaces.instructions_edit = TextEdit::new("Start with the result.");
+    });
     rt.frame(1. / 60.);
-    personal_dialog_click(&mut rt, "settings-save-nickname");
-    personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+    retry_text(&mut rt, "settings-save-nickname");
     assert_eq!(preferences.lock().unwrap()["nickname"], "Studio Tot");
-    rt.update(|s, _| s.surfaces.instructions_edit = TextEdit::new("Start with the result."));
-    rt.frame(1. / 60.);
-    personal_dialog_click(&mut rt, "settings-save-instructions");
-    personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+    assert_eq!(preferences.lock().unwrap()["detailedReplies"], true);
+
+    retry_text(&mut rt, "settings-save-instructions");
     assert_eq!(preferences.lock().unwrap()["customInstructions"], "Start with the result.");
     for (key, wire, expected) in [
-        ("settings-detailed-replies", "detailedReplies", true),
         ("settings-progress-updates", "progressUpdates", false),
         ("settings-prompt-suggestions", "promptSuggestions", false),
     ] {
         personal_dialog_click(&mut rt, key);
-        personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+        personal_dialog_settle(&mut rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
         assert_eq!(preferences.lock().unwrap()[wire], expected);
     }
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
