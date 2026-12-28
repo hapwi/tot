@@ -103,10 +103,11 @@ fn verify(receipt: &Value, origin: &str) -> io::Result<()> {
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(45))
         .build()
         .map_err(io::Error::other)?;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Large imported stores need time for the first Blood startup and reconciliation.
+    let deadline = Instant::now() + Duration::from_secs(75);
     loop {
         match client
             .get(format!("{origin}/api/machines?identity=1"))

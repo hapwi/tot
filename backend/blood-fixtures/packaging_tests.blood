@@ -492,6 +492,8 @@ test "packaged service lifecycle offline migration and next update" {
             assert std.json.encode(report.get("photos")?)=="1" && std.json.encode(report.get("skipped")?)=="0"
             assert sql("$target/tot.db","SELECT count(*) FROM tot_photo_archive")?=="1"
             assert sql("$target/tot.db","SELECT count(*) FROM tot_downloadable_photos")?=="0"
+            assert sql("$target/tot.db","SELECT count(*) FROM settings WHERE key GLOB 'chat-projected:*' AND CAST(value AS INTEGER)>0")?=="1"
+            assert sql("$target/tot.db","SELECT count(*) FROM settings WHERE key GLOB 'chat-unfinished:*' AND json_type(value)='array'")?=="1"
             let instance = field(report,"instance")?
             let environment = field(made,"environmentId")?
             assert field(report,"environment")?==environment && report.get("stopped")?.at(0)?==made.get("running")?
@@ -603,7 +605,7 @@ test "packaged upgrade and rollback" {
             let state = "$target/tot.db"
             let db = state.clone()
             let original = "$old/tot.sqlite"
-            let kept = "SELECT key,value FROM settings WHERE key NOT IN ('chat-t3-runtime','connection','chat-t3-auth','worker-stream-auth','upgraded-from') AND key NOT GLOB 'group-room*' AND key NOT GLOB 'acting-for:$env:*' ORDER BY key"
+            let kept = "SELECT key,value FROM settings WHERE key NOT IN ('chat-t3-runtime','connection','chat-t3-auth','worker-stream-auth','upgraded-from') AND key NOT GLOB 'chat-projected:*' AND key NOT GLOB 'chat-unfinished:*' AND key NOT GLOB 'group-room*' AND key NOT GLOB 'acting-for:$env:*' ORDER BY key"
             for query in [kept,"SELECT key,value FROM worker_wakes ORDER BY key"] { assert sql(original,query)?==sql(state,query)? }
             assert !sql(state,"SELECT value FROM settings")?.contains("accessToken")
             for table in ["messages","work","memory_facts","memory_journal","knowledge"] {

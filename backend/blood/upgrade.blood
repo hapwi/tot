@@ -122,7 +122,7 @@ priv fn stop_abandoned_runs(tx: Tx, now: str) -> Vec<str>
     stopped
 }
 
-priv fn adopt_conversations(host: Tx, tx: Tx, environment: str) needs { SQLite } fails { DbError, std.json.Bad } {
+priv fn adopt_conversations(host: Tx, tx: Tx, environment: str, stopped: str) needs { SQLite } fails { DbError, std.json.Bad } {
     let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
     let session = if id == "" { "null" } else { setting(host,"chat-session:$id","null")? }
     if scalar(host,"SELECT ?->>'environmentId'",session,"")? == environment {
@@ -131,6 +131,18 @@ priv fn adopt_conversations(host: Tx, tx: Tx, environment: str) needs { SQLite }
         run_sql(tx,r#"INSERT INTO tot_chat_delivery SELECT r.payload_json->>'userMessageId',r.thread_id,r.run_id,'upgraded',''
             FROM orchestration_v2_projection_runs r JOIN tot_chat_origin USING(thread_id)
             WHERE r.payload_json->>'userMessageId' IS NOT NULL"#,[])?
+        // The old host already projected its transcript. Replaying it can
+        // overwrite retained work and re-trigger completed requests. Only
+        // revisit the runs that this upgrade stopped, then follow new turns.
+        let cursor = first(tx,r#"SELECT coalesce(max(r.ordinal),0) FROM orchestration_v2_projection_runs r
+            JOIN tot_chat_origin o USING(thread_id) WHERE o.session_id=?"#,[id.clone()],"0")?
+        if cursor != "0" {
+            save_setting(host,"chat-projected:$id",cursor)?
+            let pending = first(tx,r#"SELECT json_group_array(d.run_id) FROM tot_chat_delivery d
+                JOIN tot_chat_origin o USING(thread_id) WHERE o.session_id=?1
+                AND d.run_id IN (SELECT value FROM json_each(?2))"#,[id.clone(),stopped.clone()],"[]")?
+            save_setting(host,"chat-unfinished:$id",pending)?
+        }
     }
     // Project conversations were found through these settings alone.
     // A self-join over the entire settings history can exhaust the query
@@ -308,7 +320,7 @@ priv fn build_upgrade(source: str, target: str) -> UpgradeReport
         // so they resume and the user's files stay in one place.
         std.sys.Fs.symlink(workspace,"tot-dev.execution/workspace")?
         let stopped = stop_abandoned_runs(tx,now)?
-        adopt_conversations(host,tx,environment)?
+        adopt_conversations(host,tx,environment,std.json.encode(stopped))?
         close_group_routes(host)?
         let workers = adopt_workers(host,tx,environment,std.json.encode(stopped))?
         let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""

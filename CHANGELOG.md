@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Upgrades preserve completed conversations without replaying old requests and allow more time for large histories to open.
+
 - Fixed upgrades for large conversation histories and older databases that use incremental vacuum. Older attachments are preserved, including private copies when a project delivery cannot be verified. Update backups now handle databases larger than 1 GiB.
 
 - When one bot in a group asks you a question, you can answer it even if someone else posts an update first. The desktop composer shows who’s waiting, and your answer quotes the question.

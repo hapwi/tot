@@ -45,17 +45,19 @@ fn sleeper_cards(host: Tx, league: str, now: i64) -> http.Response
 
 // Keep paths private until the accepted worker and its checkout are resolved again.
 fn result_cards(host: Tx, env: str, id: str) -> str needs { SQLite } fails { DbError } {
-    first(host,r#"WITH accepted AS (
-        SELECT p.key AS n,p.value AS item FROM settings s,json_each(s.value) p
-        WHERE s.key='chat-result-previews' AND ?1!='' AND p.value->>'environmentId'=?1
+    let previews = setting(host,"chat-result-previews","[]")?
+    if previews=="[]" { return if id=="" { "[]" } else { "" } }
+    first(host,r#"WITH workers AS (SELECT key,value FROM settings WHERE key GLOB 'workers:*'), accepted AS (
+        SELECT p.key AS n,p.value AS item FROM json_each(?3) p
+        WHERE ?1!='' AND p.value->>'environmentId'=?1
         AND (?2='' OR p.value->>'id'=?2) AND EXISTS (
-          SELECT 1 FROM settings w,json_each(w.value) a WHERE w.key='workers:'||(p.value->>'workId')
+          SELECT 1 FROM workers w,json_each(w.value) a WHERE w.key='workers:'||(p.value->>'workId')
           AND a.value->>'environmentId'=?1 AND a.value->>'projectId'=p.value->>'projectId'
           AND a.value->>'threadId'=p.value->>'threadId' AND a.value->>'runId'=p.value->>'runId')
         ORDER BY p.key DESC LIMIT 50)
         SELECT CASE WHEN ?2!='' THEN coalesce((SELECT item FROM accepted LIMIT 1),'')
         ELSE json_group_array(json_object('id',item->>'id','title',item->>'title','workId',item->>'workId',
-          'displayWorkId',item->>'displayWorkId')) END FROM (SELECT item FROM accepted ORDER BY n)"#,[env.clone(),id.clone()],"")?
+          'displayWorkId',item->>'displayWorkId')) END FROM (SELECT item FROM accepted ORDER BY n)"#,[env.clone(),id.clone(),previews],"")?
 }
 
 fn result_target(host: Tx, tx: Tx, id: str) -> http.Response

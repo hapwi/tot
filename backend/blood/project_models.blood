@@ -97,7 +97,7 @@ priv fn save_bot_model(host: Tx, env: str, bot: str, raw: str) -> http.Response 
 // public descriptors explicitly so account details and launch paths stay local.
 fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let env = connected_environment(host)?
-    let providers = scalar(host,r#"SELECT coalesce(json_group_array(json_object(
+    let providers = first(host,r#"SELECT coalesce(json_group_array(json_object(
         'providerInstanceId',p.value->>'instanceId',
         'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END),
         'displayName',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
@@ -113,13 +113,13 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
                       THEN json_object('subProvider', m.value->>'subProvider') ELSE '{}' END))
                 FROM json_each(p.value,'$.models') m
             ) AS models_json
-            FROM settings s, json_each(s.value,'$.providers') p
-            WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?
+            FROM json_each(?1,'$.providers') p
+            WHERE ?1->>'environmentId'=?2
               AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','grok','pi','antigravity')
               AND coalesce(p.value->>'enabled',1)=1
               AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0
             ORDER BY ord
-        ) p"#,env,"[]")?
+        ) p"#,[setting(host,"chat-catalog","{}")?,env.clone()],"[]")?
     let backend = stored_json(host,"coordinator-backend")?.as_str() ?? ""
     let session = if thread == "" && backend != "paused" { "null" } else {
         let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
