@@ -179,7 +179,7 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
             scope.spawn(move || {
                 let mut rt = open((width as f32, height as f32), dark, FULL_CONTROL_SCOPES);
                 let mut camera = Camera::new(width, height);
-                rt.update(|s, _| s.surfaces.settings_directory_open = true);
+                crate::tests::press(&mut rt, "settings-search");
                 settle(&mut rt);
                 camera.shoot(&mut rt, &format!("{width}-directory"));
                 rt.update(|s, _| s.surfaces.settings_directory_open = false);
@@ -209,9 +209,11 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                             "search" => {
                                 s.settings_tab = SettingsTab::Providers;
                                 s.settings_search = rune::TextEdit::new("model");
+                                tx.focus("settings-search", true);
                             }
                             "mcp" => {
                                 s.settings_search = rune::TextEdit::new("");
+                                tx.blur();
                                 s.settings_tab = SettingsTab::Apps;
                                 s.apps_subtab = AppsSubTab::DirectConnections;
                             }
@@ -295,6 +297,106 @@ fn search_for(rt: &mut Runtime<State>, label: &str, key: &str, click: bool) {
         rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
     }
     settle(rt);
+}
+
+#[test]
+fn the_search_list_opens_from_one_press_and_keeps_the_keyboard_in_sight() {
+    use rune::{Key, KeyEvent, Mods};
+    for size in [(1360., 860.), (900., 700.), (390., 844.), (320., 560.)] {
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        let key = |rt: &mut Runtime<State>, key: Key| {
+            rt.key(KeyEvent { mods: Mods { cmd: matches!(key, Key::Command(_)), ..Mods::default() }, key });
+            settle(rt);
+        };
+        let unfocus = |rt: &mut Runtime<State>| {
+            rt.update(|s, tx| { s.surfaces.settings_search.focused = false; tx.blur(); });
+            settle(rt);
+        };
+        let options = |rt: &Runtime<State>| rt.elements().iter().filter(|e| !e.exiting && e.role == "option").count();
+        rt.update(|_, tx| tx.focus("settings-search", true));
+        settle(&mut rt);
+        assert_eq!(options(&rt), 0, "{size:?}: Settings opens on its page, with the field ready");
+
+        // Pressing the field lists every page, even though it already has focus.
+        crate::tests::press(&mut rt, "settings-search");
+        settle(&mut rt);
+        assert_eq!(options(&rt), SettingsTab::ALL.len(), "{size:?}");
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"), "{size:?}");
+
+        // Tab goes to the pages first, and never to a control the list covers.
+        let mut reached = Vec::new();
+        for _ in 0..SettingsTab::ALL.len() + 7 {
+            key(&mut rt, Key::Tab);
+            let elements = rt.elements();
+            let on = elements.iter().find(|e| e.focused && !e.exiting).unwrap_or_else(|| panic!("{size:?}: focus is lost after {reached:?}"));
+            let name = on.key.clone().unwrap_or_default();
+            assert!(on.visible[2] >= on.rect[2] - 1. && on.visible[3] >= on.rect[3] - 1., "{size:?}: {name} is out of sight");
+            if on.role != "option" {
+                let list = elements.iter().find(|e| e.key.as_deref() == Some("settings-nav-scroll")).unwrap().rect;
+                let apart = on.rect[0] >= list[0] + list[2] || on.rect[0] + on.rect[2] <= list[0]
+                    || on.rect[1] >= list[1] + list[3] || on.rect[1] + on.rect[3] <= list[1];
+                assert!(apart, "{size:?}: {name} is behind the list");
+            }
+            reached.push(name);
+        }
+        let pages: Vec<_> = SettingsTab::ALL.iter().map(|tab| format!("settings-result-{}", tab.key())).collect();
+        assert!(pages.iter().all(|page| reached[..pages.len()].contains(page)), "{size:?}: {reached:?}");
+
+        // Wherever focus lands once the field lets go (a dialog takes it back), Escape puts the
+        // list away before Settings, and Cmd/Ctrl+K brings it back.
+        unfocus(&mut rt);
+        key(&mut rt, Key::Escape);
+        assert!(options(&rt) == 0 && rt.state.surfaces.is_open(), "{size:?}");
+        unfocus(&mut rt);
+        key(&mut rt, Key::Command('k'));
+        assert_eq!((options(&rt), rt.presented_focus_key()), (SettingsTab::ALL.len(), Some("settings-search")), "{size:?}");
+
+        // Erasing a query leaves every page listed.
+        key(&mut rt, Key::Text("f".into()));
+        assert_ne!(options(&rt), SettingsTab::ALL.len());
+        key(&mut rt, Key::Backspace);
+        assert_eq!(options(&rt), SettingsTab::ALL.len(), "{size:?}");
+        rt.update(|_, tx| tx.scroll_into_view_in("settings-nav-scroll", "settings-result-settings-tab-updates"));
+        settle(&mut rt);
+        crate::tests::press(&mut rt, "settings-result-settings-tab-updates");
+        settle(&mut rt);
+        assert_eq!((rt.state.surfaces.settings_tab, options(&rt)), (SettingsTab::Updates, 0), "{size:?}");
+    }
+}
+
+#[test]
+fn enter_opens_the_first_available_result() {
+    let mut rt = open((1360., 860.), true, FULL_CONTROL_SCOPES);
+    let (answer, wait) = std::sync::mpsc::channel::<()>();
+    rt.update(|s, _| s.surfaces.mutation.request((), move |_| {
+        let _ = wait.recv();
+        Err("stopped".into())
+    }));
+    // "MCP servers" can't open while a save runs, so Enter goes to the next result.
+    search_for(&mut rt, "mcp", "", false);
+    assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Apps);
+    drop(answer);
+}
+
+#[test]
+fn categories_and_page_titles_show_their_whole_names() {
+    for width in [320., 360., 390., 640., 900., 1360.] {
+        let mut rt = open((width, 700.), true, FULL_CONTROL_SCOPES);
+        for &tab in SettingsTab::ALL {
+            rt.update(|s, _| s.surfaces.settings_tab = tab);
+            settle(&mut rt);
+            let elements = rt.elements();
+            for name in ["Personal", "Agents", "Tools", "Workspace", "System", tab.label()] {
+                let text: Vec<_> = elements.iter().filter(|e| e.text.as_deref() == Some(name)).collect();
+                assert!(!text.is_empty() && text.iter().all(|e| !e.text_cut), "{width}px {tab:?}: {name} is cut");
+            }
+            let mut end = 0.;
+            for tab in elements.iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("settings-group-"))) {
+                assert!(tab.rect[0] >= end - 0.5 && tab.rect[0] + tab.rect[2] <= width + 0.5, "{width}px: {:?} at {:?}", tab.key, tab.rect);
+                end = tab.rect[0] + tab.rect[2];
+            }
+        }
+    }
 }
 
 fn shown(rt: &Runtime<State>, key: &str) -> bool {

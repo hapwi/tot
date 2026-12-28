@@ -16,7 +16,7 @@ use super::settings_workspace::{
 };
 use super::ui::{BODY, META, banner, neutral_focus, readable_accent, txt};
 use crate::{appearance::ThemeColors, browser, hugeicons, icons};
-use rune::{Curve, Cursor, Easing, El, Icon, Key, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text_input};
+use rune::{Curve, Cursor, Easing, El, Icon, Key, PointerButton, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text_input};
 
 /// One category of pages, a tab in the toolbar.
 struct SettingsGroup {
@@ -58,6 +58,9 @@ pub(crate) const SETTINGS_WIDE_MIN_WIDTH: f32 = 740.;
 const TOOLBAR_HEIGHT: f32 = 78.;
 const NARROW_TOOLBAR_HEIGHT: f32 = 112.;
 const PAGE_WIDTH: f32 = 700.;
+/// The list hangs clear of the categories in the wide toolbar and covers them in the narrow one.
+const LIST_TOP: f32 = 70.;
+const LIST_TOP_NARROW: f32 = 50.;
 
 const MEMORY: Icon = hugeicons::BRAIN;
 const APPEARANCE: Icon = hugeicons::PALETTE;
@@ -325,6 +328,16 @@ pub(crate) fn focus_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
     s.settings_search.focus = s.settings_search.text.len();
 }
 
+/// Whether the list floats over the page, which can't be reached until it closes.
+fn listed(s: &DesktopSurfacesState) -> bool {
+    s.settings_directory_open || !s.settings_search.text.trim().is_empty()
+}
+
+fn close_list(s: &mut DesktopSurfacesState) {
+    s.settings_directory_open = false;
+    s.settings_search = TextEdit::new("");
+}
+
 fn clear_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
     s.settings_search = TextEdit::new("");
     tx.focus("settings-search", tx.by_keys());
@@ -333,26 +346,22 @@ fn clear_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
 
 /// Where an arrow key goes from a category or page tab: along its own row, or between the rows.
 fn beside(tab: SettingsTab, key: &str, pressed: &Key) -> Option<&'static str> {
-    let group = group_of(tab);
-    let categories: Vec<_> = GROUPS.iter().map(|group| group.key).collect();
-    let pages: Vec<_> = group.tabs.iter().map(|tab| tab.key()).collect();
-    let (keys, up, down) = if categories.contains(&key) {
-        (categories, None, Some(tab.key()))
-    } else if pages.contains(&key) {
-        (pages, Some(group.key), None)
-    } else {
+    if !matches!(pressed, Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down) {
         return None;
-    };
-    let at = keys.iter().position(|entry| *entry == key)?;
-    match pressed {
-        Key::Left => at.checked_sub(1).map(|prev| keys[prev]),
-        Key::Right => keys.get(at + 1).copied(),
-        Key::Home => keys.first().copied(),
-        Key::End => keys.last().copied(),
-        Key::Up => up,
-        Key::Down => down,
-        _ => None,
     }
+    let along = |at: usize, len: usize| match pressed {
+        Key::Left => at.checked_sub(1),
+        Key::Right => (at + 1 < len).then_some(at + 1),
+        Key::Home => Some(0),
+        Key::End => Some(len - 1),
+        _ => None,
+    };
+    if let Some(at) = GROUPS.iter().position(|group| group.key == key) {
+        return if *pressed == Key::Down { Some(tab.key()) } else { along(at, GROUPS.len()).map(|next| GROUPS[next].key) };
+    }
+    let group = group_of(tab);
+    let at = group.tabs.iter().position(|page| page.key() == key)?;
+    if *pressed == Key::Up { Some(group.key) } else { along(at, group.tabs.len()).map(|next| group.tabs[next].key()) }
 }
 
 fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: bool) -> El {
@@ -366,12 +375,9 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
             if ev.mods.ctrl || ev.mods.cmd { return false; }
             if ev.key == Key::Escape {
                 let state = write(root);
-                if !state.settings_search.text.is_empty() {
-                    clear_search(state, tx);
-                } else if state.settings_directory_open {
-                    state.settings_directory_open = false;
-                    tx.focus("settings-search", tx.by_keys());
-                } else if state.composer_model_open {
+                // The open list hears Escape itself, wherever focus is.
+                if listed(state) { return false; }
+                if state.composer_model_open {
                     state.close_composer_model_picker();
                 } else if !state.cancel_settings_confirmation() {
                     state.dismiss_settings();
@@ -411,9 +417,7 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
                 return false;
             };
             if let Some(entry) = next {
-                if s.settings_search.text.trim().is_empty() {
-                    s.settings_directory_open = true;
-                }
+                s.settings_directory_open = true;
                 tx.focus_when_shown(entry.key(), true);
                 tx.scroll_into_view_in("settings-nav-scroll", entry.key());
             } else {
@@ -424,10 +428,12 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
 }
 
 fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, show_shortcut: bool) -> El {
+    // With the list open, Tab goes from the field to its results before the rest of the toolbar.
+    let order = |at: i32| if listed(s) { at } else { 0 };
     let action = if !s.settings_search.text.is_empty() {
         Some(
         neutral_focus(el(), c).key("settings-search-clear").role("button").label("Clear search")
-            .size(20., 20.).radius(5.).center().focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .size(20., 20.).radius(5.).center().focusable(true).tab_index(order(2)).press_on_return().cursor(Cursor::Pointer)
             .hover_fill(c.hover).child(icon(&icons::CLEAR, 12.).color(c.secondary))
             .on_press_tx(move |root: &mut S, tx| clear_search(write(root), tx)))
     } else {
@@ -441,18 +447,29 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
     super::ui::field_box(row().key("settings-search-box").w_full().h(32.).px(9.).gap(7.).items_center(), c, 8.)
         .focus_within_ring(1., -1., c.secondary.alpha(if c.dark { 0.58 } else { 0.72 }))
         .focus_ring_radius(8.)
+        // Settings opens with this field focused, so a press lists the pages rather than focus.
+        .on_any_press(move |root: &mut S, button, at, tx| {
+            if button == PointerButton::Primary && (0. ..=at.w).contains(&at.x) && (0. ..=at.h).contains(&at.y) {
+                write(root).settings_directory_open = true;
+                tx.focus_when_shown("settings-search", false);
+            }
+        })
         .child(icon(&icons::SEARCH, 14.).color(c.secondary))
         .child(
             text_input(&s.settings_search, BODY).single_line().no_focus_ring()
-                .key("settings-search").grow(1.).min_w(0.).h(28.).py(4.)
+                .key("settings-search").tab_index(order(1)).grow(1.).min_w(0.).h(28.).py(4.)
                 .label("Search settings").placeholder("Search", c.muted).color(c.text)
-                .help("Use the arrow keys to browse results. Enter opens one. Esc clears the search.")
+                // Spoken only: a tooltip here would cover the first results.
+                .description("Use the arrow keys to browse results. Enter opens the highlighted one. Esc clears the search, then closes the list.")
                 .on_edit(move |root: &mut S| &mut write(root).settings_search)
-                .on_input_change(|_: &mut S, tx| tx.scroll_to_instant("settings-nav-scroll", 0., 0.))
+                .on_input_change(move |root: &mut S, tx| {
+                    write(root).settings_directory_open = true;
+                    tx.scroll_to_instant("settings-nav-scroll", 0., 0.);
+                })
                 .on_submit(move |root: &mut S, tx| {
                     let state = write(root);
                     let query = state.settings_search.text.trim();
-                    if !query.is_empty() && let Some(&found) = results(query).first() {
+                    if !query.is_empty() && let Some(found) = results(query).into_iter().find(|found| can_open(state, *found)) {
                         open_found(state, found, tx);
                     }
                 }),
@@ -467,29 +484,34 @@ fn directory<S: 'static>(
     c: &ThemeColors,
 ) -> El {
     let searching = !s.settings_search.text.trim().is_empty();
+    let found = results(&s.settings_search.text);
+    // What Enter opens from the field.
+    let first = (searching && s.settings_search.focused).then(|| found.iter().find(|found| can_open(s, **found)).map(|found| found.key())).flatten();
     let item = |found: Found| {
         let tab = found.tab();
         let page = matches!(found, Found::Page(_));
         let context = if page { summary(tab) } else { tab.label() };
         let open = can_open(s, found);
-        row().key(found.key()).w_full().min_h(if searching { 46. } else { 30. })
+        let key = found.key();
+        let ready = first.as_ref() == Some(&key);
+        let line = row().key(key).w_full().min_h(if searching { 46. } else { 30. })
             .px(10.).py(5.).gap(11.).items_center().radius(8.).continuous_corners()
             .role("option").label(if page { found.label().to_owned() } else { format!("{}, {}", found.label(), tab.label()) })
-            .help(context).checked(page && s.settings_tab == tab)
-            .focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .description(context).checked(page && s.settings_tab == tab)
+            .focusable(true).tab_index(3).press_on_return().cursor(Cursor::Pointer)
             .hover_fill(c.hover).press_fill(c.active).focus_fill(c.hover).focus_ring(1.5, 0., c.secondary)
             .child(icon(tab_icon(tab), 16.).color(c.secondary))
             .child(col().min_w(0.).grow(1.).child(txt(found.label(), super::ui::LABEL, c.text).w_full().wrap())
                 .children(searching.then(|| txt(context, META, c.secondary).w_full().wrap())))
             .disabled(!open).opacity(if open { 1. } else { 0.55 })
-            .on_press_tx(move |root: &mut S, tx| open_found(write(root), found, tx))
+            .on_press_tx(move |root: &mut S, tx| open_found(write(root), found, tx));
+        if ready { line.fill(c.hover) } else { line }
     };
     let section = |label: &str, entries: Vec<El>| col().w_full().gap(2.)
         .child(txt(label, META, c.muted).px(10.).pb(2.).role("heading").level(2))
         .child(col().w_full().role("listbox").label(label).children(entries));
     let mut list = col().key("settings-directory").w_full().gap(10.).padding(8.).pt(12.);
     if searching {
-        let found = results(&s.settings_search.text);
         list = list.child(match found.len() {
             0 => col().key("settings-empty").role("status").w_full().px(10.).py(10.).gap(3.)
                 .child(txt("No settings found", super::ui::LABEL, c.text))
@@ -525,9 +547,11 @@ fn categories<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut De
                 let s = write(root);
                 if group_of(s.settings_tab).key != group.key {
                     open_page(s, group.tabs[0], tx);
+                } else {
+                    close_list(s);
                 }
             });
-        let tab = if narrow { tab.grow(1.).w(0.).min_w(0.) } else { tab.w(78.) };
+        let tab = if narrow { tab.grow(1.) } else { tab.w(78.) };
         bar.child(if on { tab.fill(tint.alpha(if c.dark { 0.14 } else { 0.09 })) } else { tab.hover_fill(c.hover) })
     })
 }
@@ -657,12 +681,14 @@ fn settings_content<S: 'static>(
     };
 
     let side = if narrow { 16. } else { 32. };
+    let listed = listed(s);
     let toolbar = if narrow {
         col().key("settings-nav-narrow").w_full().h(NARROW_TOOLBAR_HEIGHT).px(12.).pt(8.).gap(8.)
             .child(row().w_full().gap(4.).items_center()
                 .child(el().grow(1.).min_w(0.).child(search(s, write, c, false)))
                 .child(close_settings_button(write, c, narrow)))
-            .child(categories(s, write, c, narrow).w_full())
+            // The list covers these here; beside it they stay in reach.
+            .child(if listed { categories(s, write, c, narrow).w_full().inert() } else { categories(s, write, c, narrow).w_full() })
     } else {
         // Equal sides keep the categories centred on the window.
         row().key("settings-header").w_full().h(TOOLBAR_HEIGHT).px(16.).gap(12.).items_center()
@@ -676,19 +702,25 @@ fn settings_content<S: 'static>(
             .child(titles(s, write, c, narrow)))
         .child(col().key("settings-scroll").w_full().grow(1.).min_h(0.).px(side).items_center()
             .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.).child(content));
-    let height = if narrow { NARROW_TOOLBAR_HEIGHT } else { TOOLBAR_HEIGHT };
-    let listed = s.settings_directory_open || !s.settings_search.text.trim().is_empty();
+    let page = if listed { page.inert() } else { page };
     // The list floats over the page, which stays where it was; pressing the page puts it away.
-    let scrim = listed.then(|| el().key("settings-directory-scrim").pin(Some(0.), Some(height), Some(0.), Some(0.))
-        .on_press(move |root: &mut S| {
-            let s = write(root);
-            s.settings_directory_open = false;
-            s.settings_search = TextEdit::new("");
-        }));
+    let scrim = listed.then(|| el().key("settings-directory-scrim")
+        .pin(Some(0.), Some(if narrow { LIST_TOP_NARROW } else { TOOLBAR_HEIGHT }), Some(0.), Some(0.))
+        .on_press(move |root: &mut S| close_list(write(root))));
     let list = listed.then(|| {
         // Room for the whole list, or as much of it as the window holds.
-        let list = col().key("settings-directory-panel").child(directory(s, write, c));
-        if narrow { list.pin(Some(12.), Some(50.), Some(12.), Some(12.)) } else { list.pin(Some(16.), Some(61.), None, Some(16.)).w(320.) }
+        let list = col().key("settings-directory-panel").child(directory(s, write, c))
+            .on_escape(move |root: &mut S, tx| {
+                let s = write(root);
+                if s.settings_search.text.is_empty() {
+                    close_list(s);
+                    tx.focus("settings-search", tx.by_keys());
+                } else {
+                    clear_search(s, tx);
+                }
+                tx.instant();
+            });
+        if narrow { list.pin(Some(12.), Some(LIST_TOP_NARROW), Some(12.), Some(12.)) } else { list.pin(Some(16.), Some(LIST_TOP), None, Some(16.)).w(320.) }
     });
     surface(write, narrow).child(toolbar).child(page).children(scrim).children(list)
 }
