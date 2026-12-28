@@ -62,7 +62,7 @@ fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { S
 // The socket publishes whole entities. For live text, retain the newest
 // message and turn item at their original positions. Crossing an identity
 // change or any other event ends the group. Catch-up remains lossless.
-priv struct LiveReplySlot { key: str = "", index: u64 = 0 }
+priv struct LiveReplySlot { key: str = "", index: Option<u64> = .None }
 
 // Global sequence numbers may skip other threads. Stream versions may not.
 // A missing anchor, pruned middle, or incompatible event requires a snapshot.
@@ -107,21 +107,25 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
         let event = column(row,0)?
         let key = column(row,1)?
         let slot = if kind=="message.updated" { message.clone() } else { item.clone() }
-        let replaces = key!="" && slot.key==key
-        let saved = if replaces { values[slot.index].len() } else { 0u64 }
+        let prior: Option<u64> = if key!="" && slot.key==key { slot.index } else { .None }
+        let saved = match prior { .Some(index) => values[index].len(), .None => 0u64 }
         // Do not retire the prior update until the replacement fits.
         if values.len()>0 && size-saved+event.len()>450000 { break }
         if event.len()>950000 { return false }
-        if key=="" || (slot.key!="" && !replaces) {
+        if key=="" {
             message=LiveReplySlot {}
             item=LiveReplySlot {}
-        }
-        if replaces {
+        } else if slot.key!="" && slot.key!=key {
+            // Keep both last-seen identities. If the other family switches
+            // next, it too must fence off the first update of this pair.
+            message.index=.None
+            item.index=.None
+        } else if prior is .Some(index) {
             size-=saved
-            values[slot.index]=""
+            values[index]=""
         }
         if key!="" {
-            let latest = LiveReplySlot { key, index: values.len() }
+            let latest = LiveReplySlot { key, index: .Some(values.len()) }
             if kind=="message.updated" { message=latest } else { item=latest }
         }
         size+=event.len()
