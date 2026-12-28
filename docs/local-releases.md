@@ -12,7 +12,7 @@ Only after release approval, run `bun run release:pair --publish VERSION FULL_MA
 
 ## Individual steps
 
-Use a dedicated clean checkout at the approved merged release commit on each builder. Linux x64 builds on Linux x64 and Apple Silicon builds on an Apple Silicon Mac. Keep outputs separate from installed runtime paths. Prepare Blood 0.0.22, Clang, Rust, Bun 1.5.0, Go 1.27.3 and Git. Only the publishing computer needs GitHub release permissions.
+Use a dedicated clean checkout at the approved merged release commit on each builder. Linux x64 builds on Linux x64 and Apple Silicon builds on an Apple Silicon Mac. Keep outputs separate from installed runtime paths. Prepare Blood 0.0.25, Clang, Rust, Bun 1.5.0, Go 1.27.3 and Git. Only the publishing computer needs GitHub release permissions.
 
 Install locked dependencies with `bun install --frozen-lockfile --ignore-scripts` and `scripts/tot deps`. Put the pinned Go binary on PATH. These commands leave installed apps and hosts alone.
 

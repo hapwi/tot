@@ -38,17 +38,27 @@ fn engine_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
     // the local workspace package. Only the listed Blood modules are used.
     let dir = scratch()?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let pkg = "$dir/pkg"
+    let cache_dir = "$dir/cache"
+    std.sys.Fs.make_dir_all(pkg)?
+    std.sys.Fs.make_dir_all(cache_dir)?
     let lock = std.sys.Fs.read_text("$cwd/engine/upstream.lock")?
-    std.sys.write_text("$dir/package.blood",r#"Package {
+    std.sys.write_text("$pkg/package.blood",r#"Package {
     name: "sources"
     deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock,.Fs,.Stdio] }]
 }"#)?
-    std.sys.write_text("$dir/package.lock",lock)?
-    let _ = invoke("blood",["pkg","fetch"],dir,true)?
-    require(std.sys.Fs.read_text("$dir/package.lock")?==lock,"bsqlite dependency lock drift.")?
-    let packages = std.sys.Fs.list("$dir/.blood/pkgs")?
-    require(packages.len()==1,"Unexpected bsqlite dependencies.")?
-    let input = "$dir/.blood/pkgs/${packages[0].name}"
+    std.sys.write_text("$pkg/package.lock",lock)?
+    let _ = invoke("env",["BLOOD_CACHE_DIR=$cache_dir","blood","pkg","fetch"],pkg,true)?
+    require(std.sys.Fs.read_text("$pkg/package.lock")?==lock,"bsqlite dependency lock drift.")?
+    let pkgs = "$cache_dir/v1/pkgs"
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(pkgs)? {
+        if entry.kind==.Dir && entry.name!="git" && !entry.name.starts_with(".") {
+            found.push(entry.name.clone())
+        }
+    }
+    require(found.len()==1,"Unexpected bsqlite dependencies.")?
+    let input = "$pkgs/${found[0]}"
     let work = "$dir/src"
     for name in files {
         regular("$input/$name")?

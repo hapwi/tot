@@ -14,7 +14,7 @@ without it. The [iOS app](../apps/native) has its own build.
 
 ## Develop locally
 
-Use Blood 0.0.22, Clang, Rust and the locked Bun dependencies. The first
+Use Blood 0.0.25, Clang, Rust and the locked Bun dependencies. The first
 `scripts/tot deps` fetch prepares the Blood packages, including the
 [bsqlite engine](../backend/blood/engine). On Mac and Linux, Blood reads and writes one
 SQLite-format database, `tot.db`. Chat, settings, the execution log, projections

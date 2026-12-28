@@ -17,7 +17,7 @@ esac
 for tool in bun blood cargo gh ssh rsync flock; do command -v "$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
 bun --version | grep -Fx '1.5.0'
-blood --version | grep '^blood 0\.0\.22 '
+blood --version | grep -Eq '^blood 0\.0\.25( |$)'
 for repo in tot tot-releases; do
   [[ $(gh api "repos/hapwi/$repo" --jq '.permissions.push') == true ]] || die "Missing push access to $repo."
 done
@@ -40,7 +40,7 @@ test "\$(uname -sm)" = "Darwin arm64"
 for tool in bun blood cargo cmake rsync codesign xcrun; do command -v "\$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
 bun --version | grep -Fx '1.5.0'
-blood --version | grep '^blood 0\.0\.22 '
+blood --version | grep -Eq '^blood 0\.0\.25( |$)'
 test -r "\$TOT_NOTARY_KEY"
 security find-identity -v -p codesigning | grep -F "\$TOT_MAC_SIGN_IDENTITY" >/dev/null
 xcrun notarytool history --key "\$TOT_NOTARY_KEY" --key-id "\$TOT_NOTARY_KEY_ID" --issuer "\$TOT_NOTARY_ISSUER" --output-format json >/dev/null

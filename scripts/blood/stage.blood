@@ -30,15 +30,11 @@ fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Mal
     let digest = sha(source.view_of())
     let cwd = "$work/backend/blood"
     let compiler = invoke("blood",["--version"],cwd,true)?.trim()
-    require(compiler=="blood 0.0.22" || compiler.starts_with("blood 0.0.22 "),"Expected Blood 0.0.22.")?
-    let packages = "backend/blood/.blood/pkgs"
-    require(std.sys.Fs.lstat(packages)?.kind==.Dir,"Fetch locked Blood packages first.")?
-    std.sys.Fs.create_dir_mode("$cwd/.blood",448u32)?
-    run("cp",["-R",packages,"$cwd/.blood/pkgs"],".")?
+    require(compiler=="blood 0.0.25" || compiler.starts_with("blood 0.0.25 "),"Expected Blood 0.0.25.")?
     engine_inputs(cwd,false)?
     run("blood",["pkg","fetch","--offline","--frozen"],cwd)?
     let binary = "$work/tot-host"
-    run("blood",["build","--release","-o",binary.clone()],cwd)?
+    run("blood",["build","--release","--frozen","-o",binary.clone()],cwd)?
     let sum = sha(std.sys.Fs.read(binary)?.view_of())
     std.sys.Fs.create_dir_mode(dest,448u32)?
     errdefer { let _ = try std.sys.Fs.remove_tree(dest) }

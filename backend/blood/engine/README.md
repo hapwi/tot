@@ -1,6 +1,6 @@
 # Tot’s Blood storage engine
 
-The host uses the `bsqlite` package from Blood v0.0.22 to read and write
+The host uses the `bsqlite` package from Blood v0.0.25 to read and write
 one SQLite 3 file, `tot.db`. The same engine reads older two-file
 installations during [upgrades](../../../scripts/UPGRADE.md). The handle functions named `c_bs_*` are
 ordinary Blood functions in that package. Tot calls them directly. No
