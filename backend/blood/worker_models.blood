@@ -1,0 +1,97 @@
+namespace tot
+
+// Read one local snapshot only on demand. Keep account metadata, executable
+// settings and the full catalog out of coordinator prompts and tool schemas.
+fn worker_models(host: Tx, env: str, search: str, project: str=WORKSPACE) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let catalog = std.json.Doc.parse(setting(host,"chat-catalog","null")?)?.root()
+    let .Some(providers) = catalog.get("providers") else { return "No worker model catalog on this host." }
+    if env=="" || field(catalog,"environmentId")!=env || !providers.is_array() {
+        return "No worker model catalog on this host."
+    }
+    let query = std.text.lower(search.trim())
+    let rows: Vec<std.json.Value> = []
+    let it = providers.elems()
+    while it.next(providers) is .Some(provider) {
+        let instance = field(provider,"instanceId")
+        let driver = if provider.get("driver").is_some() { field(provider,"driver") } else { instance.clone() }
+        if !provider_driver_supported(driver) || instance=="" { continue }
+        let status = field(provider,"status")
+        if provider.get("enabled") is .Some(enabled) {
+            if enabled.as_bool()!=.Some(true) { status="disabled" }
+        }
+        let match_provider = query=="" || std.text.lower("$instance $driver ${field(provider,"displayName")}").contains(query)
+        let models: Vec<std.json.Value> = []
+        let more = false
+        if status=="ready" && provider.get("models") is .Some(list) {
+            let items = list.elems()
+            while items.next(list) is .Some(model) {
+                let slug = field(model,"slug")
+                let name = field(model,"name")
+                if slug=="" || (!match_provider && !std.text.lower("$slug $name").contains(query)) { continue }
+                // A long list of variants must not hide the exact model ID.
+                if models.len()==6 {
+                    more=true
+                    if query=="" { break }
+                    if std.text.lower(slug)!=query { continue }
+                }
+                let entry = std.json.object()
+                entry.push("model",.Str(slug.clone()))
+                if name!="" && name!=slug { entry.push("name",.Str(name)) }
+                if model.get("isDefault") is .Some(d) {
+                    if d.as_bool()==.Some(true) { entry.push("isDefault",.Bool(true)) }
+                }
+                if query!="" { worker_options(mut entry,model) }
+                let item = std.json.ObjectBuilder.finish(move entry)
+                if more { models[models.len()-1]=item; break }
+                models.push(item)
+            }
+        }
+        if !match_provider && models.len()==0 { continue }
+        let row = std.json.object()
+        row.push("providerInstanceId",.Str(instance))
+        row.push("driver",.Str(driver))
+        row.push("status",.Str(status))
+        row.push("models",.List { items: models.items })
+        if more { row.push("more",.Bool(true)) }
+        rows.push(std.json.ObjectBuilder.finish(move row))
+    }
+    let result = std.json.object()
+    // Ask the dispatch resolver for the effective default, including project
+    // preferences. Never return the underlying memory text.
+    if query=="" {
+        let model = worker_selection(host,env,project,"","")?
+        if model!="" { result.push("defaultSelection",std.json.decode<std.json.Value>(model)?) }
+    }
+    result.push("providers",.List { items: rows.items })
+    std.json.encode(std.json.ObjectBuilder.finish(move result))
+}
+
+// Only include options a lead can put in tot_thread_start.target.options.
+priv fn worker_options(mut entry: std.json.ObjectBuilder, model: std.json.DocNode) {
+    let .Some(caps) = model.get("capabilities") else { return }
+    let .Some(list) = caps.get("optionDescriptors") else { return }
+    let options = std.json.object()
+    let it = list.elems()
+    while it.next(list) is .Some(desc) {
+        let id = field(desc,"id")
+        let kind = if desc.get("type").is_some() { field(desc,"type") } else { field(desc,"kind") }
+        if (id=="fastMode" || id=="thinking") && kind=="boolean" {
+            options.push(id,.Str("boolean"))
+            continue
+        }
+        if kind!="" && kind!="select" { continue }
+        if id!="effort" && id!="reasoningEffort" && id!="thought_level" && id!="thinking" &&
+           id!="contextWindow" && id!="variant" && id!="agent" { continue }
+        let .Some(choices) = desc.get("options") else { continue }
+        let values: Vec<std.json.Value> = []
+        let items = choices.elems()
+        while items.next(choices) is .Some(choice) {
+            let value = field(choice,"id")
+            if value=="" { value=field(choice,"value") }
+            if value!="" { values.push(.Str(value)) }
+            if values.len()==16 { break }
+        }
+        if values.len()>0 { options.push(id,.List { items: values.items }) }
+    }
+    entry.push("options",std.json.ObjectBuilder.finish(move options))
+}

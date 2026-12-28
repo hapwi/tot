@@ -55,3 +55,61 @@ test "worker model request overrides saved defaults and retains compatible inher
         assert worker_selection(host,"env","other","","")?.contains("low")
     }
 }
+
+test "unavailable provider does not block a separately requested available teammate" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(host,"chat-catalog",r#"{"environmentId":"env","providers":[
+            {"instanceId":"codex","driver":"codex","enabled":true,"status":"ready","models":[{"slug":"gpt-6.2-sol","name":"Solar"}]},
+            {"instanceId":"claudeAgent","driver":"claudeAgent","enabled":true,"status":"unauthenticated","models":[{"slug":"claude-opus-5-6","name":"Claude Opus 5.6"}]},
+            {"instanceId":"antigravity","driver":"antigravity","enabled":true,"status":"ready","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-flash","name":"Gemini 4 Flash"}]}
+        ]}"#)?
+        save_setting(host,"preferences",r#"{"workerModel":{"providerId":"codex","modelId":"gpt-6.2-sol"}}"#)?
+        let gemini = r#"{"providerInstanceId":"antigravity","model":"gemini-4-neon"}"#
+        let codex = r#"{"providerInstanceId":"codex","model":"gpt-6.2-sol"}"#
+        let claude = r#"{"providerInstanceId":"claudeAgent","model":"claude-opus-5-6"}"#
+        for request in ["use subagents using Claude Opus 5.6 and Neon","use Claude Opus 5.6 and Gemini Neon","use Claude and gemini-4-neon.",
+            "use Claude and Neon subagents","use Claude Opus 5.6, Cursor, and Neon",
+            "ask Claude to plan. Don’t use Codex. Use Neon to build","use Opus 5.6 & Neon","ask Claude to plan, then use Neon to build","use Opus 5.6, Codex, and Gemini to review this",
+            "ask Claude to review this and have Gemini implement it","use Claude for backend and use Gemini for frontend",
+            "use Claude for backend and Gemini for frontend","ask Claude to implement and Neon to review",
+            "ask Claude to implement it and ask Gemini to review it","Claude should plan and Gemini should build",
+            "don’t use Codex, use Claude and Gemini"] {
+            assert worker_selection(host,"env","p",gemini,request)?.contains("gemini-4-neon")
+            // Without an exact target there is still no silent substitute.
+            assert worker_selection(host,"env","p","",request)?==""
+            // The signed-out provider itself stays unavailable.
+            assert worker_selection(host,"env","p",claude,request)?==""
+        }
+        assert worker_selection(host,"env","p",codex,"use Claude and GPT-6.2-Sol")?.contains("gpt-6.2-sol")
+        // Another available provider is not a teammate the user asked for.
+        assert worker_selection(host,"env","p",codex,"use Claude Opus 5.6 and Gemini Neon")?==""
+        for request in ["use Claude","use Claude, not Gemini","use Claude, not Codex or Gemini","use Claude and don't use Gemini",
+            "use Claude instead of Gemini","ask Claude to review the Gemini API","use Claude and Gemini’s output",
+            "ask Claude to compare Codex and Gemini","ask Claude to build an app with Gemini",
+            "ask Claude to explain how to use Gemini","ask Claude to use Gemini",
+            "use Claude and Gemini Flash","use Claude and Flash","use Claude and Gemini 5 Neon","use Claude, not Neon",
+            "use Claude, not Codex or Neon","use Claude and Neon docs","use Claude for backend and Gemini docs","use Claude and Neon’s output","use Claude to compare Flash and Neon",
+            "ask Claude for help, don't ever use Claude and Neon"] {
+            assert worker_selection(host,"env","p",gemini,request)?==""
+        }
+        let flash = r#"{"providerInstanceId":"antigravity","model":"gemini-4-flash"}"#
+        assert worker_selection(host,"env","p",flash,"use subagents using Claude Opus 5.6 and Neon")?==""
+        assert worker_selection(host,"env","p",flash,"use Claude and Gemini Flash")?.contains("gemini-4-flash")
+        // Exact targets still go through catalog validation.
+        for target in [r#"{"providerInstanceId":"antigravity","model":"gemini-missing"}"#,
+            r#"{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"unknown":"high"}}"#,
+            r#"{"providerInstanceId":"missing","model":"gemini-4-neon"}"#] {
+            assert worker_selection(host,"env","p",target,"use Claude and Gemini")?==""
+        }
+        assert worker_selection(host,"env","p","","fix the parser")?.contains("gpt-6.2-sol")
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.providers[0].status','error') WHERE key='chat-catalog'",[])?
+        assert worker_selection(host,"env","p",gemini,"use Codex")?==""
+        assert worker_selection(host,"env","p",gemini,"use ChatGPT and Neon")?.contains("gemini-4-neon")
+    }
+}
