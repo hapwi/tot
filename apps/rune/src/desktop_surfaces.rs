@@ -2288,6 +2288,28 @@ impl DesktopSurfacesState {
         }
     }
 
+    /// The field or dialog on the open project that closing it would throw away, and what to do.
+    fn project_details_unfinished(&self) -> Option<(String, &'static str)> {
+        if let Some(removal) = &self.project_inspection {
+            return Some((format!("project-delete-input-{}", removal.project_id), "Remove this project or cancel first, then search again."));
+        }
+        let saved = self.project_profile.as_ref();
+        let field = if self.profile_title.text != saved.map_or("", |p| p.title.as_str()) {
+            "project-profile-title"
+        } else if self.profile_icon.text != saved.map_or("", |p| p.icon.as_str()) {
+            "project-profile-icon"
+        } else if !self.action_name.text.is_empty() {
+            "project-action-name"
+        } else if !self.action_command.text.is_empty() {
+            "project-action-command"
+        } else if !self.storage_selection.is_empty() {
+            return Some(("storage-remove-selected".into(), "Remove the selected worktrees or clear the selection, then search again."));
+        } else {
+            return None;
+        };
+        Some((field.into(), "This project has unsaved changes. Save or clear them, then search again."))
+    }
+
     fn close_project_details(&mut self) {
         self.cancel_project_delete();
         self.project_detail = None;
@@ -3094,9 +3116,14 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn set_apps_subtab(&mut self, subtab: AppsSubTab) {
+        self.show_apps_subtab(subtab);
+        self.request_apps_load();
+    }
+
+    /// Switches the panel only. Opening the page loads it.
+    fn show_apps_subtab(&mut self, subtab: AppsSubTab) {
         self.apps_subtab = subtab;
         self.set_settings_read_error(SettingsTab::Apps, None);
-        self.request_apps_load();
     }
 
     pub(crate) fn select_apps_provider(&mut self, instance_id: String) {

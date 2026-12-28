@@ -1,7 +1,7 @@
 //! Settings shell: grouped navigation, search over pages and single settings, and the open page.
 
 use super::DesktopSurfacesState;
-use super::models::SettingsTab;
+use super::models::{AppsSubTab, SettingsTab};
 use super::settings_integrations::{
     settings_apps_body, settings_browser_body, settings_providers_body,
 };
@@ -143,6 +143,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     setting(SettingsTab::Providers, "Worker model", "worker-model-picker-toggle", "default model workers", SettingsAccess),
     setting(SettingsTab::Providers, "Check for provider updates automatically", "providers-update-checks-toggle", "cli version", SettingsAccess),
     setting(SettingsTab::Personas, "New persona", "persona-new", "create add persona agent", SettingsAccess),
+    setting(SettingsTab::Apps, "Provider extensions", "apps-subtab-provider", "plugins apps", Nothing),
     setting(SettingsTab::Apps, "MCP servers", "apps-subtab-direct", "connections add server tools", Nothing),
     setting(SettingsTab::Hapstack, "Hapstack skills", "settings-hapstack-toggle", "enable turn off playbooks", SettingsAccess),
     setting(SettingsTab::Projects, "Add project", "projects-browse", "register repository folder", FullControl),
@@ -183,22 +184,39 @@ impl Found {
         }
     }
 
-    /// Titles first, then the words behind them; `None` when the query isn't about this.
+    /// Best match first; `None` when the query isn't about this. Whole words come before parts
+    /// of words, and titles before the words behind them.
     fn rank(self, query: &str) -> Option<u8> {
         let label = self.label().to_ascii_lowercase();
-        if label.starts_with(query) {
-            return Some(0);
-        }
-        if query.split_whitespace().all(|term| label.contains(term)) {
-            return Some(1);
-        }
-        match self {
-            Self::Setting(setting) => {
-                let words = format!("{label} {}", setting.words);
-                query.split_whitespace().all(|term| words.contains(term)).then_some(2)
-            }
-            Self::Page(tab) => tab.matches_query(query).then_some(3),
-        }
+        let (about, words) = match self {
+            Self::Page(tab) => (summary(tab).to_ascii_lowercase(), tab.keywords().to_ascii_lowercase()),
+            Self::Setting(setting) => (String::new(), setting.words.to_owned()),
+        };
+        let all = format!("{label} {words}");
+        let opens = |text: &str, end: &str| text.strip_prefix(query)
+            .map(|rest| rest.strip_prefix(end).unwrap_or(rest))
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+        let whole = |text: &str| query.split_whitespace()
+            .all(|term| text.split(|c: char| !c.is_alphanumeric()).any(|word| word == term));
+        let part = |text: &str| query.split_whitespace().all(|term| text.contains(term));
+        let page = u8::from(matches!(self, Self::Page(_)));
+        Some(if opens(&label, "s") {
+            0
+        } else if opens(&about, "") {
+            1
+        } else if whole(&label) {
+            2
+        } else if label.starts_with(query) {
+            3
+        } else if part(&label) {
+            4
+        } else if whole(&all) {
+            5 + page
+        } else if match self { Self::Page(tab) => tab.matches_query(query), Self::Setting(_) => part(&all) } {
+            7 + page
+        } else {
+            return None;
+        })
     }
 }
 
@@ -215,12 +233,53 @@ fn results(query: &str) -> Vec<Found> {
     found.into_iter().map(|(_, entry)| entry).collect()
 }
 
+/// Settings on a view inside their page can't open while that page's own switch is off for a save.
+fn can_open(s: &DesktopSurfacesState, found: Found) -> bool {
+    let Found::Setting(setting) = found else { return true };
+    !s.mutation.is_pending() || !(setting.key.starts_with("apps-subtab-")
+        || setting.tab == SettingsTab::Projects && s.project_detail.is_some())
+}
+
+/// Shows the view that holds a setting. Returns the control to focus there, and why another
+/// one takes its place when unfinished work keeps the current view open.
+fn reveal(s: &mut DesktopSurfacesState, setting: &Setting) -> (String, Option<&'static str>) {
+    if setting.tab == SettingsTab::Projects && s.project_detail.is_some() {
+        if let Some(held) = s.project_details_unfinished() {
+            return (held.0, Some(held.1));
+        }
+        s.close_project_details();
+    }
+    match setting.key {
+        "apps-subtab-provider" => s.show_apps_subtab(AppsSubTab::ProviderApps),
+        "apps-subtab-direct" => s.show_apps_subtab(AppsSubTab::DirectConnections),
+        // An open form stands in for the button that opens it.
+        "persona-new" if s.persona_form_open || s.persona_edit_previous_id.is_some() => return ("persona-name-input".into(), None),
+        "projects-group" if s.group_members.is_some() => return ("group-name".into(), None),
+        _ => {}
+    }
+    (setting.key.into(), None)
+}
+
+/// Opens a setting as its search result does.
+#[cfg(test)]
+pub(super) fn open_setting(s: &mut DesktopSurfacesState, key: &str, tx: &mut Tx) {
+    let setting = SETTINGS.iter().find(|setting| setting.key == key).unwrap();
+    open_found(s, Found::Setting(setting), false, tx);
+}
+
 fn open_found(s: &mut DesktopSurfacesState, found: Found, narrow: bool, tx: &mut Tx) {
+    if !can_open(s, found) {
+        return;
+    }
     let tab = found.tab();
     tx.instant();
+    let (key, held) = if let Found::Setting(setting) = found { reveal(s, setting) } else { Default::default() };
     s.select_settings_tab(tab);
+    if let Some(held) = held {
+        s.settings_notice = Some(held.into());
+    }
     if let Found::Setting(setting) = found {
-        tx.scroll_center_in_instant("settings-scroll", setting.key);
+        tx.scroll_center_in_instant("settings-scroll", key.clone());
         let scopes = s.scopes();
         if match setting.needs {
             Nothing => true,
@@ -232,7 +291,7 @@ fn open_found(s: &mut DesktopSurfacesState, found: Found, narrow: bool, tx: &mut
                 &mut s.memory_search, &mut s.project_import_endpoint, &mut s.host_link_input] {
                 field.focused = false;
             }
-            tx.focus_when_shown(setting.key, true);
+            tx.focus_when_shown(key, true);
             return;
         }
     } else {
@@ -250,7 +309,8 @@ fn open_found(s: &mut DesktopSurfacesState, found: Found, narrow: bool, tx: &mut
 pub(crate) fn focus_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
     s.settings_directory_open = true;
     tx.focus_when_shown("settings-search", true);
-    tx.select_all_text("settings-search");
+    s.settings_search.anchor = 0;
+    s.settings_search.focus = s.settings_search.text.len();
 }
 
 fn clear_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
@@ -289,7 +349,8 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
             }
             let s = write(root);
             if !matches!(ev.key, Key::Down | Key::Up | Key::Home | Key::End) { return false; }
-            let found = results(&s.settings_search.text);
+            let mut found = results(&s.settings_search.text);
+            found.retain(|entry| can_open(s, *entry));
             let next = if search {
                 match ev.key {
                     Key::Down => found.first(),
@@ -386,6 +447,7 @@ fn directory<S: 'static>(
             .child(col().min_w(0.).grow(1.).gap(1.).child(title)
                 .children(searching.then(|| txt(context, META, c.secondary).w_full().wrap())))
             .children((narrow && !searching).then(|| icon(&icons::CHEVRON_RIGHT, 11.).color(c.muted)))
+            .disabled(!can_open(s, found)).opacity(if can_open(s, found) { 1. } else { 0.55 })
             .on_press_tx(move |root: &mut S, tx| open_found(write(root), found, narrow, tx));
         if active { crate::workspace_view::rail_selected(node, c) } else { node }
     };
@@ -572,6 +634,28 @@ fn settings_content<S: 'static>(
 mod tests {
     use crate::{State, on_key, tests::{find, press, settle, state}, workspace_view};
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn settings_search_finds_providers_by_every_supported_name() {
+        use super::{Found, SettingsTab, results};
+        for name in ["codex", "ChatGPT", "chat gpt", "OpenAI", "Claude", "Claude Code", "Anthropic", "OpenCode",
+            "open code", "Grok", "xAI", "Pi", "Antigravity", "Gemini", "Google"] {
+            assert!(results(name).iter().any(|found| matches!(found, Found::Page(SettingsTab::Providers))), "{name}");
+        }
+    }
+
+    #[test]
+    fn settings_search_ranks_whole_words_before_parts_of_words() {
+        use super::{Found, results};
+        let labels = |query: &str| results(query).into_iter().map(Found::label).collect::<Vec<_>>();
+        let model = labels("model");
+        assert_eq!(model[..2], ["Main conversation model", "Worker model"]);
+        for (query, first) in [("models", "Providers"), ("provider", "Providers"), ("update", "Updates"),
+            ("mcp", "MCP servers"), ("extensions", "Extensions"), ("Appearance", "Appearance"), ("font", "Interface font"),
+            ("audio", "Record audio for models"), ("chatgpt", "Providers"), ("pi", "Providers")] {
+            assert_eq!(labels(query)[0], first, "{query}");
+        }
+    }
 
     #[test]
     fn settings_search_opens_real_routines_and_personas_across_desktop_widths() {

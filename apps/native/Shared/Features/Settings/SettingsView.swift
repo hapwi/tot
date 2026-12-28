@@ -75,8 +75,8 @@ struct SettingsView: View {
             .init("Replies & instructions", "bubble.left", "conversation assistant name nickname detailed suggestions progress updates custom", .replies),
             .init("Notifications", "bell", "push alerts", .notifications)]),
         .init(id: "agents", title: "Agents", rows: [
-            .init("Model & options", "slider.horizontal.3", "main conversation worker provider reasoning", .model),
-            .init(.providers, "accounts sign in models codex claude"),
+            .init("Model & options", "slider.horizontal.3", "models main conversation worker provider reasoning", .model),
+            .init(.providers, "accounts sign in models codex chatgpt openai claude anthropic opencode grok xai pi antigravity gemini google"),
             .init("Usage", "chart.bar", "limits quota reset tokens", .limits),
             .init(.personas, "act as custom agents"),
             .init(.routines, "schedules scheduled tasks automation")]),

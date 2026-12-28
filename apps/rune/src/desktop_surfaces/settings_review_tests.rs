@@ -259,3 +259,203 @@ fn search_opens_each_setting_at_its_control_and_never_focuses_one_without_access
         }
     });
 }
+
+/// Types `label` into settings search and opens its result by keyboard or pointer.
+fn search_for(rt: &mut Runtime<State>, label: &str, key: &str, click: bool) {
+    use rune::{Key, KeyEvent, Mods};
+    rt.key(KeyEvent { key: Key::Command('k'), mods: Mods { cmd: true, ..Mods::default() } });
+    settle(rt);
+    rt.key(KeyEvent { key: Key::Text(label.into()), mods: Mods::default() });
+    settle(rt);
+    if click {
+        crate::tests::press(rt, &format!("settings-result-{key}"));
+    } else {
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    }
+    settle(rt);
+}
+
+fn shown(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn search_opens_the_extensions_panel_it_names_and_loads_it_once() {
+    const PROVIDER: (&str, &str) = ("Provider extensions", "apps-subtab-provider");
+    const MCP: (&str, &str) = ("MCP servers", "apps-subtab-direct");
+    for (size, click) in [((1360., 860.), false), ((1360., 860.), true), ((390., 844.), false), ((390., 844.), true)] {
+        let (origin, requests) = self_update_tests::spawn_http_server(|req| {
+            let body = if req.path == "/api/app-connections" {
+                json!({"connections": [{"id": "docs", "name": "Docs search", "status": "connected", "detail": "https://docs.example/mcp"}],
+                    "discovered": [], "sessions": []})
+            } else if req.path.starts_with("/api/provider-plugins?") {
+                json!({"instanceId": "codex", "profileKey": "p", "entries": [{"id": "linear", "name": "Linear", "description": "Issues.",
+                    "kind": "Plugin", "state": "Installed", "actions": ["Remove"]}]})
+            } else {
+                return (404, "Not Found", vec![], b"{}".to_vec());
+            };
+            (200, "OK", vec![("Content-Type".into(), "application/json".into()), ("x-tot-instance".into(), "studio".into())],
+                body.to_string().into_bytes())
+        });
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| {
+            s.surfaces.client = DesktopClient::new(&origin, "studio", "", None, None).unwrap();
+            s.surfaces.app_connections_data = None;
+            s.surfaces.plugins_data = None;
+        });
+        let loads = || {
+            let requests = requests.lock().unwrap();
+            let count = |path: &str| requests.iter().filter(|req| req.path.starts_with(path)).count();
+            (count("/api/app-connections"), count("/api/provider-plugins"))
+        };
+        let finish = |rt: &mut Runtime<State>| {
+            let start = std::time::Instant::now();
+            while rt.state.surfaces.apps_load.is_pending() || rt.state.surfaces.plugins_load.is_pending() {
+                assert!(start.elapsed().as_secs() < 5, "the panel never loaded");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            rt.update(|s, _| { s.surfaces.poll(0.); });
+            settle(rt);
+        };
+        // Which panel the page really shows: its rows and what Refresh reloads.
+        let check = |rt: &Runtime<State>, mcp: bool, step: &str| {
+            let at = format!("{step} at {} (click: {click})", size.0);
+            assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Apps, "{at}");
+            assert_eq!(shown(rt, "app-conn-row-docs"), mcp, "{at}: MCP rows");
+            assert_eq!(shown(rt, "plugin-row-linear"), !mcp, "{at}: provider rows");
+            let refresh = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("apps-refresh")).unwrap();
+            assert_eq!(refresh.label.as_deref(), Some(if mcp { "Refresh MCP servers" } else { "Refresh provider extensions" }), "{at}");
+        };
+
+        search_for(&mut rt, MCP.0, MCP.1, click);
+        finish(&mut rt);
+        check(&rt, true, "first MCP");
+        assert_eq!(rt.presented_focus_key(), Some(MCP.1));
+        assert_eq!(loads(), (1, 0));
+
+        search_for(&mut rt, PROVIDER.0, PROVIDER.1, click);
+        finish(&mut rt);
+        check(&rt, false, "back to providers");
+        assert_eq!(rt.presented_focus_key(), Some(PROVIDER.1));
+        assert_eq!(loads(), (1, 1));
+
+        search_for(&mut rt, MCP.0, MCP.1, click);
+        finish(&mut rt);
+        check(&rt, true, "MCP again");
+        assert_eq!(loads(), (2, 1));
+
+        // While a save runs the page's own tabs are off, so their results are too.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        rt.update(|s, _| s.surfaces.mutation.request((), move |_| {
+            let _ = wait.recv();
+            Err("Stopped".into())
+        }));
+        search_for(&mut rt, PROVIDER.0, PROVIDER.1, click);
+        assert!(shown(&rt, "settings-result-apps-subtab-provider"), "the result stays in place");
+        assert_eq!(rt.state.surfaces.apps_subtab, AppsSubTab::DirectConnections);
+        assert!(rt.state.surfaces.mutation.is_pending());
+        assert_eq!(loads(), (2, 1), "nothing loads while a save runs");
+        release.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while rt.state.surfaces.mutation.is_pending() {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rt.update(|s, _| { s.surfaces.poll(0.); });
+        settle(&mut rt);
+        search_for(&mut rt, PROVIDER.0, PROVIDER.1, click);
+        finish(&mut rt);
+        check(&rt, false, "after the save");
+        assert_eq!(loads(), (2, 2));
+    }
+}
+
+#[test]
+fn search_leaves_a_project_page_but_keeps_unfinished_work() {
+    // Every project setting from a clean project page, then each kind of unfinished work.
+    for size in [(1360., 860.), (390., 844.)] {
+        for (label, key) in [("Add project", "projects-browse"), ("Group repositories", "projects-group"),
+            ("Import from T3 Code", "projects-import-endpoint")] {
+            // One target covers every kind of work; the others share its route.
+            let works = if key == "projects-browse" { &["", "title", "icon", "action", "command", "storage", "removal"][..] } else { &["", "title"] };
+            for &work in works {
+                let at = format!("{label}, {work:?} at {}", size.0);
+                let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+                rt.update(|s, _| {
+                    let s = &mut s.surfaces;
+                    s.settings_tab = SettingsTab::Projects;
+                    s.project_detail = Some("field".into());
+                    s.apply_project_profile(from_value(json!({"projectId": "field", "title": "Field Notes", "icon": "",
+                        "checkout": "worktree", "pull": true, "revision": "1", "actions": []})).unwrap(), None);
+                    match work {
+                        "title" => s.profile_title = rune::TextEdit::new("Draft"),
+                        "icon" => s.profile_icon = rune::TextEdit::new("Draft"),
+                        "action" => s.action_name = rune::TextEdit::new("Draft"),
+                        "command" => s.action_command = rune::TextEdit::new("Draft"),
+                        "storage" => {
+                            s.storage_report = read(json!({"projectId": "field", "entries": [
+                                {"path": "/w/one", "threadTitle": "One", "reason": "Finished", "eligible": true}]}));
+                            s.storage_selection.insert("/w/one".into());
+                        }
+                        "removal" => {
+                            s.project_inspection = read(json!({"projectId": "field", "title": "Field Notes", "workspaceRoot": "/home/avery/projects/field-notes", "activeWork": 0}));
+                            s.project_delete_confirm = rune::TextEdit::new("Draft");
+                        }
+                        _ => {}
+                    }
+                });
+                settle(&mut rt);
+                assert!(!shown(&rt, key), "{at}");
+                // The removal dialog is modal, so its keys never reach search; ask for the result directly.
+                if work == "removal" {
+                    rt.update(|s, tx| super::settings_nav::open_setting(&mut s.surfaces, key, tx));
+                } else {
+                    search_for(&mut rt, label, key, false);
+                }
+                rt.update(|s, _| finish_loads(&mut s.surfaces));
+                settle(&mut rt);
+                let s = &rt.state.surfaces;
+                assert!(!s.mutation.is_pending(), "{at}: nothing is saved or removed");
+                if work.is_empty() {
+                    assert_eq!(s.project_detail, None, "{at}");
+                    assert_eq!(rt.presented_focus_key(), Some(key), "{at}");
+                    continue;
+                }
+                assert_eq!(s.project_detail.as_deref(), Some("field"), "{at}");
+                assert!(s.settings_notice.as_deref().is_some_and(|note| note.contains("then search again")), "{at}");
+                if work == "storage" {
+                    assert_eq!(s.storage_selection.len(), 1, "{at}");
+                    assert_eq!(rt.presented_focus_key(), Some("storage-remove-selected"), "{at}");
+                    continue;
+                }
+                let (draft, field) = match work {
+                    "title" => (&s.profile_title, "project-profile-title"),
+                    "icon" => (&s.profile_icon, "project-profile-icon"),
+                    "action" => (&s.action_name, "project-action-name"),
+                    "command" => (&s.action_command, "project-action-command"),
+                    _ => (&s.project_delete_confirm, "project-delete-input-field"),
+                };
+                assert_eq!(draft.text, "Draft", "{at}");
+                assert_eq!(s.project_inspection.is_some(), work == "removal", "{at}");
+                assert!(shown(&rt, field), "{at}: {field}");
+                assert_eq!(rt.presented_focus_key(), Some(field), "{at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn search_keeps_an_open_persona_form() {
+    for size in [(1360., 860.), (390., 844.)] {
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| {
+            s.surfaces.persona_form_open = true;
+            s.surfaces.persona_name = rune::TextEdit::new("Draft");
+        });
+        search_for(&mut rt, "New persona", "persona-new", false);
+        rt.update(|s, _| finish_loads(&mut s.surfaces));
+        settle(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("persona-name-input"), "{}", size.0);
+        assert_eq!(rt.state.surfaces.persona_name.text, "Draft");
+    }
+}

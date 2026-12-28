@@ -126,12 +126,12 @@ fn pump_until(rt: &mut Runtime<HarnessState>, mut pred: impl FnMut(&HarnessState
 }
 
 #[derive(Clone)]
-struct RecordedReq {
-    path: String,
+pub(super) struct RecordedReq {
+    pub(super) path: String,
     headers: HashMap<String, String>,
 }
 
-fn spawn_http_server<F>(handler: F) -> (String, Arc<Mutex<Vec<RecordedReq>>>)
+pub(super) fn spawn_http_server<F>(handler: F) -> (String, Arc<Mutex<Vec<RecordedReq>>>)
 where
     F: Fn(&RecordedReq) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) + Send + Sync + 'static,
 {

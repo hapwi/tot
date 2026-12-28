@@ -92,7 +92,7 @@ impl SettingsTab {
             Self::Personas => "new create personas profiles bots slash commands act as",
             Self::Routines => "schedule scheduled scheduler automations recurring reminders repeat once one time",
             Self::Hapstack => "workflows engineering bundle skills playbooks principles",
-            Self::Providers => "models lead main conversation worker reasoning codex claude gemini update sign in",
+            Self::Providers => "models lead main conversation worker reasoning codex chatgpt openai claude anthropic opencode grok xai pi antigravity gemini google update sign in",
             Self::Apps => "apps & connections plugins tools skills mcp servers integrations connectors oauth",
             Self::Browser => "sign-ins sign in cookies sessions webkit chromium engine tab privacy passkeys passwords security keys",
             Self::HostDevices => "devices pairing pair qr codes tailscale https private connection host phone worker computers environments local remote linked tot hosts",
