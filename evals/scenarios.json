@@ -25,6 +25,7 @@
     ],
     "checks": [
       "eval fresh reports and conversation recall",
+      "eval main chat finds distant messages and current corrections without leaking other histories",
       "main chat hands project work to its persistent lead and receives one reviewed report"
     ]
   },

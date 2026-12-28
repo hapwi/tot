@@ -1,0 +1,52 @@
+namespace tot
+
+// Owned by one running provider turn. Keep only digests, never tool arguments,
+// credentials or results. A different action, changed result or a real pause
+// starts a fresh streak. Native tools outside Tot's callbacks aren't intercepted.
+struct ToolStreak {
+    input: str = "", output: str = "", count: u64 = 0, failed: bool = false, last: u64 = 0
+}
+
+const FAILED_TOOL_STOP: str = "I stopped this turn after the same tool call failed six times. You can ask me to try another approach."
+const UNCHANGED_TOOL_STOP: str = "I stopped this turn because repeated checks kept returning the same result. You can ask me to try another approach."
+
+fn tool_loop_stop(reason: str) -> bool { reason == FAILED_TOOL_STOP || reason == UNCHANGED_TOOL_STOP }
+
+priv fn tool_input(tool: str, args: std.json.Value) -> str {
+    // A provider may reorder named arguments between attempts.
+    if args is .Object { keys, values } {
+        let parts: Vec<str> = []
+        for i in 0..keys.len() { parts.push("${std.json.encode(keys[i])}:${std.json.encode(values[i])}") }
+        parts.sort()
+        return digest("$tool\n{${std.text.join(parts,",")}}")
+    }
+    digest("$tool\n${std.json.encode(args)}")
+}
+
+// On the next identical request, stop before it can repeat an external effect.
+// A different request can still recover, even after the final warning.
+fn check_tool_loop(mut streak: ToolStreak, tool: str, args: std.json.Value, now: u64) fails { CodexError } {
+    let input = tool_input(tool,args)
+    if input != streak.input || now < streak.last || now - streak.last > 60_000_000_000 {
+        streak = ToolStreak { input }
+    } else if streak.failed && streak.count >= 6 { fail CodexError { reason: FAILED_TOOL_STOP } }
+    else if !streak.failed && streak.count >= 25 { fail CodexError { reason: UNCHANGED_TOOL_STOP } }
+}
+
+fn tool_feedback(mut streak: ToolStreak, tool: str, action: str, ok: bool, text: str, now: u64) -> str {
+    // Successful writes, external apps and explicit waits can legitimately
+    // return identical receipts. Only compare successes for known reads.
+    let read = tool == "tot_recall" || tool == "tot_browser_snapshot" || tool == "tot_browser_status" ||
+        (tool.starts_with("tot_") && (action == "list" || action == "read" || action == "inspect"))
+    if ok && !read { streak = ToolStreak {}; return "" }
+    let output = digest(text)
+    if streak.output != output || streak.failed == ok { streak.count = 0 }
+    streak.output = output
+    streak.failed = !ok
+    streak.last = now
+    streak.count += 1
+    if !ok && streak.count >= 3 {
+        return "This call failed the same way ${streak.count} times. Do not repeat it. Change approach within the user's instructions or explain the blocker."
+    }
+    ""
+}

@@ -517,7 +517,7 @@ priv fn antigravity_acp_call_with_mcp(
     db: u64,
     plan: CodexStart,
     started: Option<CodexStarted>,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     method: str,
@@ -535,7 +535,7 @@ priv fn antigravity_acp_call_with_mcp(
     wire.poll = true
     defer { wire.poll = prev_poll }
     loop {
-        opencode_mcp_poll(db, plan, started, mcp)
+        opencode_mcp_poll(db, plan, started, mut mcp)?
         let frame = antigravity_read_frame(mut child, mut wire, deadline)?
         if frame.is_null() {
             if wire.startup_db != 0 {
@@ -1064,7 +1064,7 @@ priv fn antigravity_stream(
     plan: CodexStart,
     started: CodexStarted,
     cfg: AntigravityStreamConfig,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     deadline: u64
@@ -1094,7 +1094,7 @@ priv fn antigravity_stream(
     if cfg.attachments_dir != "" { read_roots.push(cfg.attachments_dir.clone()) }
 
     loop {
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let clock = std.sys.Clock.now()
         if interrupt_sent && clock >= interrupt_deadline {
             let turn_usage = build_antigravity_turn_token_usage(usage_acc, "interrupted")
@@ -1194,6 +1194,7 @@ priv fn antigravity_stream(
                 transaction(db, true, |mut t: Tx| -> () {
                     finish_steers(t, plan.thread, plan.run, matched_steer_effect, steer_status, worker_now(t)?)?
                 })?
+                if !is_rpc_err { mcp.streak = ToolStreak {} }
             }
             // If an earlier superseded prompt settled before the latest steer prompt, keep waiting
             // for the latest prompt to complete the turn.
@@ -1538,7 +1539,7 @@ fn execute_antigravity(
         ),
         'clientInfo', json_object('name', 'tot', 'version', '0.1.0')
     )"#, [std.json.encode(allow_client_write)], "")?
-    let init_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
+    let init_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
     let .Ok(init_val) = init_res else {
         fail CodexError { reason: "Antigravity ACP initialize failed." }
     }
@@ -1566,7 +1567,7 @@ fn execute_antigravity(
 
     // Authenticate eagerly with configured authMethod.
     let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
-    let auth_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
+    let auth_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
     if auth_res is .Err(err_v) {
         if antigravity_is_sign_in_error(err_v) {
             fail CodexError { reason: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE.clone() }
@@ -1592,7 +1593,7 @@ fn execute_antigravity(
             [plan.cwd.clone(), mcp_servers_json.clone()], "")?
     }
     let discard_replay = setup_method == "session/load"
-    let setup_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, setup_method, setup_params, discard_replay, deadline)?
+    let setup_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, setup_method, setup_params, discard_replay, deadline)?
     let .Ok(setup_val) = setup_res else {
         fail CodexError { reason: "Antigravity $setup_method failed." }
     }
@@ -1616,7 +1617,7 @@ fn execute_antigravity(
     if effective_mode != "" && effective_mode != mode_info.0 && (mode_info.0 != "" || effective_mode != "default") {
         let set_mode_params = first(tx, "SELECT json_object('sessionId',?1,'modeId',?2)",
             [session_id.clone(), effective_mode], "")?
-        let mode_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_mode", set_mode_params, false, deadline)?
+        let mode_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_mode", set_mode_params, false, deadline)?
         if mode_res.is_err() {
             fail CodexError { reason: "Antigravity session/set_mode failed." }
         }
@@ -1646,11 +1647,11 @@ fn execute_antigravity(
         let model_res = if model_config_id != "" {
             let p = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
                 [session_id.clone(), model_config_id, requested_model.clone()], "")?
-            antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_config_option", p, false, deadline)?
+            antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_config_option", p, false, deadline)?
         } else {
             let p = first(tx, "SELECT json_object('sessionId',?1,'modelId',?2)",
                 [session_id.clone(), requested_model.clone()], "")?
-            antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_model", p, false, deadline)?
+            antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_model", p, false, deadline)?
         }
         match model_res {
             .Ok(mv) => {
@@ -1669,7 +1670,7 @@ fn execute_antigravity(
         if tl_info.0 != "" && requested_tl != tl_info.1 {
             let tl_params = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
                 [session_id.clone(), tl_info.0, requested_tl], "")?
-            let tl_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_config_option", tl_params, false, deadline)?
+            let tl_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_config_option", tl_params, false, deadline)?
             if tl_res.is_err() {
                 fail CodexError { reason: "Antigravity thought_level selection failed." }
             }
@@ -1731,6 +1732,6 @@ fn execute_antigravity(
         model_ctx_window: ctx_window
     }
     let _ = antigravity_stream(
-        db, plan, started, stream_cfg, mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+        db, plan, started, stream_cfg, mut mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
     )?
 }

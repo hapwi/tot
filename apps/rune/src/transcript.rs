@@ -32,6 +32,8 @@ pub struct Message {
     pub delivery_id: Option<String>,
     #[serde(alias = "run_id")]
     pub run_id: Option<String>,
+    #[serde(alias = "work_id")]
+    pub(crate) work_id: Option<String>,
     #[serde(alias = "created_at")]
     created_at: Option<String>,
     source_thread_id: Option<String>,
@@ -427,6 +429,7 @@ impl ThreadItem {
             attachment_run_pending: self.attachment_run_pending,
             delivery_id: self.client_request_id.or(self.message_id),
             run_id: self.run_id,
+            work_id: None,
             created_at: None,
             source_thread_id: self.source_thread_id,
             merged_pull_requests: if role == "notification" { self.merged_pull_requests } else { Vec::new() },

@@ -27,13 +27,23 @@ fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.m
     if name=="eval_provider" { return eval_provider(h)? }
     if name=="eval_plain" {
         let step=eval_case("plain-chat")?.get("steps")?.at(0)?
-        let begin=std.sys.Clock.now()
         std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"17 times 3","reply":"51"}"#)?
+        let begin=std.sys.Clock.now()
         eval_post(h,"eval-plain-chat-001",attr(step,"say"))?
+        let ack=(std.sys.Clock.now()-begin)/1000000
         let until=wh_deadline()
-        while eval_reply(h)?!="51" { wh_pause(until) }
+        while first(h.tx,r#"SELECT 1 FROM tot_chat_delivery d JOIN orchestration_v2_projection_messages m USING(thread_id,run_id)
+            WHERE d.message_id='eval-plain-chat-001' AND m.role='assistant' AND length(trim(m.payload_json->>'text'))>0"#,[],"")?=="" {
+            wh_pause(until)
+        }
+        let text=(std.sys.Clock.now()-begin)/1000000
         wh_idle(h)?
-        assert std.sys.Clock.now()-begin<15000000000
+        let idle=(std.sys.Clock.now()-begin)/1000000
+        std.sys.Stdio.eprintln("Offline chat from send: acknowledgement $ack ms, first text observed $text ms, idle $idle ms")
+        assert ack<=text && text<=idle && idle<15000 && eval_reply(h)?=="51"
+        let page=wh_call(h,"messages?limit=10","",200)?
+        assert scalar(h.host,r#"SELECT 1 FROM json_each(?,'$.messages') WHERE value->>'role'='assistant'
+            AND value->>'work_id'='eval-plain-chat-001' AND value->>'text'='51'"#,std.json.encode(page),"")?=="1"
         assert wh_events(h,"tool")?.len()==0 && wh_events(h,"turn")?.len()==1
         return
     }
@@ -45,6 +55,7 @@ fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.m
         assert first(h.host,"SELECT count(*) FROM memory_facts WHERE key='owner.name'",[],"")?=="0"
         return
     }
+    if name=="eval_history" { return eval_history(mut h)? }
     if name=="eval_reports" { return eval_reports(h)? }
     if name=="eval_lag" { return eval_lag(mut h)? }
     let interval=name=="eval_clock"
@@ -323,5 +334,74 @@ test "eval provider scenario" {
         } else {
             assert eval_case("plain-chat")?.get("steps")?.len()==1
         }
+    }
+}
+
+priv fn eval_history(mut h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
+    let original = "eval-earlier-request-001"
+    std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"Cranberry","reply":"I will keep the review on hold."}"#)?
+    eval_post(h,original,"Cranberry needs review before publication.")?
+    wh_idle(h)?
+    std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"Recall our earlier decision","reply":"I found the original.","call":{"tool":"tot_recall","arguments":{"query":"Cranberry"}}}"#)?
+    for value in ["Cranberry uses blue","Cranberry uses green"] {
+        let _ = wh_call(h,"memory/fact","{\"key\":\"brand.accent\",\"category\":\"decision\",\"value\":\"$value\"}",200)?
+    }
+    // A valid delivery from another main thread and an internal wake share the keyword.
+    run_sql(h.host,"UPDATE messages SET created_at='2020' WHERE id=?",[original.clone()])?
+    for (id,kind) in [("foreign","user"),("wake","control")] {
+        run_sql(h.host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+            SELECT ?1,project_id,coordinator_id,request,prompt,'completed',CASE WHEN ?1='foreign' THEN 'tot-chat:other' ELSE thread_id END,
+            ?1,'2020','2020' FROM work WHERE id=?2"#,[id.clone(),original.clone()])?
+        save_setting(h.host,"provider-input:$id","{\"kind\":\"$kind\",\"phase\":\"terminal\",\"runId\":\"$id\"}")?
+    }
+    run_sql(h.host,r#"INSERT INTO messages VALUES
+        ('foreign','__workspace__','assistant','Cranberry unrelated','foreign','2020'),
+        ('wake','__workspace__','assistant','Cranberry internal','wake','2020'),
+        ('other','another-project','assistant','Cranberry elsewhere',?1,'2020'),
+        ('sensitive','__workspace__','assistant','Cranberry protected '||printf('%0900d',1)||' password=fixture-only',?1,'2020')"#,[original.clone()])?
+    let _ = wh_call(h,"memory/fact",r#"{"key":"brand.previous","category":"commitment","value":"Cranberry closed","status":"completed"}"#,200)?
+    let before = 0u64
+    for count in [100u64,1000u64,10000u64] {
+        run_sql(h.host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+            WITH RECURSIVE digits(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM digits WHERE i<99)
+            SELECT 'history-'||(a.i*100+b.i),'__workspace__','assistant','Build report '||(a.i*100+b.i),?1,'2021'
+            FROM digits a CROSS JOIN digits b WHERE a.i*100+b.i>=CAST(?2 AS INTEGER) AND a.i*100+b.i<CAST(?3 AS INTEGER)"#,
+            [original.clone(),"$before","$count"])?
+        before = count
+        assert scalar(h.host,"SELECT count(*) FROM messages WHERE id GLOB 'history-*' AND created_at>(SELECT created_at FROM messages WHERE id=?)",original,"0")?=="$count"
+        let offset = wh_events(h,"tool")?.len()
+        let start = std.sys.Clock.now()
+        eval_post(h,"eval-history-search-$count","Recall our earlier decision.")?
+        let event = wh_event(h,"tool",offset)?
+        assert flag(event,"ok")
+        let answer = wh_json(attr(event,"text"))?
+        let elapsed = (std.sys.Clock.now()-start)/1000000
+        let facts = answer.get("currentFacts")?
+        let history = answer.get("earlierMessages")?
+        assert facts.len()==1 && attr(facts.at(0)?,"value")=="Cranberry uses green" && flag(facts.at(0)?,"corrected")
+        assert history.len()==1 && attr(history.at(0)?,"text")=="Cranberry needs review before publication."
+        assert attr(history.at(0)?,"role")=="user"
+        std.sys.Stdio.eprintln("Recall with $count newer messages: $elapsed ms through the offline provider")
+        wh_idle(h)?
+    }
+    std.sys.Fs.remove("${h.root}/turns.jsonl")?
+    let empty = wh_tool(mut h,"Check for a missing decision.","tot_recall",r#"{"query":"unmentionedquartz"}"#,true)?
+    assert empty.get("earlierMessages")?.len()==0 && empty.get("currentFacts")?.len()==0
+    run_sql(h.host,"INSERT INTO messages VALUES ('old-color','__workspace__','assistant','Old choice: Cranberry uses green.',?,'2021')",[original.clone()])?
+    let prior = wh_tool(mut h,"What is saved?","tot_recall",r#"{"query":"green"}"#,true)?
+    assert prior.get("earlierMessages")?.len()==1
+    wh_idle(h)?
+    let _ = wh_call(h,"memory/forget",r#"{"key":"brand.accent"}"#,200)?
+    let forgotten = wh_tool(mut h,"What is saved?","tot_recall",r#"{"query":"Cranberry"}"#,true)?
+    assert forgotten.get("currentFacts")?.len()==0 && !std.json.encode(forgotten).contains("Cranberry uses green")
+    assert std.json.encode(forgotten).contains("Cranberry needs review")
+    let _ = wh_tool(mut h,"Try changing the scope.","tot_recall",r#"{"query":"Cranberry","threadId":"other"}"#,false)?
+    assert !project_tools(h.host)?.contains("tot_recall") && !worker_tools().contains("tot_recall")
+}
+
+test "eval main chat finds distant messages and current corrections without leaking other histories" {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-history", |dir: str| -> () { wh_case(dir,"eval_history")? })?
     }
 }

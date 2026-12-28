@@ -273,6 +273,7 @@ struct State {
     transcript_opening: Option<TranscriptOpening>,
     transcript_windowed: Option<bool>,
     send_started: HashMap<Page, RecentSend>,
+    chat_timing: Option<performance::ChatTiming>,
     worker_title: String,
     editor: TextEdit,
     previous_space: Option<(std::time::Instant, usize)>,
@@ -522,6 +523,7 @@ impl State {
         changed |= std::mem::take(&mut self.worker_history_cached);
         if let Some(receipt) = page.tracked_send.as_ref()
             && matches!(self.page, Page::Main | Page::Project(_)) {
+            if let Some(timer) = &self.chat_timing { timer.acknowledged(&receipt.id); }
             changed |= self.outbox.confirm_receipt(&self.page, &receipt.id);
         }
         if let Some(receipt) = page.tracked_send
@@ -1449,6 +1451,7 @@ impl State {
         if self.page == page {
             return;
         }
+        self.chat_timing = None;
         self.work_area_state.inset_pulls_open = false;
         self.chat_find = Default::default();
         self.unread_visit = None;
@@ -1779,6 +1782,7 @@ impl State {
     }
     fn track_send(&mut self, id: String) {
         let at = Instant::now();
+        if self.page == Page::Main { self.chat_timing = performance::ChatTiming::start(&id, at); }
         let optimistic_until = (self.page == Page::Main && !self.thread_starting()
             && self.activity.coordinator_session().is_none_or(|session| session.state == "idle"))
             .then(|| at + Duration::from_secs(15));
@@ -2854,6 +2858,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.release_held();
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
     for outcome in outcomes {
+        if outcome.ok && outcome.page == Page::Main && let Some(timer) = &s.chat_timing {
+            timer.acknowledged(&outcome.id);
+        }
         if let Some(send) = s.send_started.get_mut(&outcome.page)
             && send.id == outcome.id {
             if outcome.ok {
@@ -3439,6 +3446,7 @@ impl State {
             transcript_windowed: None,
             chat_find: Default::default(),
             send_started: HashMap::new(),
+            chat_timing: None,
             worker_title: String::new(),
             editor: TextEdit::new(""),
             previous_space: None,

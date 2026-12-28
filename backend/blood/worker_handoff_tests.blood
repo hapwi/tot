@@ -200,6 +200,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     h.project = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",repo,"")?
     assert h.project != ""
     if name.starts_with("eval_") { eval_scenario(mut h,name)? }
+    else if name == "tool_loop" { loop_scenario(h)? }
     else if name == "skills" { skills_scenario(mut h,initial,mut child)? }
     else if name == "project_catalog" { project_catalog_case(mut h)? }
     else if name == "github" { gh_scenario(mut h,mut child)? }

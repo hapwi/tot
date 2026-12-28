@@ -1,0 +1,90 @@
+namespace tot
+
+test "tool failures warn before stopping and let a changed call recover" {
+    let streak = ToolStreak {}
+    let a = wh_json(r#"{"action":"read","id":"a"}"#)?
+    let b = wh_json(r#"{"id":"a","action":"read"}"#)?
+    for i in 1u64..=6u64 {
+        check_tool_loop(mut streak,"tot_groups",if i%2==0 { a } else { b },i)?
+        let advice = tool_feedback(mut streak,"tot_groups","read",false,"missing",i)
+        assert (advice!="") == (i>=3)
+    }
+    let .Err(stop) = try check_tool_loop(mut streak,"tot_groups",a,7) else { std.r#test.fail_msg("allowed another failed call"); return }
+    assert stop.reason == FAILED_TOOL_STOP
+    let paused = streak.clone()
+    check_tool_loop(mut paused,"tot_groups",a,61_000_000_007)?
+    assert paused.count==0
+    check_tool_loop(mut streak,"tot_groups",wh_json(r#"{"action":"read","id":"b"}"#)?,8)?
+    assert streak.count==0
+    for i in 9u64..=39u64 {
+        check_tool_loop(mut streak,"tot_groups",a,i)?
+        let _ = tool_feedback(mut streak,"tot_groups","read",false,"page $i",i)
+        assert streak.count==1
+    }
+    check_tool_loop(mut streak,"tot_projects",a,40)?
+    assert streak.count==0
+}
+
+test "unchanged reads are bounded but waits, writes and changing results stay usable" {
+    let streak = ToolStreak {}
+    for (tool,action) in [("tot_thread_wait",""),("tot_request_secret","check"),("app_mail","list"),("tot_terminal","start"),("tot_browser_click","")] {
+        for i in 0u64..40u64 {
+            check_tool_loop(mut streak,tool,.Null,i)?
+            assert tool_feedback(mut streak,tool,action,true,"same",i)==""
+        }
+        assert streak.count==0
+    }
+    for i in 40u64..80u64 {
+        check_tool_loop(mut streak,"tot_browser_snapshot",.Null,i)?
+        assert tool_feedback(mut streak,"tot_browser_snapshot","",true,"page $i",i)==""
+    }
+    for i in 80u64..105u64 {
+        check_tool_loop(mut streak,"tot_browser_snapshot",.Null,i)?
+        let _ = tool_feedback(mut streak,"tot_browser_snapshot","",true,"unchanged",i)
+    }
+    let .Err(stop) = try check_tool_loop(mut streak,"tot_browser_snapshot",.Null,105) else { std.r#test.fail_msg("unbounded identical snapshots"); return }
+    assert stop.reason==UNCHANGED_TOOL_STOP
+}
+
+// A real callback sequence through the compiled host, with the offline provider
+// attempting a seventh failure and then a fresh turn in the same conversation.
+fn loop_scenario(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
+    let bad = r#"{"tool":"tot_groups","arguments":{"action":"read","id":"missing"}}"#
+    for recover in [false,true] {
+        let calls: Vec<str> = []
+        for _ in 0..5 { calls.push(bad.clone()) }
+        calls.push(if recover { r#"{"tool":"tot_groups","arguments":{"action":"list"}}"# } else { bad.clone() })
+        let call = with_member(wh_json(bad)?,"then",wh_json("[${std.text.join(calls,",")}]")?)
+        std.sys.write_text("${h.root}/turns.jsonl","{\"match\":\"Find my group\",\"reply\":\"Found the list.\",\"call\":$call}")?
+        let id = "fixture-loop-message-$recover"
+        let _ = wh_call(h,"message","{\"id\":\"$id\",\"text\":\"Find my group\",\"clientBrowser\":\"none\"}",0)?
+        let until = wh_deadline()
+        while scalar(h.host,"SELECT status FROM work WHERE id=? AND status IN ('completed','failed')",id,"")?=="" { wh_pause(until) }
+        wh_idle(h)?
+        let log = wh_events(h,"tool")?
+        if !recover {
+            assert log.len()==6 && !flag(log[5],"ok")
+            assert !attr(log[1],"text").contains("Do not repeat") && attr(log[2],"text").contains("Do not repeat")
+            assert scalar(h.host,"SELECT error FROM work WHERE id=? AND status='failed'",id,"")?==FAILED_TOOL_STOP
+            assert std.json.encode(wh_call(h,"messages?limit=10","",200)?).contains(FAILED_TOOL_STOP)
+            let thread = scalar(h.host,"SELECT thread_id FROM work WHERE id=?",id,"")?
+            let page = agent_message_page(h.tx,thread,true,"","")?
+            assert page.contains("repeated tool calls made no progress") && !page.contains("Do not repeat")
+            let .Text(progress) = worker_window(h.tx,thread,false,true,"","")?.body else { fail NotFound {} }
+            assert progress.contains("Stopped after repeated tool calls") && !progress.contains("Do not repeat")
+            assert scalar(h.tx,r#"SELECT i.payload_json->>'$.failure.class' FROM orchestration_v2_projection_turn_items i
+                JOIN tot_chat_delivery d USING(thread_id,run_id) WHERE d.message_id=? AND i.type='error'"#,id,"")?=="tool_loop"
+        } else {
+            assert log.len()==13 && flag(log[12],"ok")
+            assert scalar(h.host,"SELECT status FROM work WHERE id=?",id,"")?=="completed"
+            assert std.json.encode(wh_call(h,"messages?limit=10","",200)?).contains("Found the list.")
+        }
+    }
+}
+
+test "compiled host stops a repeated failure and permits recovery in the next turn" {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-loop", |dir: str| -> () { wh_case(dir,"tool_loop")? })?
+    }
+}

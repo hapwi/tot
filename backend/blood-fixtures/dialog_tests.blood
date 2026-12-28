@@ -163,6 +163,18 @@ priv fn room(o: str,id: str) -> std.json.Value needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     group(o,"read","\"id\":\"$id\"")?
 }
+// Refreshing a room while a bot saves progress must only need a read snapshot.
+priv fn read_while_writing(d: str,o: str,id: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let writer = std.sys.spawn_io(cmd(["stdbuf","-oL","sqlite3","-batch","-bail","-cmd",".timeout 5000","tot.db"],"$d/host"),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move writer)
+    writer.write_all(std.bytes.of_str("BEGIN IMMEDIATE; SELECT 'locked';\n").view_of())?
+    assert receive(mut writer)?=="locked"
+    let verify = std.sys.run_bytes(cmd(["sqlite3","tot.db","BEGIN IMMEDIATE;ROLLBACK;"],"$d/host"),4096)?
+    assert verify.stderr.to_str()?.contains("locked")
+    assert attr(room(o,id)?.get("room")?,"id")==id
+    assert group(o,"list")?.get("groups")?.len()==1
+}
 priv fn settled(o: str,id: str,n: u64) -> std.json.Value needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let until = std.sys.Clock.now()+20000000000
@@ -225,6 +237,7 @@ test "offline groups" {
                     let made = group(o,"create","\"memberIds\":[\"coach\",\"cook\",\"tot\"],\"goal\":\"Eat well\"")?
                     id = attr(made,"id")
                     assert attr(made,"name")=="Coach Kim, Cook, Tot" && attr(made,"goal")=="Eat well"
+                    read_while_writing(d,o,id)?
                     assert attr(group(o,"update","\"id\":\"$id\",\"name\":\"Kitchen\"")?,"name")=="Kitchen"
                     let first = post(o,id,"@Coach Kim what should I eat?")?
                     let mid = attr(first,"id")
@@ -291,6 +304,22 @@ test "offline groups" {
                     for member in ["coach","cook","tot"] { assert enc(shown.get("addressed")?).contains(q(member)) }
                     let _ = settled(o,id,27)?
                     assert runs(d,"SELECT count(DISTINCT thread_id) FROM tot_photos WHERE message_id IS NOT NULL")?=="4"
+                    let pair = attr(group(o,"create","\"name\":\"Options\",\"memberIds\":[\"coach\",\"cook\"]")?,"id")
+                    replies(d,"You are Coach Kim.","Which menu should we use?","You are Cook.","The shopping list is ready.")?
+                    let _ = post(o,pair,"@everyone how is dinner going?")?
+                    let options = settled(o,pair,3)?
+                    let question = if who(options.at(1)?)?=="coach" { options.at(1)? } else { options.at(2)? }
+                    assert (question.get("awaitingReplyUntilMs")?.as_i64() ?? 0) > 0
+                    let answer_fields = "\"id\":\"$pair\",\"text\":\"Use the first one.\",\"messageId\":\"group-answer-0000000001\""
+                    replies(d,"Use the first one.","First menu it is.")?
+                    let answer_post = group(o,"post",answer_fields)?.get("message")?
+                    assert attr(answer_post,"replyToId")==attr(question,"id") && enc(answer_post.get("addressed")?)=="[\"coach\"]"
+                    let complete = settled(o,pair,5)?
+                    assert who(complete.at(4)?)?=="coach" && attr(last(d)?,"text").contains("Reply to Coach Kim:")
+                    assert !(try complete.at(1)?.get("awaitingReplyUntilMs")).is_ok() && !(try complete.at(2)?.get("awaitingReplyUntilMs")).is_ok()
+                    assert group(o,"post",answer_fields)?.get("message")?==answer_post
+                    assert settled(o,pair,5)?.len()==5
+                    let _ = group(o,"delete","\"id\":\"$pair\"")?
                     let project_room = group(o,"create","\"memberIds\":[\"coach\"],\"projectBotId\":\"$demo\"")?
                     team = attr(project_room,"id")
                     assert attr(project_room,"name")=="Demo chat" && enc(project_room.get("memberIds")?)=="[\"coach\",\"$demo\"]"

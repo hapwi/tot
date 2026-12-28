@@ -39,7 +39,8 @@ linear struct OpenCodeMcpServer {
     port: u16,
     name: str,
     auth_header: str,
-    active: bool
+    active: bool,
+    streak: ToolStreak = ToolStreak {}
 }
 
 fn opencode_mcp_server_name(thread_id: str) -> str {
@@ -216,8 +217,9 @@ priv fn opencode_mcp_handle_rpc(
     plan: CodexStart,
     started: Option<CodexStarted>,
     mcp_name: str,
-    raw_body: str
-) -> (u16, str) needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad } {
+    raw_body: str,
+    mut streak: ToolStreak
+) -> (u16, str) needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
     let .Ok(msg) = try std.json.decode<std.json.Value>(raw_body) else {
         return (400u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
     }
@@ -267,7 +269,7 @@ priv fn opencode_mcp_handle_rpc(
             [rpc_id.clone(), tool_name, std.json.encode(arguments), st.native_thread.clone(),
              st.native_turn.clone(), call_id], "")?
         let synth_frame = std.json.decode<std.json.Value>(synth_frame_str)?
-        let tool_res_str = tool_response(db, plan, st, synth_frame)?
+        let tool_res_str = tool_response(db, plan, st, synth_frame, mut streak)?
         let tool_res = std.json.decode<std.json.Value>(tool_res_str)?
         let res_inner = tool_res.get("result") ?? std.json.Value.Null
         let ok = (res_inner.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
@@ -286,8 +288,8 @@ fn opencode_mcp_poll(
     db: u64,
     plan: CodexStart,
     started: Option<CodexStarted>,
-    mcp: OpenCodeMcpServer
-) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+    mut mcp: OpenCodeMcpServer
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { CodexError } {
     if !mcp.active { return }
     let .Some(listen_fd) = mcp.listener else { return }
     let handled: u64 = 0
@@ -385,8 +387,9 @@ fn opencode_mcp_poll(
             std.text.from_utf8_slice(buf.view_of()[body_start..end_pos]) ?? ""
         }
         let reply = try {
-            opencode_mcp_handle_rpc(db, plan, started, mcp.name, body_str)?
+            opencode_mcp_handle_rpc(db, plan, started, mcp.name, body_str, mut mcp.streak)?
         } catch {
+            CodexError { reason } => fail CodexError { reason },
             DbError { .. } | std.json.Bad { .. } => (500u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal MCP error"}}"#)
         }
         let reason = if reply.0 == 202 { "Accepted" } else if reply.0 == 200 { "OK" } else if reply.0 == 400 { "Bad Request" } else { "Internal Server Error" }
@@ -400,7 +403,7 @@ priv fn opencode_http_with_mcp(
     db: u64,
     plan: CodexStart,
     started: Option<CodexStarted>,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     url: OpenCodeUrl,
     spec: OpenCodeHttpRequest,
     deadline: u64
@@ -415,7 +418,7 @@ priv fn opencode_http_with_mcp(
     let content_length: Option<u64> = .None
     let chunked = false
     loop {
-        opencode_mcp_poll(db, plan, started, mcp)
+        opencode_mcp_poll(db, plan, started, mut mcp)?
         if head_end is .None {
             if find_header_end(buf.view_of()) is .Some(end_idx) {
                 let .Ok(parsed) = parse_http_head(buf.view_of()[0..end_idx]) else {
@@ -1012,13 +1015,13 @@ priv fn opencode_v1_reconcile_status(
     db: u64,
     plan: CodexStart,
     started: CodexStarted,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     handle: OpenCodeServerHandle,
     dir_q: str,
     sid: str
 ) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     let res = try {
-        opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+        opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
             method: "GET",
             path_and_query: "/session/status?directory=$dir_q",
             auth_header: handle.auth_header.clone(),
@@ -1047,7 +1050,7 @@ priv fn opencode_v2_cancel_stranded_steers(
     db: u64,
     plan: CodexStart,
     started: CodexStarted,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     handle: OpenCodeServerHandle,
     sid_enc: str,
     mut active_steers: Map<str, str>
@@ -1057,7 +1060,7 @@ priv fn opencode_v2_cancel_stranded_steers(
     for inbox_id in ids {
         let inbox_enc = opencode_percent_encode(inbox_id)
         let _ = try {
-            let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+            let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "DELETE",
                 path_and_query: "/api/session/$sid_enc/inbox/$inbox_enc",
                 auth_header: handle.auth_header.clone(),
@@ -1078,7 +1081,7 @@ priv fn opencode_stream_v1(
     started: CodexStarted,
     handle: OpenCodeServerHandle,
     dir_q: str,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut sse: OpenCodeSseStream,
     max_tokens: Option<i64>,
     admission_msg_id: str,
@@ -1104,7 +1107,7 @@ priv fn opencode_stream_v1(
     let steer_reconcile_tries = 0u64
     loop {
         let _ = time_left(deadline)?
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let now = std.sys.Clock.now()
         if now >= next_poll {
             next_poll = now + 100_000_000
@@ -1114,7 +1117,7 @@ priv fn opencode_stream_v1(
                 steer_idle_during_admission = false
                 steer_reconcile_at = 0u64
                 let abort_res = try {
-                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: "POST",
                         path_and_query: "/session/$sid_enc/abort?directory=$dir_q",
                         auth_header: handle.auth_header.clone(),
@@ -1128,7 +1131,7 @@ priv fn opencode_stream_v1(
                 finish_interrupt(tx, plan.thread, plan.run, if abort_res { "succeeded" } else { "failed" }, worker_now(tx)?)?
             } else if !interrupt_sent {
                 if take_opencode_decision(db, plan, started, dir_q, mut pending)? is .Some(wire) {
-                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: wire.0,
                         path_and_query: wire.1,
                         auth_header: handle.auth_header.clone(),
@@ -1144,7 +1147,7 @@ priv fn opencode_stream_v1(
                             'parts', json_array(json_object('type', 'text', 'text', ?4)))"#,
                             [steer_mid.clone(), parsed_model.0.clone(), parsed_model.1.clone(), claim.prompt], "")?
                         let steer_ok = try {
-                            let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                            let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                                 method: "POST",
                                 path_and_query: "/session/$sid_enc/prompt_async?directory=$dir_q",
                                 auth_header: handle.auth_header.clone(),
@@ -1156,6 +1159,7 @@ priv fn opencode_stream_v1(
                             CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => false
                         }
                         if steer_ok {
+                            mcp.streak = ToolStreak {}
                             opencode_finish_steer_effect(db, plan, claim.effect, "succeeded")?
                             steer_admission_pending = true
                             steer_admission_msg_id = steer_mid
@@ -1170,7 +1174,7 @@ priv fn opencode_stream_v1(
             }
             if !interrupt_sent && steer_admission_pending && steer_idle_during_admission &&
                steer_reconcile_at > 0 && now >= steer_reconcile_at {
-                let status_check = opencode_v1_reconcile_status(db, plan, started, mcp, handle, dir_q, sid)
+                let status_check = opencode_v1_reconcile_status(db, plan, started, mut mcp, handle, dir_q, sid)
                 if status_check == "busy" {
                     steer_admission_pending = false
                     steer_idle_during_admission = false
@@ -1352,7 +1356,7 @@ priv fn opencode_stream_v1(
             if !accepted && rid != "" {
                 let r_enc = opencode_percent_encode(rid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: "POST",
                         path_and_query: "/permission/$r_enc/reply?directory=$dir_q",
                         auth_header: handle.auth_header.clone(),
@@ -1373,7 +1377,7 @@ priv fn opencode_stream_v1(
             if !accepted && rid != "" {
                 let r_enc = opencode_percent_encode(rid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: "POST",
                         path_and_query: "/question/$r_enc/reject?directory=$dir_q",
                         auth_header: handle.auth_header.clone(),
@@ -1461,7 +1465,7 @@ priv fn opencode_stream_v2(
     started: CodexStarted,
     handle: OpenCodeServerHandle,
     dir_q: str,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut sse: OpenCodeSseStream,
     max_tokens: Option<i64>,
     deadline: u64
@@ -1482,7 +1486,7 @@ priv fn opencode_stream_v2(
     let held_end = ""
     loop {
         let _ = time_left(deadline)?
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let now = std.sys.Clock.now()
         if now >= next_poll {
             next_poll = now + 100_000_000
@@ -1491,7 +1495,7 @@ priv fn opencode_stream_v2(
                 let abort_ok = false
                 let was_running = true
                 let abort_resp: Result<OpenCodeHttpResponse, str> = try {
-                    .Ok(opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    .Ok(opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: "POST",
                         path_and_query: "/api/session/$sid_enc/interrupt",
                         auth_header: handle.auth_header.clone(),
@@ -1515,14 +1519,14 @@ priv fn opencode_stream_v2(
                 // Between executions a late steer may still sit in the inbox without an active execution.
                 // Cancel stranded steers and finish the turn interrupted right away.
                 if abort_ok && !was_running && held_end != "" {
-                    opencode_v2_cancel_stranded_steers(db, plan, started, mcp, handle, sid_enc, mut active_steers)
+                    opencode_v2_cancel_stranded_steers(db, plan, started, mut mcp, handle, sid_enc, mut active_steers)
                     let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
                     opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
                     return "interrupted"
                 }
             } else if !interrupt_sent {
                 if take_opencode_decision(db, plan, started, dir_q, mut pending)? is .Some(wire) {
-                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: wire.0,
                         path_and_query: wire.1,
                         auth_header: handle.auth_header.clone(),
@@ -1538,7 +1542,7 @@ priv fn opencode_stream_v2(
                             let steer_body = first(tx, "SELECT json_object('id', ?1, 'text', ?2, 'delivery', 'steer')",
                                 [inbox_id.clone(), claim.prompt], "")?
                             let send_res: Result<u16, str> = try {
-                                let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                                let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                                     method: "POST",
                                     path_and_query: "/api/session/$sid_enc/prompt",
                                     auth_header: handle.auth_header.clone(),
@@ -1564,7 +1568,7 @@ priv fn opencode_stream_v2(
                                 .Err(_) => {
                                     let inbox_enc = opencode_percent_encode(inbox_id)
                                     let _ = try {
-                                        let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                                        let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                                             method: "DELETE",
                                             path_and_query: "/api/session/$sid_enc/inbox/$inbox_enc",
                                             auth_header: handle.auth_header.clone(),
@@ -1599,7 +1603,7 @@ priv fn opencode_stream_v2(
             .Err(err) => {
                 if interrupt_sent && err.reason == "closed sse" {
                     if active_steers.len() > 0 {
-                        opencode_v2_cancel_stranded_steers(db, plan, started, mcp, handle, sid_enc, mut active_steers)
+                        opencode_v2_cancel_stranded_steers(db, plan, started, mut mcp, handle, sid_enc, mut active_steers)
                     }
                     let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
                     opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
@@ -1629,6 +1633,7 @@ priv fn opencode_stream_v2(
                 let outcome = if kind == "session.inbox.delivered" { "succeeded" } else { "cancelled" }
                 settled_inbox.insert(inbox_id.clone(), outcome.clone())
                 if active_steers.remove(inbox_id) is .Some(effect_id) {
+                    if outcome == "succeeded" { mcp.streak = ToolStreak {} }
                     opencode_finish_steer_effect(db, plan, effect_id, outcome)?
                     if kind == "session.inbox.cancelled" && held_end != "" && active_steers.len() == 0 {
                         let final_st = if interrupt_sent { "interrupted" } else { held_end.clone() }
@@ -1727,7 +1732,7 @@ priv fn opencode_stream_v2(
             if !accepted && rid != "" {
                 let r_enc = opencode_percent_encode(rid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: "POST",
                         path_and_query: "/api/session/$sid_enc/permission/$r_enc/reply",
                         auth_header: handle.auth_header.clone(),
@@ -1747,7 +1752,7 @@ priv fn opencode_stream_v2(
             if !accepted && fid != "" {
                 let f_enc = opencode_percent_encode(fid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
                         method: "DELETE",
                         path_and_query: "/api/session/$sid_enc/form/$f_enc",
                         auth_header: handle.auth_header.clone(),
@@ -1776,7 +1781,7 @@ priv fn opencode_stream_v2(
                 continue
             }
             if active_steers.len() > 0 {
-                opencode_v2_cancel_stranded_steers(db, plan, started, mcp, handle, sid_enc, mut active_steers)
+                opencode_v2_cancel_stranded_steers(db, plan, started, mut mcp, handle, sid_enc, mut active_steers)
             }
             let final_status = if kind == "session.execution.interrupted" || (interrupt_sent && kind != "session.execution.failed") {
                 "interrupted"
@@ -1833,7 +1838,7 @@ priv fn opencode_run_session(
                 'type','remote','url',?1,'headers',json_object('Authorization',?2),'oauth',json('false')))"#,
                 [mcp_url, mcp.auth_header.clone()], "")?
             let name_enc = opencode_percent_encode(mcp.name)
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "PUT",
                 path_and_query: "/api/experimental/mcp/$name_enc?directory=$dir_q",
                 auth_header: handle.auth_header.clone(),
@@ -1844,7 +1849,7 @@ priv fn opencode_run_session(
             let body = first(tx, r#"SELECT json_object('name',?1,'config', json_object(
                 'type','remote','url',?2,'headers',json_object('Authorization',?3),'oauth',json('false')))"#,
                 [mcp.name.clone(), mcp_url, mcp.auth_header.clone()], "")?
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "POST",
                 path_and_query: "/mcp?directory=$dir_q",
                 auth_header: handle.auth_header.clone(),
@@ -1913,7 +1918,7 @@ priv fn opencode_run_session(
                 'location', json_object('directory', ?1),
                 'model', json(?2),
                 'permissions', json(?3))"#, [plan.cwd.clone(), model_ref_v2.clone(), rules_json.clone()], "")?
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "POST",
                 path_and_query: "/api/session",
                 auth_header: handle.auth_header.clone(),
@@ -1922,7 +1927,7 @@ priv fn opencode_run_session(
             }, deadline)?
         } else {
             let body = first(tx, "SELECT json_object('permission', json(?1))", [rules_json.clone()], "")?
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "POST",
                 path_and_query: "/session?directory=$dir_q",
                 auth_header: handle.auth_header.clone(),
@@ -1939,7 +1944,7 @@ priv fn opencode_run_session(
     } else {
         let sid_enc = opencode_percent_encode(session_id)
         let get_path = if is_v2 { "/api/session/$sid_enc" } else { "/session/$sid_enc?directory=$dir_q" }
-        let get_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+        let get_res = opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
             method: "GET",
             path_and_query: get_path,
             auth_header: handle.auth_header.clone(),
@@ -1959,7 +1964,7 @@ priv fn opencode_run_session(
             first(tx, "SELECT json_object('permission', json(?1))", [rules_json.clone()], "")?
         }
         let patch_path = if is_v2 { "/api/session/$sid_enc" } else { "/session/$sid_enc?directory=$dir_q" }
-        let patch_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+        let patch_res = opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
             method: "PATCH",
             path_and_query: patch_path,
             auth_header: handle.auth_header.clone(),
@@ -1972,7 +1977,7 @@ priv fn opencode_run_session(
         if is_v2 {
             let target_agent = if plan.interaction == "plan" { "plan" } else { "build" }
             let ag_body = first(tx, "SELECT json_object('agent', ?1)", [target_agent], "")?
-            let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            let _ = opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "POST",
                 path_and_query: "/api/session/$sid_enc/agent",
                 auth_header: handle.auth_header.clone(),
@@ -1980,7 +1985,7 @@ priv fn opencode_run_session(
                 body: ag_body
             }, deadline)?
             let mod_body = first(tx, "SELECT json_object('model', json(?1))", [model_ref_v2.clone()], "")?
-            let mod_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            let mod_res = opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
                 method: "POST",
                 path_and_query: "/api/session/$sid_enc/model",
                 auth_header: handle.auth_header.clone(),
@@ -1998,7 +2003,7 @@ priv fn opencode_run_session(
     let sid_enc = opencode_percent_encode(session_id)
     if is_v2 && sys_prompt != "" {
         let inst_body = first(tx, "SELECT json_object('value', ?1)", [sys_prompt.clone()], "")?
-        let instructions = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+        let instructions = opencode_http_with_mcp(db, plan, .None, mut mcp, handle.url, OpenCodeHttpRequest {
             method: "PUT",
             path_and_query: "/api/experimental/session/$sid_enc/instructions/entries/t3-code",
             auth_header: handle.auth_header.clone(),
@@ -2052,7 +2057,7 @@ priv fn opencode_run_session(
     } else {
         "/session/$sid_enc/prompt_async?directory=$dir_q"
     }
-    let prompt_res = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+    let prompt_res = opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
         method: "POST",
         path_and_query: prompt_path,
         auth_header: handle.auth_header.clone(),
@@ -2066,9 +2071,9 @@ priv fn opencode_run_session(
     let max_tokens = opencode_lookup_context_window(plan.instance, plan.model)
     let stream_deadline = std.sys.Clock.now() + 3_600_000_000_000
     if is_v2 {
-        let _ = opencode_stream_v2(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, stream_deadline)?
+        let _ = opencode_stream_v2(db, plan, started, handle, dir_q, mut mcp, mut sse, max_tokens, stream_deadline)?
     } else {
-        let _ = opencode_stream_v1(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, msg_id, parsed_model, stream_deadline)?
+        let _ = opencode_stream_v1(db, plan, started, handle, dir_q, mut mcp, mut sse, max_tokens, msg_id, parsed_model, stream_deadline)?
     }
 }
 

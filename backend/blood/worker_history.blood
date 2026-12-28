@@ -7,6 +7,8 @@ const WORKER_PREVIEW: str = r#"CASE
           AND turn_item_id GLOB 'turn-item:steering-unconfirmed:*'
           THEN 'Tot could not confirm delivery of this follow-up. The original message is retained and was not resent.'
         WHEN type='run_interrupt_request' THEN 'Interrupt requested'
+        WHEN type='error' AND payload_json->>'$.failure.class'='tool_loop'
+          THEN 'Stopped after repeated tool calls made no progress.'
         WHEN type='error' AND payload_json->>'$.failure.class'='transport_error'
           THEN CASE WHEN payload_json->>'$.failure.message' IN ('Codex process I/O failed.',
             'Codex returned invalid UTF-8.','Codex returned invalid JSON.',
@@ -75,7 +77,8 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
             THEN json_object('preview',s.preview) END),
           'workerProgress',json(CASE WHEN s.conversation THEN 'false' ELSE 'true' END),
           'title',CASE s.type WHEN 'checkpoint' THEN 'Checkpoint' WHEN 'system_notice' THEN 'System notice'
-            WHEN 'error' THEN 'Provider error' WHEN 'run_interrupt_request' THEN 'Stop requested'
+            WHEN 'error' THEN CASE WHEN s.payload_json->>'$.failure.class'='tool_loop' THEN 'Repeated tool calls' ELSE 'Provider error' END
+            WHEN 'run_interrupt_request' THEN 'Stop requested'
             WHEN 'run_interrupt_result' THEN 'Stop result' WHEN 'thread_created' THEN 'Thread created' END,
           'startedAt',s.payload_json->>'startedAt','completedAt',s.payload_json->>'completedAt','updatedAt',s.updated_at) body
         FROM (SELECT *,WORKER_PREVIEW AS preview FROM rows) s ORDER BY s.pos

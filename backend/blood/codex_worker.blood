@@ -133,7 +133,9 @@ fn fail_local_start_with_usage(tx: Tx, effect: str, message: str, lost: bool, tu
     let driver = scalar(tx,"SELECT coalesce(?->>'driver','codex')",binding,"codex")?
     close_codex_tools(tx,cmd,id,provider,"failed",now)?
     close_partial_replies(tx,cmd,id,provider,driver,"failed",now)?
-    emit_turn_error(tx,cmd,run,provider,"Provider connection failed","transport_error",message,now)?
+    if tool_loop_stop(message) {
+        emit_turn_error(tx,cmd,run,provider,"Repeated tool calls","tool_loop",message,now)?
+    } else { emit_turn_error(tx,cmd,run,provider,"Provider connection failed","transport_error",message,now)? }
     for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
         if kind == "provider-turn.updated" && turn == "" { continue }
         let data = match kind {
@@ -329,7 +331,7 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
             execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage)?
             ""
         } catch {
-            CodexError { reason } => "Provider transport: $reason",
+            CodexError { reason } => if tool_loop_stop(reason) { reason } else { "Provider transport: $reason" },
             std.sys.IoError { .. } => "Provider process I/O failed.",
             std.Malformed { .. } => "Provider returned invalid UTF-8.",
             std.json.Bad { .. } => "Provider returned invalid JSON.",

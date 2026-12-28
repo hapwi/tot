@@ -70,6 +70,12 @@ fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str
           -- A reserved review wake is provider input, never a chat message.
           AND (i.type!='user_message' OR i.payload_json->>'delegatedCompletion' IS NULL)
         UNION ALL
+        SELECT turn_item_id,'assistant_message','failed',run_id,
+          json_object('text','I stopped this turn because repeated tool calls made no progress. You can ask me to try another approach.',
+            'startedAt',updated_at,'completedAt',updated_at,'updatedAt',updated_at),ordinal,0,NULL,NULL,NULL
+        FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND type='error'
+          AND payload_json->>'$.failure.class'='tool_loop'
+        UNION ALL
         SELECT 'turn-item:message:'||replace(m.message_id,':','%3A'),'user_message','pending',r.run_id,
           json_set(m.payload_json,'$.messageId',m.message_id),r.ordinal,1,b.source_id,
           CASE WHEN r.payload_json->>'queueHeld'=1 THEN 'held' ELSE 'queued' END,NULL

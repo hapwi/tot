@@ -254,8 +254,8 @@ priv fn claude_deny_tool_json(tool_use_id: str, message: str, interrupt_flag: bo
 }
 
 // Handle SDK MCP JSON-RPC requests on server_name="tot" over Claude's stdio control channel.
-priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStarted, req_obj: std.json.Value) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad } {
+priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStarted, req_obj: std.json.Value, mut streak: ToolStreak) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
     let tx = Tx { db }
     let server = attr(req_obj, "server_name")
     let msg = req_obj.get("message") ?? std.json.Value.Null
@@ -298,7 +298,7 @@ priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStart
             [rpc_id.clone(), tool_name, std.json.encode(arguments), started.native_thread.clone(),
              started.native_turn.clone(), call_id], "")?
         let synth_frame = std.json.decode<std.json.Value>(synth_frame_str)?
-        let tool_res_str = tool_response(db, plan, started, synth_frame)?
+        let tool_res_str = tool_response(db, plan, started, synth_frame, mut streak)?
         let tool_res = std.json.decode<std.json.Value>(tool_res_str)?
         let res_inner = tool_res.get("result") ?? std.json.Value.Null
         let ok = (res_inner.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
@@ -648,6 +648,7 @@ fn claude_stream(
     let current_msg_id = ""
     let emitted_text = false
     let has_subagents = false
+    let streak = ToolStreak {}
     let pending_tools: Map<str, ClaudePendingTool> = Map.new()
     let tx = Tx { db }
     loop {
@@ -715,7 +716,7 @@ fn claude_stream(
             let req_obj = frame.get("request") ?? std.json.Value.Null
             let subtype = attr(req_obj, "subtype")
             if subtype == "mcp_message" {
-                let mcp_payload = claude_handle_mcp_message(db, plan, started, req_obj)?
+                let mcp_payload = claude_handle_mcp_message(db, plan, started, req_obj, mut streak)?
                 let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(rid)},\"response\":$mcp_payload}}"
                 codex_send(mut child, out, deadline)?
                 continue

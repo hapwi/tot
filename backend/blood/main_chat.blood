@@ -310,7 +310,7 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             CASE WHEN ?4='failed' THEN coalesce(nullif(?9,''),'The provider turn failed.') WHEN ?4='recovering' THEN 'Steering delivery was not confirmed.' END)
             ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,error=excluded.error
             WHERE work.coordinator_id=?2 AND work.thread_id=?5 AND work.run_id=?6 AND work.request=?3 AND work.message_id=?1
-            RETURNING id"#,[id.clone(),coordinator.clone(),text.clone(),status,thread.clone(),rid.clone(),created.clone(),column(rows,6)?,reason],"")? == "" {
+            RETURNING id"#,[id.clone(),coordinator.clone(),text.clone(),status,thread.clone(),rid.clone(),created.clone(),column(rows,6)?,reason.clone()],"")? == "" {
             fail DbError { code: 19 }
         }
         if report {
@@ -381,6 +381,12 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             let files = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),column(replies,0)?],"")?
             if files != "" { save_setting(host,"native-photo-previews:$mid",files)?; continue }
             if state == "completed" { run_sql(host,"UPDATE work SET result=? WHERE id=?",[answer,id.clone()])? }
+        }
+        // Keep the run failed. Only a known, host-authored stop notice belongs
+        // in the conversation, once per user turn, never for a private wake.
+        if !report && tool_loop_stop(reason) {
+            run_sql(host,r#"INSERT OR IGNORE INTO messages(id,project_id,role,text,work_id,created_at)
+                VALUES(?1,'__workspace__','assistant',?2,?3,?4)"#,["tot-loop:$rid",reason,id.clone(),column(rows,6)?])?
         }
     }
     if changed {

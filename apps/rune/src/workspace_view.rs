@@ -3864,6 +3864,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         latest_has_live_work = message.streaming;
         let paced_body = paced_slice(&message.text, body, paced);
+        if let Some(timer) = &s.chat_timing && s.window_actions.visible && message.role == "assistant"
+            && !message.id.as_deref().is_some_and(|id| id.starts_with("tot-loop:")) {
+            timer.reply_view(message.work_id.as_deref(), paced_body);
+        }
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let from_main = project_chat && handoff && matches!(message.sender_identity(),

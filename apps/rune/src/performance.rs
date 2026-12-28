@@ -16,6 +16,40 @@ static VIEWS: AtomicU64 = AtomicU64::new(0);
 static DRAWS: AtomicU64 = AtomicU64::new(0);
 static TABS: AtomicU64 = AtomicU64::new(0);
 
+// Only the active main chat send is sampled. Never send an identifier, text
+// or other user data to the sampler, and never block a frame on log I/O.
+enum ChatEvent { Acknowledged(u64), FirstReplyView(u64) }
+static CHAT: OnceLock<std::sync::mpsc::SyncSender<ChatEvent>> = OnceLock::new();
+
+pub(crate) struct ChatTiming {
+    id: String,
+    start: Instant,
+    ack: std::cell::Cell<bool>,
+    reply: std::cell::Cell<bool>,
+    events: std::sync::mpsc::SyncSender<ChatEvent>,
+}
+
+impl ChatTiming {
+    pub(crate) fn start(id: &str, start: Instant) -> Option<Self> {
+        let events = CHAT.get()?;
+        if START.get()?.elapsed() >= Duration::from_secs(3600) { return None; }
+        Some(Self { id: id.into(), start, events: events.clone(), ack: false.into(), reply: false.into() })
+    }
+
+    pub(crate) fn acknowledged(&self, id: &str) {
+        if id == self.id && !self.ack.replace(true) {
+            let _ = self.events.try_send(ChatEvent::Acknowledged(self.start.elapsed().as_micros() as u64));
+        }
+    }
+
+    pub(crate) fn reply_view(&self, work: Option<&str>, body: &str) {
+        if !self.reply.get() && work == Some(&self.id) && !body.trim().is_empty() {
+            self.reply.set(true);
+            let _ = self.events.try_send(ChatEvent::FirstReplyView(self.start.elapsed().as_micros() as u64));
+        }
+    }
+}
+
 pub(crate) fn view() {
     if let Some(start) = START.get() {
         if FIRST_VIEW.load(Relaxed) == 0 {
@@ -108,6 +142,8 @@ pub fn start() {
         return;
     };
     let start = *START.get_or_init(Instant::now);
+    let (sender, receiver) = std::sync::mpsc::sync_channel(128);
+    let _ = CHAT.set(sender);
     std::thread::spawn(move || {
         for _ in 0..720 {
             std::thread::sleep(Duration::from_secs(5));
@@ -122,7 +158,16 @@ pub fn start() {
                 break;
             }
             let stats = sample(std::process::id(), &String::from_utf8_lossy(&output.stdout));
+            let mut ack = Vec::new();
+            let mut reply = Vec::new();
+            for event in receiver.try_iter().take(128) {
+                match event {
+                    ChatEvent::Acknowledged(us) => ack.push(us),
+                    ChatEvent::FirstReplyView(us) => reply.push(us),
+                }
+            }
             let entry = serde_json::json!({
+                "chatSendAckUs":ack, "chatFirstReplyViewUs":reply,
                 "elapsedMs":start.elapsed().as_millis(), "firstViewUs": FIRST_VIEW.load(Relaxed),
                 "firstDrawUs":FIRST_DRAW.load(Relaxed), "views":VIEWS.swap(0, Relaxed),
                 "draws":DRAWS.swap(0, Relaxed), "tabs":TABS.load(Relaxed),
@@ -134,6 +179,47 @@ pub fn start() {
             }
         }
     });
+}
+
+#[test]
+fn chat_timing_matches_exact_work_and_counts_each_stage_once_in_either_order() {
+    let (events, receiver) = std::sync::mpsc::sync_channel(8);
+    let timing = ChatTiming { id: "mine".into(), start: Instant::now(), events, ack: false.into(), reply: false.into() };
+    timing.acknowledged("other");
+    timing.reply_view(Some("other"), "Background reply");
+    timing.reply_view(None, "Earlier reply");
+    timing.reply_view(Some("mine"), " ");
+    assert!(receiver.try_recv().is_err());
+    for _ in 0..2 {
+        timing.reply_view(Some("mine"), "Answer");
+        timing.acknowledged("mine");
+    }
+    assert!(matches!(receiver.try_recv(), Ok(ChatEvent::FirstReplyView(_))));
+    assert!(matches!(receiver.try_recv(), Ok(ChatEvent::Acknowledged(_))));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
+fn chat_timing_matches_the_visible_main_chat_reply() {
+    use crate::tests::{settle, state};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+
+    for (visible, id, expected) in [(false, "answer", false), (true, "tot-loop:run", false), (true, "answer", true)] {
+        let (events, receiver) = std::sync::mpsc::sync_channel(8);
+        let mut s = state("http://127.0.0.1:1", false);
+        s.window_actions.visible = visible;
+        s.chat_timing = Some(ChatTiming { id: "mine".into(), start: Instant::now(), events, ack: false.into(), reply: false.into() });
+        s.messages = serde_json::from_value(json!([
+            {"id":"mine","work_id":"mine","role":"user","text":"Any news?"},
+            {"id":"other","work_id":"other","role":"assistant","text":"Background update"},
+            {"id":id,"work_id":"mine","role":"assistant","text":"The build finished."}
+        ])).unwrap();
+        let mut rt = Runtime::new(s, crate::view, (920., 700.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert_eq!(matches!(receiver.try_recv(), Ok(ChatEvent::FirstReplyView(_))), expected);
+        assert!(receiver.try_recv().is_err());
+    }
 }
 
 #[test]

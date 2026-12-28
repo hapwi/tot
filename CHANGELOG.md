@@ -4,6 +4,11 @@
 
 - Fixed upgrades for large conversation histories and older databases that use incremental vacuum. Older attachments are preserved, including private copies when a project delivery cannot be verified. Update backups now handle databases larger than 1 GiB.
 
+- When one bot in a group asks you a question, you can answer it even if someone else posts an update first. The desktop composer shows who’s waiting, and your answer quotes the question.
+- Group chats can refresh while a bot saves progress.
+- Tot can look up earlier messages in your current main chat and check your latest saved preferences when they’re missing from context.
+- Tot warns bots about repeated tool failures and stops a turn that keeps failing the same way or reading the same result. You’ll see why it stopped and can ask it to try another approach.
+
 - Desktop updates show a compact status and automatically continue supported active turns when the host restarts.
 
 - Latest updates for Mac and Linux can now publish as soon as each platform passes verification.

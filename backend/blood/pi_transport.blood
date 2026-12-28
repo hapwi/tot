@@ -348,7 +348,7 @@ priv fn pi_rpc_call_with_mcp(
     db: u64,
     plan: CodexStart,
     started: Option<CodexStarted>,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     body_without_id_json: str,
@@ -365,7 +365,7 @@ priv fn pi_rpc_call_with_mcp(
     wire.poll = true
     defer { wire.poll = prev_poll }
     loop {
-        opencode_mcp_poll(db, plan, started, mcp)
+        opencode_mcp_poll(db, plan, started, mut mcp)?
         let frame = pi_read_frame(mut child, mut wire, deadline)?
         if frame.is_null() {
             if wire.startup_db != 0 {
@@ -936,7 +936,7 @@ priv fn pi_stream(
     role: PiExecutionRole,
     model_ctx_window: Option<i64>,
     is_manual_compact: bool,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     deadline: u64
@@ -970,7 +970,7 @@ priv fn pi_stream(
     let tx = Tx { db }
 
     loop {
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let clock = std.sys.Clock.now()
         if interrupt_sent && clock >= interrupt_deadline {
             if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
@@ -1162,7 +1162,7 @@ priv fn pi_stream(
             if cmd_name == "compact" && is_manual_compact {
                 if ok {
                     let stats_deadline = std.sys.Clock.now() + 2_000_000_000
-                    let stats_opt: Option<Result<std.json.Value, str>> = try pi_rpc_call_with_mcp(db, plan, .Some(started.clone()), mcp, mut child, mut wire, r#"{"type":"get_session_stats"}"#, stats_deadline)
+                    let stats_opt: Option<Result<std.json.Value, str>> = try pi_rpc_call_with_mcp(db, plan, .Some(started.clone()), mut mcp, mut child, mut wire, r#"{"type":"get_session_stats"}"#, stats_deadline)
                     if stats_opt is .Some(.Ok(stats_v)) {
                         let now_iso = worker_now(tx)?
                         if parse_pi_stats_token_usage(stats_v, compact_after_tokens, now_iso) is .Some(tu_json) {
@@ -1197,6 +1197,7 @@ priv fn pi_stream(
                 if matched_kind == "steer" || cmd_name == "steer" {
                     if ok {
                         pi_finish_steer_effect(db, plan, matched_effect, "succeeded")?
+                        mcp.streak = ToolStreak {}
                     } else if is_err {
                         pi_finish_steer_effect(db, plan, matched_effect, "failed")?
                     }
@@ -1217,7 +1218,7 @@ priv fn pi_stream(
             }
             // Best-effort final context window reading via get_session_stats.
             let stats_deadline = std.sys.Clock.now() + 2_000_000_000
-            let stats_opt: Option<Result<std.json.Value, str>> = try pi_rpc_call_with_mcp(db, plan, .Some(started.clone()), mcp, mut child, mut wire, r#"{"type":"get_session_stats"}"#, stats_deadline)
+            let stats_opt: Option<Result<std.json.Value, str>> = try pi_rpc_call_with_mcp(db, plan, .Some(started.clone()), mut mcp, mut child, mut wire, r#"{"type":"get_session_stats"}"#, stats_deadline)
             if stats_opt is .Some(.Ok(stats_v)) {
                 let now_iso = worker_now(tx)?
                 if parse_pi_stats_token_usage(stats_v, compact_after_tokens, now_iso) is .Some(tu_json) {
@@ -1354,7 +1355,7 @@ fn execute_pi(
     // Resume an existing Pi session file via `switch_session`.
     if is_resume {
         let sw_body = first(tx, "SELECT json_object('type','switch_session','sessionPath',?1)", [plan.native.clone()], "")?
-        let sw_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, sw_body, deadline)?
+        let sw_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, sw_body, deadline)?
         let .Ok(sw_val) = sw_res else {
             fail CodexError { reason: "Pi switch_session failed." }
         }
@@ -1364,7 +1365,7 @@ fn execute_pi(
     }
 
     // Read sessionFile, active model, thinkingLevel and contextWindow from `get_state`.
-    let state_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, r#"{"type":"get_state"}"#, deadline)?
+    let state_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, r#"{"type":"get_state"}"#, deadline)?
     let .Ok(state_val) = state_res else {
         fail CodexError { reason: "Pi get_state failed." }
     }
@@ -1398,7 +1399,7 @@ fn execute_pi(
         }
         let set_body = first(tx, "SELECT json_object('type','set_model','provider',?1,'modelId',?2)",
             [parsed_slug.0, parsed_slug.1], "")?
-        let set_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, set_body, deadline)?
+        let set_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, set_body, deadline)?
         let .Ok(set_val) = set_res else {
             fail CodexError { reason: "Pi set_model failed." }
         }
@@ -1413,7 +1414,7 @@ fn execute_pi(
     let requested_thinking = pi_extract_requested_thinking(plan.options)?
     if requested_thinking != "" && requested_thinking != cur_thinking {
         let th_body = first(tx, "SELECT json_object('type','set_thinking_level','level',?1)", [requested_thinking], "")?
-        let th_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, th_body, deadline)?
+        let th_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, th_body, deadline)?
         if th_res.is_err() {
             fail CodexError { reason: "Pi set_thinking_level failed." }
         }
@@ -1469,6 +1470,6 @@ fn execute_pi(
     }
     let _ = pi_stream(
         db, plan, started, mode, role, ctx_window, compact_spec.matched,
-        mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+        mut mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
     )?
 }

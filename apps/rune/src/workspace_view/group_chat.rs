@@ -36,6 +36,19 @@ pub(crate) struct Message {
     reply_to_id: Option<String>,
     #[serde(default)]
     mentions_owner: bool,
+    awaiting_reply_until_ms: Option<i64>,
+}
+
+impl Message {
+    fn waiting(&self, now_secs: i64) -> bool {
+        self.awaiting_reply_until_ms.is_some_and(|until| now_secs * 1000 < until)
+    }
+}
+
+fn quote(message: &Message) -> Option<String> {
+    let Author::Bot { name, .. } = &message.author else { return None };
+    let line = message.text.lines().find(|line| !line.trim().is_empty()).unwrap_or("Photo");
+    Some(format!("↳ {name} · {line}"))
 }
 
 #[derive(Deserialize)]
@@ -313,7 +326,7 @@ fn send(s: &mut State, tx: &mut Tx) {
             .map(|(_, m)| m.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let body = json!({"action": "postPhotos", "id": id, "text": text, "messageId": message_id, "replyToId": reply,
             "photos": photos.iter().map(|p| &p.id).collect::<Vec<_>>()});
-        let post = Message { id: message_id, author: Author::User, photos, text, reply_to_id: reply, mentions_owner: false, created_at: String::new() };
+        let post = Message { id: message_id, author: Author::User, photos, text, reply_to_id: reply, mentions_owner: false, awaiting_reply_until_ms: None, created_at: String::new() };
         panel.retry = Some((id.clone(), post.clone()));
         run(s, body, move |_| Ok(Done::Posted(id, post)));
         return;
@@ -326,7 +339,7 @@ fn send(s: &mut State, tx: &mut Tx) {
     s.group_chat.reply_targets.remove(&id);
     s.group_chat.messages.push(Message {
         id: message_id.clone(), author: Author::User, photos: vec![], text: text.clone(),
-        reply_to_id: reply.clone(), mentions_owner: false, created_at: String::new(),
+        reply_to_id: reply.clone(), mentions_owner: false, awaiting_reply_until_ms: None, created_at: String::new(),
     });
     run(s, json!({"action": "post", "id": id, "text": text, "messageId": message_id, "replyToId": reply}), |_| Ok(Done::Saved));
 }
@@ -783,9 +796,9 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
     let continued = previous.is_some_and(|p| p.author == message.author &&
         match (stamp(p), stamp(message)) { (Some(a), Some(b)) => b - a < GROUP_SECONDS, _ => message.created_at.is_empty() });
     let reply = message.reply_to_id.as_ref().and_then(|id| s.group_chat.messages.iter().find(|m| &m.id == id))
-        .filter(|parent| matches!(parent.author, Author::Bot { .. }))
-        .map(|parent| label(&format!("↳ {}", parent.text.lines().next().unwrap_or("")), META, c.muted)
-            .max_lines(1).shrink().min_w(0.));
+        .and_then(quote)
+        .map(|preview| label(&preview, META, c.muted)
+            .wrap_anywhere().max_lines(2).shrink().min_w(0.).help(preview));
     let Author::Bot { id, name } = &message.author else {
         let chips = mention_ranges(&message.text, &room_names(s, room)).into_iter()
             .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>();
@@ -804,7 +817,7 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
     let room_id = room.id.clone();
     let action = (s.can_chat && !room.closed).then(|| {
         quiet_button(&format!("group-reply/{target}"), if message.mentions_owner { "Reply to mention" } else { "Reply" },
-            if message.mentions_owner { c.accent } else { c.muted }, c)
+            if message.mentions_owner || message.waiting(now) { c.accent } else { c.muted }, c)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 s.group_chat.reply_targets.insert(room_id.clone(), target.clone());
                 tx.focus_when_shown("group-input", true);
@@ -875,7 +888,7 @@ fn attach_button(c: &Colors) -> El {
         })
 }
 
-fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
+fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32, now: i64) -> El {
     let panel = &s.group_chat;
     let has_photos = !panel.photos.entries(&room.id).is_empty();
     let has_text = !panel.draft.text.trim().is_empty();
@@ -886,9 +899,9 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
     if let Some(id) = panel.reply_targets.get(&room.id) {
         let room_id = room.id.clone();
         let preview = panel.messages.iter().find(|m| &m.id == id)
-            .map(|m| m.text.as_str()).unwrap_or("Earlier message");
+            .and_then(quote).unwrap_or_else(|| "↳ Earlier message".into());
         stack = stack.child(row().w_full().items_center().gap(6.)
-            .child(label(&format!("↳ {preview}"), META, c.secondary).max_lines(1).grow(1.).min_w(0.))
+            .child(label(&preview, META, c.secondary).wrap_anywhere().max_lines(2).grow(1.).min_w(0.).help(preview))
             .child(icon_button("group-cancel-reply", "Cancel reply", &crate::hugeicons::CANCEL, c)
                 .on_press(move |s: &mut State| { s.group_chat.reply_targets.remove(&room_id); })));
     }
@@ -920,7 +933,15 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
         composer_chrome::send("group-send", "group-send-face", "Send message", can_send, false, c)
             .on_press_tx(send)
     });
-    let prompt = format!("Message {}", room.name);
+    let mut waiting = panel.messages.iter().rev().take_while(|m| !matches!(m.author, Author::User))
+        .filter(|m| m.waiting(now)).filter_map(|m| match &m.author {
+            Author::Bot { name, .. } => Some(name), _ => None,
+        });
+    let prompt = match (panel.reply_targets.get(&room.id), waiting.next(), waiting.next()) {
+        (None, Some(name), None) => format!("Reply to {name} or @mention someone"),
+        (None, Some(_), Some(_)) => "Choose Reply or @mention someone".into(),
+        _ => format!("Message {}", room.name),
+    };
     let field = text_input(&panel.draft, thread_font(s, BODY)).w_full().wrap_anywhere()
         .key("group-input").label(prompt.clone()).color(c.text).placeholder(prompt, c.muted).max_len(20_000)
         .spans(mention_ranges(&panel.draft.text, &room_names(s, room)).into_iter()
@@ -1032,7 +1053,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) 
                     .child(quiet_button("group-reopen", "Reopen chat", c.accent, c)
                         .disabled(panel.job.is_pending()).on_press(|s: &mut State| update(s, json!({"closed": false}))))
             } else if s.can_chat {
-                col().w_full().max_w(CHAT_COLUMN_MAX).child(composer(s, room, c, width))
+                col().w_full().max_w(CHAT_COLUMN_MAX).child(composer(s, room, c, width, now))
             } else {
                 label("Read-only connection", META, c.muted).py(14.)
             }))
@@ -1286,6 +1307,60 @@ mod tests {
             "latest": {"text": "Ready", "at": "2026-12-09T10:00:00Z", "author": bot.name},
         }])).unwrap();
         s
+    }
+
+    #[test]
+    fn group_question_survives_another_members_update() {
+        for (width, dark) in [(1100., true), (390., false)] {
+            let bot = room_state().catalog.project_bots[0].clone();
+            let now = crate::work_area_project::models::now_secs() * 1000;
+            let mut messages = json!([
+                {"id":"ask","author":{"kind":"user"},"text":"@everyone How is the launch going?","createdAt":""},
+                {"id":"question","author":{"kind":"bot","id":"tot","name":"Tot"},"text":"Should I reuse the existing component?","awaitingReplyUntilMs":now + 1_800_000,"createdAt":""},
+                {"id":"update","author":{"kind":"bot","id":bot.id,"name":bot.name},"text":"The API changes are ready.","createdAt":""}
+            ]);
+            let render = |messages: serde_json::Value| {
+                let mut s = room_state();
+                let latest = s.catalog.groups[0].latest.as_mut().unwrap();
+                let last = messages.as_array().unwrap().last().unwrap();
+                latest.at.clear();
+                latest.text = last["text"].as_str().unwrap().into();
+                latest.author = last["author"]["name"].as_str().unwrap_or("You").into();
+                s.sidebar = false;
+                super::show_for_test(&mut s, "g1", messages);
+                let mut rt = Runtime::new(s, view, (width, 760.), Env::new(dark, 1.));
+                for font in crate::APP_FONTS { rt.add_font(*font); }
+                settle(&mut rt);
+                rt
+            };
+            let mut rt = render(messages.clone());
+            let hint = |rt: &Runtime<super::State>| rt.elements().iter().any(|e|
+                !e.exiting && e.key.as_deref() == Some("group-input") && e.label.as_deref() == Some("Reply to Tot or @mention someone"));
+            assert!(hint(&rt));
+            crate::tests::capture_surface(&mut rt, &format!("group-question-{width}"), width as u32, 760);
+            press(&mut rt, "group-reply/update");
+            settle(&mut rt);
+            assert!(!hint(&rt));
+            assert_eq!(rt.state.group_chat.reply_targets["g1"], "update");
+            press(&mut rt, "group-cancel-reply");
+            settle(&mut rt);
+            assert!(hint(&rt));
+            let mut expired = messages.clone();
+            expired[1]["awaitingReplyUntilMs"] = json!(now - 1);
+            assert!(!hint(&render(expired)));
+            let mut multiple = messages.clone();
+            multiple[2]["text"] = json!("Ship today?");
+            multiple[2]["awaitingReplyUntilMs"] = json!(now + 1_800_000);
+            assert!(render(multiple).elements().iter().any(|e|
+                !e.exiting && e.key.as_deref() == Some("group-input") && e.label.as_deref() == Some("Choose Reply or @mention someone")));
+            messages.as_array_mut().unwrap().push(json!({
+                "id":"answer","author":{"kind":"user"},"text":"Yes, use it.","replyToId":"question","createdAt":""
+            }));
+            let mut rt = render(messages);
+            assert!(!hint(&rt));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("↳ Tot · Should I reuse the existing component?")));
+            crate::tests::capture_surface(&mut rt, &format!("group-answer-{width}"), width as u32, 760);
+        }
     }
 
     #[test]

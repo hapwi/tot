@@ -143,7 +143,7 @@ priv fn grok_acp_call_with_mcp(
     db: u64,
     plan: CodexStart,
     started: Option<CodexStarted>,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     method: str,
@@ -161,7 +161,7 @@ priv fn grok_acp_call_with_mcp(
     wire.poll = true
     defer { wire.poll = prev_poll }
     loop {
-        opencode_mcp_poll(db, plan, started, mcp)
+        opencode_mcp_poll(db, plan, started, mut mcp)?
         let frame = codex_read(mut child, mut wire, deadline)?
         if frame.is_null() {
             if wire.startup_db != 0 {
@@ -889,7 +889,7 @@ priv fn grok_stream(
     mode: str,
     role: GrokExecutionRole,
     model_ctx_window: Option<i64>,
-    mcp: OpenCodeMcpServer,
+    mut mcp: OpenCodeMcpServer,
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     deadline: u64
@@ -914,7 +914,7 @@ priv fn grok_stream(
     let pending_idx: u64 = 0
     let tx = Tx { db }
     loop {
-        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mut mcp)?
         let clock = std.sys.Clock.now()
         if interrupt_sent && clock >= interrupt_deadline {
             let turn_usage = build_grok_turn_token_usage(usage_acc, "interrupted")
@@ -1292,7 +1292,7 @@ fn execute_grok(
     let deadline = std.sys.Clock.now() + 120_000_000_000
 
     let init_params = r#"{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"tot","version":"0.1.0"},"_meta":{"clientType":"extension"}}"#
-    let init_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
+    let init_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
     let .Ok(init_val) = init_res else {
         fail CodexError { reason: "Grok ACP initialize failed." }
     }
@@ -1330,7 +1330,7 @@ fn execute_grok(
         first(tx, "SELECT json_object('cwd',?1,'mcpServers',json(?2))",
             [plan.cwd.clone(), mcp_servers_json.clone()], "")?
     }
-    let setup_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
+    let setup_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
     let setup_val = match setup_res {
         .Ok(v) => v,
         .Err(err_v) => {
@@ -1341,11 +1341,11 @@ fn execute_grok(
                 fail CodexError { reason: "Grok CLI requires browser sign-in. Run `grok login` to authenticate." }
             }
             let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
-            let auth_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
+            let auth_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
             if auth_res.is_err() {
                 fail CodexError { reason: "Grok authentication failed." }
             }
-            let retry_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
+            let retry_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
             let .Ok(v2) = retry_res else {
                 fail CodexError { reason: if is_resume { "Grok session/load failed." } else { "Grok session/new failed." } }
             }
@@ -1384,7 +1384,7 @@ fn execute_grok(
         if protocol_version >= 2 && model_config_id != "" && !effort_changed {
             let cfg_params = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
                 [session_id.clone(), model_config_id, target_model_id.clone()], "")?
-            let cfg_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_config_option", cfg_params, false, deadline)?
+            let cfg_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_config_option", cfg_params, false, deadline)?
             if cfg_res.is_err() {
                 fail CodexError { reason: "Grok model selection failed." }
             }
@@ -1396,7 +1396,7 @@ fn execute_grok(
                 first(tx, "SELECT json_object('sessionId',?1,'modelId',?2)",
                     [session_id.clone(), target_model_id.clone()], "")?
             }
-            let model_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_model", model_params, false, deadline)?
+            let model_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_model", model_params, false, deadline)?
             if model_res.is_err() {
                 fail CodexError { reason: "Grok model selection failed." }
             }
@@ -1450,6 +1450,6 @@ fn execute_grok(
     let ctx_window = grok_catalog_model_context_window(plan.instance, plan.model)
     let _ = grok_stream(
         db, plan, started, prompt_rpc_id, prompt_id, mode, role,
-        ctx_window, mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+        ctx_window, mut mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
     )?
 }

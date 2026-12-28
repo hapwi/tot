@@ -9,7 +9,7 @@ struct GroupRoom { id: str, name: str, members: Vec<str>, goal: str, closed: boo
 struct GroupPost {
     id: str, kind: str, author: str, name: str, text: str, at: str, addressed: Vec<str>, hop: i64,
     // The user's post this belongs to, and the post it answers.
-    request: str, parent: str, photos: std.json.Value, owner: bool, exchange: bool
+    request: str, parent: str, photos: std.json.Value, owner: bool, exchange: bool, inferred: bool = false
 }
 struct GroupTurn {
     room: str, member: str, source: str, hop: i64, asked: Vec<str>, at: str, thread: str, message: str,
@@ -68,7 +68,8 @@ fn group_posts(host: Tx, room: str) -> Vec<GroupPost> needs { SQLite } fails { D
         let author = member(v,"author")
         out.push(GroupPost { id: attr(v,"id"), kind: attr(author,"kind"), author: attr(author,"id"), name: attr(author,"name"), text: attr(v,"text"),
             at: attr(v,"createdAt"), addressed: strings_of(member(v,"addressed")), hop: member(v,"hop").as_i64() ?? 0i64, request: attr(v,"requestId"),
-            parent: attr(v,"replyToId"), photos: member(v,"photos"), owner: flag(v,"mentionsOwner"), exchange: flag(v,"projectExchange") })
+            parent: attr(v,"replyToId"), photos: member(v,"photos"), owner: flag(v,"mentionsOwner"), exchange: flag(v,"projectExchange"),
+            inferred: flag(v,"inferredReply") })
     }
     out
 }
@@ -87,6 +88,7 @@ priv fn post_json(post: GroupPost) -> std.json.Value fails { std.json.Bad } {
     if post.kind != "system" { out.push("hop",std.json.Value.from_i64(post.hop)) }
     if post.request != "" { out.push("requestId",json_text(post.request)) }
     if post.parent != "" { out.push("replyToId",json_text(post.parent)) }
+    if post.inferred { out.push("inferredReply",.Bool(true)) }
     if post.owner { out.push("mentionsOwner",.Bool(true)) }
     if post.exchange { out.push("projectExchange",.Bool(true)) }
     std.json.ObjectBuilder.finish(move out)
@@ -246,9 +248,18 @@ fn read_room(host: Tx, tx: Tx, id: str, limit: u64) -> std.json.Value needs { SQ
     let posts = group_posts(host,id)?
     let shown: Vec<std.json.Value> = Vec.new()
     let from = if posts.len() > limit { posts.len() - limit } else { 0u64 }
-    for i in from..posts.len() { shown.push(post_json(posts[i])?) }
+    let people = group_people(host,tx)?
+    let questions = room_questions(posts,room_people(people,room),window_now(host)?)
+    for i in from..posts.len() {
+        let item = post_json(posts[i])?
+        if questions.contains(i) {
+            let until = (parse_iso(posts[i].at) ?? 0i64) + GROUP_QUESTION_MS
+            item = with_member(item,"awaitingReplyUntilMs",std.json.Value.from_i64(until))
+        }
+        shown.push(move item)
+    }
     let out = std.json.object()
-    out.push("room",room_view(group_people(host,tx)?,room,group_turns(host)?,posts)?)
+    out.push("room",room_view(people,room,group_turns(host)?,posts)?)
     out.push("messages",list_json(shown)?)
     std.json.ObjectBuilder.finish(move out)
 }
@@ -342,7 +353,8 @@ priv fn post_to_room(host: Tx, tx: Tx, req: http.Request, input: std.json.Value)
     if post_at(posts,id) is .Some(i) {
         let old = posts[i]
         let had = scalar(host,"SELECT json_group_array(value->>'id') FROM json_each(?)",if old.photos.is_array() { std.json.encode(old.photos) } else { "[]" },"[]")?
-        if old.kind != "user" || old.text != text || old.parent != parent || had != photos { fail Refused { error: "That message ID already belongs to a different post." } }
+        let requested = if old.inferred { "" } else { old.parent.clone() }
+        if old.kind != "user" || old.text != text || requested != parent || had != photos { fail Refused { error: "That message ID already belongs to a different post." } }
         return post_json(old)?
     }
     let post = blank_post(host,"user",text)?
@@ -356,7 +368,14 @@ priv fn post_to_room(host: Tx, tx: Tx, req: http.Request, input: std.json.Value)
         post.photos = std.json.decode<std.json.Value>(first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[room.id.clone(),id.clone()],"[]")?)?
     }
     let people = room_people(group_people(host,tx)?,room)
-    let to = address(GroupAsk { text, members: people, project: room.project.clone(), previous: last_speaker(room,posts), replying })
+    let questions = room_questions(posts,people,window_now(host)?)
+    let pending: Vec<str> = []
+    for i in questions { pending.push(posts[i].author.clone()) }
+    let to = address(GroupAsk { text, members: people, project: room.project.clone(), previous: last_speaker(room,posts), replying, waiting: pending })
+    if to.inferred {
+        post.parent = posts[questions[0]].id.clone()
+        post.inferred = true
+    }
     let waiting: Vec<GroupTurn> = Vec.new()
     // The user's word comes before bot turns that have not started.
     for t in group_turns(host)? { if t.room != room.id || (!to.stop && !(t.queued && t.hop > 0)) { waiting.push(t.clone()) } }
@@ -364,7 +383,7 @@ priv fn post_to_room(host: Tx, tx: Tx, req: http.Request, input: std.json.Value)
     save_post(host,room.id,post)?
     for id in to.ids { waiting.push(new_turn(post,room.id,id,0i64,to.ids)) }
     save_turns(host,waiting)?
-    if to.unclear { tell_room(host,room.id,"Who should take this one? Name a member or use @everyone.")? }
+    if to.unclear { tell_room(host,room.id,"Who should take this one? Reply to a message or @mention a member.")? }
     persona_changed(host)?
     post_json(post)?
 }
@@ -380,9 +399,9 @@ priv fn last_speaker(room: GroupRoom, posts: Vec<GroupPost>) -> str {
     if has_text(room.members,id) { id } else { "" }
 }
 
-fn groups_http(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs, std.sys.Random }
+fn groups_http(host: Tx, tx: Tx, req: http.Request, input: std.json.Value) -> http.Response needs { SQLite, std.sys.Fs, std.sys.Random }
     fails { DbError, std.json.Bad, std.sys.IoError, std.os.Errno } {
-    let .Ok(input) = try std.json.Value.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    if input.is_null() { return denied(400,"Invalid JSON.") }
     let action = attr(input,"action")
     let id = attr(input,"id")
     try {

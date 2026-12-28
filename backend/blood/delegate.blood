@@ -30,7 +30,7 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"},"target":{"type":"object"}},"required":["requestId","target"],"additionalProperties":false}')),
         json_object('name','tot_open_receipt','description','Read the actual acknowledgement for this request.',
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')),
-        json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?10),json(?11),json(?13))"#,[PROJECT_HANDOFF_TOOL,TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL,WORKER_CONTROL_TOOL,ROUTINE_TOOL,PERSONA_TOOL,GROUP_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,SECRET_TOOL,PROJECTS_TOOL,THREAD_WAIT_TOOL],"")?
+        json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?10),json(?11),json(?13),json(?14))"#,[PROJECT_HANDOFF_TOOL,TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL,WORKER_CONTROL_TOOL,ROUTINE_TOOL,PERSONA_TOOL,GROUP_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,SECRET_TOOL,PROJECTS_TOOL,THREAD_WAIT_TOOL,RECALL_TOOL],"")?
 }
 
 // A resumed Codex session can keep its original tools and developer message.
@@ -189,7 +189,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
-        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_groups" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
+        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_recall" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_groups" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
     } else if plan.thread.starts_with("tot-project-bot:") {
         tool=="tot_thread_start" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_attach_file" || tool=="tot_skills"
     } else if plan.thread.starts_with("tot-persona:") { tool=="tot_routine" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_request_secret" } else { tool=="tot_terminal" || tool=="tot_skills" || tool=="tot_request_secret" }
@@ -315,6 +315,11 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
                     [attr(args,"projectId"),task],"")?
                 return handoff_project(host,tx,plan,std.json.decode<std.json.Value>(request)?)?
             }
+            if attr(params,"tool")=="tot_recall" {
+                let _ = active_codex_run(tx,plan,started)?
+                if main_tool_request(host,tx,plan)?=="" { return "Recall is available only in a live main chat request." }
+                return recall_tool(host,plan,params.get("arguments") ?? .Null)?
+            }
             if attr(params,"tool")=="tot_projects" {
                 let _ = active_codex_run(tx,plan,started)?
                 return projects_tool(host,tx,plan,params.get("arguments") ?? .Null)?
@@ -371,15 +376,16 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
     merged_opt ?? original_tools_json.clone()
 }
 
-fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError } {
+fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value, mut streak: ToolStreak) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
     let params = frame.get("params") ?? std.json.Value.Null
     let req_tool = attr(params, "tool")
+    let args = params.get("arguments") ?? .Null
+    let current = attr(params,"threadId")==started.native_thread && attr(params,"turnId")==started.native_turn &&
+        attr(params,"namespace")=="" && valid_id(attr(params,"callId"))
+    if current { check_tool_loop(mut streak,req_tool,args,std.sys.Clock.now())? }
     if req_tool.starts_with("app_") {
-        if attr(params, "threadId") != started.native_thread ||
-           attr(params, "turnId") != started.native_turn ||
-           attr(params, "namespace") != "" ||
-           !valid_id(attr(params, "callId")) {
+        if !current {
             return first(Tx { db }, r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json('false'),
                 'contentItems',json_array(json_object('type','inputText','text',?2))))"#,
                 [std.json.encode(frame), "This service is disconnected or is not granted to this exact agent session."], "")?
@@ -415,6 +421,8 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
             .Ok(v) => (true, v),
             .Err(msg) => (false, msg)
         }
+        let advice = tool_feedback(mut streak,req_tool,"",app_ok,app_text,std.sys.Clock.now())
+        if advice!="" { app_text.push("\n$advice") }
         return first(Tx { db }, r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),
             'contentItems',json_array(json_object('type','inputText','text',?3))))"#,
             [std.json.encode(frame), "$app_ok", app_text], "")?
@@ -466,6 +474,10 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
             "Check the canonical task ID, current revision, action scope, requestId, reason and exact user evidence."
         }
         else if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }
+    if current {
+        let advice = tool_feedback(mut streak,req_tool,action,ok,text,std.sys.Clock.now())
+        if advice!="" { text.push("\n$advice") }
+    }
     first(Tx { db },r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),
         'contentItems',json_array(json_object('type','inputText','text',?3))))"#,
         [std.json.encode(frame),"$ok",text],"")?

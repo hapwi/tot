@@ -90,7 +90,11 @@ priv fn take_act(host: Tx, tx: Tx, act: RoomAct) needs { SQLite, std.sys.Fs, std
             turn.told.push(item.run.clone())
             let text = item.text.trim()
             let quiet = text == "" || phrase(text) == "pass" || phrase(text) == "(pass)"
-            if item.status != "completed" { tell_room(host,room.id,"${me.name}'s reply ${if item.status == "failed" { "failed" } else { "was stopped" }}.")? }
+            if item.status == "failed" && scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items
+                WHERE run_id=? AND type='error' AND payload_json->>'$.failure.class'='tool_loop'"#,item.run,"")?=="1" {
+                tell_room(host,room.id,"${me.name} stopped because repeated tool calls made no progress.")?
+            }
+            else if item.status != "completed" { tell_room(host,room.id,"${me.name}'s reply ${if item.status == "failed" { "failed" } else { "was stopped" }}.")? }
             else if !quiet { hear_reply(host,Heard { room: room.clone(), people: people.clone(), me: me.clone(), text, turn: turn.clone() })? }
             else if turn.hop == 0 && turn.member != "tot" && turn.told.len() == 1 && unanswered(host,posts,turn)? {
                 // An empty answer gets one short nudge, never a second copy.

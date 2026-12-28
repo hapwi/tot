@@ -121,8 +121,36 @@ fn named_first(text: str, members: Vec<RoomMember>) -> str {
     id
 }
 
-struct Addressed { ids: Vec<str>, stop: bool, unclear: bool }
-struct GroupAsk { text: str, members: Vec<RoomMember>, project: str, previous: str, replying: str }
+const GROUP_QUESTION_MS: i64 = 30 * 60 * 1000
+
+// Only the latest response from each current member to the latest user post
+// can be waiting for an answer. Reconstruct this from the room after a restart.
+fn room_questions(posts: Vec<GroupPost>, people: Vec<RoomMember>, now: i64) -> Vec<u64> {
+    let request = latest_ask(posts)
+    let questions: Vec<u64> = []
+    if request == "" { return questions }
+    let seen: Vec<str> = []
+    let i = posts.len()
+    while i > 0 {
+        i -= 1
+        let p = posts[i]
+        if p.kind == "user" { break }
+        if p.kind != "bot" || p.request != request || seen.contains(p.author) || find_member(people,p.author).is_none() { continue }
+        seen.push(p.author.clone())
+        let .Some(at) = parse_iso(p.at) else { continue }
+        if at > now || now - at >= GROUP_QUESTION_MS || !p.addressed.is_empty() || p.exchange { continue }
+        let text = prose(p.text).trim()
+        if p.owner {
+            if text.contains("?") || text.contains("？") { questions.push(i) }
+        } else if p.hop == 0 && is_question(text) && !text.contains("@") && named_first(text,people) == "" {
+            questions.push(i)
+        }
+    }
+    questions
+}
+
+struct Addressed { ids: Vec<str>, stop: bool, unclear: bool, inferred: bool = false }
+struct GroupAsk { text: str, members: Vec<RoomMember>, project: str, previous: str, replying: str, waiting: Vec<str> = [] }
 
 fn address(ask: GroupAsk) -> Addressed {
     let all: Vec<str> = Vec.new()
@@ -149,31 +177,13 @@ fn address(ask: GroupAsk) -> Addressed {
     if named != "" { none.ids.push(named); return none }
     let start = unprefixed(plain,"hey|hi|hello")
     for word in ["everyone","team","guys","both of you","you guys","you all"] { if begins(start,word) { none.ids = all; return none } }
+    if !ask.waiting.is_empty() && !is_question(ask.text) && !ask.text.contains("@") {
+        if ask.waiting.len() > 1 { none.unclear = true; return none }
+        none.ids = ask.waiting.clone()
+        none.inferred = true
+        return none
+    }
     let pick = if ask.previous != "" { ask.previous.clone() } else if ask.project != "" { ask.project.clone() } else if has_text(all,"tot") { "tot" } else { all[0].clone() }
     none.ids.push(pick)
     none
-}
-
-priv fn heard(people: Vec<RoomMember>, text: str, previous: str, replying: str) -> str {
-    let got = address(GroupAsk { text: text.clone(), members: people.clone(), project: "web", previous: previous.clone(), replying: replying.clone() })
-    if got.stop { "stop" } else if got.unclear { "unclear" } else { std.text.join(got.ids,",") }
-}
-
-test "group messages reach the people they address" {
-    let people: Vec<RoomMember> = Vec.new()
-    for (id, name, lead) in [("tot","Tot",false),("kim","Kim Lee",false),("kimmy","Kim",false),("web","Website",true)] {
-        people.push(RoomMember { id: id.clone(), name: name.clone(), lead })
-    }
-    for (text, want) in [
-        ("@Kim Lee what do you think?","kimmy_never"),("@Kim, @Website: check this","kimmy,web"),("Can @kim lee check?","kim"),
-        ("@everyone hello","tot,kim,kimmy,web"),("@everyone except @Kim and @Website","tot,kim"),("Ask @Kim, not @Website","kimmy"),
-        ("mail me at a@kim.example","web"),("`@Kim` is a handle","web"),("Kim Lee, can you look?","kim"),("I asked Kim yesterday","web"),
-        ("Hey team, status?","tot,kim,kimmy,web"),("thanks!","_"),("Please stop.","stop"),("ok everyone, stop","stop"),("Don’t reply","_"),
-        ("@Kim no reply needed","_"),("Anyone but not @Kim","unclear"),("What's next?","web"),("@Kimberly hi","web")] {
-        let expected = if want == "_" { "" } else if want == "kimmy_never" { "kim" } else { want.clone() }
-        let got = heard(people,text,"","")
-        if got != expected { std.r#test.fail_msg("$text -> $got, not $expected") }
-    }
-    assert heard(people,"What's next?","kim","") == "kim" && heard(people,"Why?","kim","web") == "web" && heard(people,"@Kim why?","kim","web") == "kimmy"
-    assert is_thanks("@Kim thanks!") && is_follow_up("Does that make sense?") && is_waiting("Waiting for the tests to finish.")
 }

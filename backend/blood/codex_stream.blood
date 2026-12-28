@@ -9,6 +9,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     wire.poll = true
     let next_poll = 0u64
     let interrupt_id = ""
+    let streak = ToolStreak {}
     let steer_id = ""
     let steer_effect = ""
     let tx = Tx { db }
@@ -60,7 +61,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             continue
         }
         if method == "item/tool/call" && frame.get_view("id").is_some() {
-            let response = tool_response(db,plan,started,frame)?
+            let response = tool_response(db,plan,started,frame,mut streak)?
             codex_send(mut child,response,deadline)?
             continue
         }
@@ -70,6 +71,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             transaction(db,true,|mut t: Tx| -> () {
                 finish_steers(t,plan.thread,plan.run,steer_effect,if ok { "succeeded" } else { "failed" },worker_now(t)?)?
             })?
+            if ok { streak = ToolStreak {} }
             steer_id = ""
             continue
         }
