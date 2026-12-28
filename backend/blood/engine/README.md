@@ -36,6 +36,9 @@ against both the host and execution schemas.
 The [host adapter](../database.blood) gives each connection a private
 in-memory store for session data. It mirrors transaction boundaries and
 savepoints there. Local change counters roll back with pager writes.
-Other connections observe committed changes through `PRAGMA data_version`.
+HTTP connections share topic counts for recent committed WAL snapshots.
+Readers match the publication pinned by their transaction. A gap or a write
+from an untracked connection invalidates all topics. Stores without a shared
+WAL still use `PRAGMA data_version`.
 Backups stream committed pages, including WAL contents, to a new private
 file. The host checks the copy before using it.

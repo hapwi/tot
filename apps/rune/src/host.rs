@@ -423,6 +423,9 @@ impl Channel {
 #[derive(Deserialize, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    // The startup cache omits finished workers, so it cannot resume this revision.
+    #[serde(default, skip_serializing)]
+    pub(crate) worker_revision: Option<String>,
     #[serde(default, skip_serializing)]
     pub(crate) pull_events: Vec<crate::workspace_view::review::PullEvent>,
     pub environment_id: Option<String>,
@@ -454,6 +457,15 @@ pub struct Catalog {
     /// Group chats: the user, Tot, personas and project bots in one room.
     #[serde(default)]
     pub groups: Vec<GroupRoom>,
+}
+
+impl Catalog {
+    pub(crate) fn resumable_worker_revision(&self) -> Option<&str> {
+        let revision = self.worker_revision.as_deref()?;
+        (self.environment_id.is_some() && self.activity_workers_current == Some(true)
+            && revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.project_bots.iter().all(|p| p.settled_workers.is_some())).then_some(revision)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -1216,15 +1228,19 @@ impl Host {
         Err("The host did not confirm the pin change.".into())
     }
     pub fn catalog(&self, in_flight: bool, settled_project: Option<&str>) -> Result<Catalog, String> {
-        self.read_catalog(in_flight, settled_project, false)
+        self.read_catalog(in_flight, settled_project, false, None)
     }
 
-    pub(crate) fn read_catalog(&self, in_flight: bool, settled_project: Option<&str>, startup: bool) -> Result<Catalog, String> {
+    pub(crate) fn read_catalog(&self, in_flight: bool, settled_project: Option<&str>, startup: bool,
+        worker_revision: Option<&str>) -> Result<Catalog, String> {
         let mut url = self.origin.join("/api/act-as").unwrap();
         if in_flight { url.query_pairs_mut().append_pair("inFlight", "1"); }
         if let Some(project) = settled_project { url.query_pairs_mut().append_pair("settledProject", project); }
         let mut request = self.client.get(url);
         if startup { request = request.header("x-tot-startup", "1"); }
+        else if let Some(revision) = worker_revision {
+            request = request.header("x-tot-worker-revision", revision);
+        }
         let mut catalog: Catalog = self.execute(request)?;
         self.window.inline_registration.store(catalog.inline_chat_window, std::sync::atomic::Ordering::Relaxed);
         for channel in &mut catalog.project_bots {
@@ -1696,6 +1712,23 @@ mod tests {
         net::TcpListener,
         thread,
     };
+    #[test]
+    fn quiet_hosts_resume_only_complete_worker_history_held_in_memory() {
+        let revision = "a".repeat(64);
+        let mut catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "environmentId":"env", "activityWorkersCurrent":true, "workerRevision":revision,
+            "projectBots":[{"name":"Notes","id":"notes","settledWorkers":[]}]
+        })).unwrap();
+        assert_eq!(catalog.resumable_worker_revision(), Some(revision.as_str()));
+        let saved = serde_json::to_value(&catalog).unwrap();
+        assert!(saved.get("workerRevision").is_none());
+        catalog.project_bots[0].settled_workers = None;
+        assert_eq!(catalog.resumable_worker_revision(), None);
+        catalog.project_bots[0].settled_workers = Some(Vec::new());
+        catalog.activity_workers_current = Some(false);
+        assert_eq!(catalog.resumable_worker_revision(), None);
+    }
+
     #[test]
     fn in_flight_legacy_attention_falls_back_without_requesting_settled_workers() {
         for unsupported in ["403 Forbidden", "404 Not Found"] {

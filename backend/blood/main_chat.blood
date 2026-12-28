@@ -16,7 +16,11 @@ fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fail
     let runtime = stored_json(host,"chat-t3-runtime")?
     if env == "" || attr(runtime,"environmentId") != env { return "" }
     let session = setting(host,"chat-session:$id","null")?
-    first(tx,r#"SELECT ?1 FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
+    // Resolve the selected thread by its primary key before joining the
+    // ownership and provider records. All identity checks still run below.
+    first(tx,r#"WITH selected AS (
+            SELECT * FROM orchestration_v2_projection_threads WHERE thread_id=?9
+        ) SELECT ?1 FROM tot_chat_origin o JOIN selected t USING(thread_id)
         JOIN projection_projects p USING(project_id) JOIN tot_environment e ON e.id=o.environment_id
         WHERE o.session_id=?2 AND o.environment_id=?3 AND o.epoch=?1->>'epoch' AND o.session_id=?1->>'id'
           AND o.thread_id=?1->>'threadId' AND t.project_id=?1->>'projectId' AND o.environment_id=?1->>'environmentId'
@@ -43,7 +47,7 @@ fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fail
           AND t.project_id='tot-chat-project:'||?3 AND t.thread_id='tot-chat:'||?2
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
           AND ?6->>'phase'='active' AND ?6->>'epoch'=o.epoch AND ?6->>'$.to.threadId'=o.thread_id"#,
-        [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?,if reselect { "yes" } else { "no" }],"")?
+        [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?,if reselect { "yes" } else { "no" },"tot-chat:$id"],"")?
 }
 
 fn settled_chat_page(db: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> Option<http.Response>

@@ -2,12 +2,91 @@ namespace tot
 
 struct LiveChanges { main: str, projects: str, activity: str, pulls: str, terminals: str, updates: u64 }
 
-// Local changes carry topic counts. A different connection's commit has no
-// local row information, so invalidate all topics on a new data version.
+// A host shares topic counts across its runtime connections. Only narrow
+// notifications when we can account for the exact WAL publication read by
+// the subscriber. A gap, concurrent publication or external writer falls back
+// to refreshing every topic, as does a connection without a shared WAL.
+@derive(Copy)
+struct Publication { token: bsqlite.Published, counts: bsqlite.ChangeCounts }
+
+struct HostChanges {
+    published: Option<bsqlite.Published> = .None, gaps: u64 = 0,
+    counts: bsqlite.ChangeCounts = bsqlite.NO_CHANGES,
+    recent: Vec<Publication>, cursor: u64 = 0,
+    sidebar: Option<Sidebar> = .None, empty_flight: Option<EmptyFlight> = .None
+}
+
+// Look up a derived read only after guard() and channel_environment() have
+// established access and pinned this request's snapshot. Never reuse a result
+// from an import, an untracked connection, or another host instance.
+@derive(Copy, Eq)
+struct ViewVersion { gaps: u64, changes: u64 }
+
+fn view_version(tx: Tx) -> Option<ViewVersion> needs { SQLite } {
+    let .Some(counts)=SQLite.changes(tx.db) else { return .None }
+    let .Some(gaps)=counts.revision else { return .None }
+    .Some(ViewVersion { gaps, changes: counts.views })
+}
+
+// The reader can pin a snapshot just before a burst of newer commits.
+// Return the counts for that snapshot without moving the writer back.
+priv fn remember(mut shared: HostChanges, token: bsqlite.Published) {
+    shared.published=.Some(token)
+    shared.counts.revision=.Some(shared.gaps)
+    let row=Publication { token, counts: shared.counts }
+    if shared.recent.len()<32 { shared.recent.push(row) }
+    else { shared.recent[shared.cursor]=row }
+    shared.cursor=(shared.cursor+1)%32
+}
+
+priv fn publish_changes(state: std.sync.Shared<std.sync.Mutex<HostChanges>>, db: u64) {
+    let .Some(write) = bsqlite.take_committed_changes(db) else { return }
+    std.sync.Shared.with_mutex(state,|mut shared: HostChanges| {
+        if write.before==.Some(write.after) && shared.published==write.before { return }
+        if write.before is .Some(before) && shared.published==write.before &&
+            write.after.change==before.change.wrapping_add(1) {
+            shared.counts.chat+=write.counts.chat
+            shared.counts.projects+=write.counts.projects
+            shared.counts.activity+=write.counts.activity
+            shared.counts.pulls+=write.counts.pulls
+            shared.counts.terminals+=write.counts.terminals
+            shared.counts.updates+=write.counts.updates
+            shared.counts.views+=write.counts.views
+        } else { shared.gaps+=1 }
+        remember(mut shared,write.after)
+    })
+}
+
+layer SQLite.Live(state: std.sync.Shared<std.sync.Mutex<HostChanges>>): SQLite needs { SQLite } {
+    fn exec(db: u64, sql: str) -> i32 {
+        let code=SQLite.exec(db,sql)
+        publish_changes(state,db)
+        code
+    }
+    fn finish(stmt: u64) -> i32 {
+        let db=bsqlite.statement_database(stmt)
+        let code=SQLite.finish(stmt)
+        if db!=0 { publish_changes(state,db) }
+        code
+    }
+    fn changes(db: u64) -> Option<bsqlite.ChangeCounts> {
+        let .Some(token)=bsqlite.runtime_publication(db) else { return SQLite.changes(db) }
+        .Some(std.sync.Shared.with_mutex(state,|mut shared: HostChanges| {
+            if shared.published==.Some(token) { return shared.counts }
+            for row in shared.recent { if row.token==token { return row.counts } }
+            shared.gaps+=1
+            remember(mut shared,token)
+            shared.counts
+        }))
+    }
+    ..
+}
+
 fn live_changes(tx: Tx) -> LiveChanges needs { SQLite } fails { DbError } {
-    let version = first(tx,"PRAGMA data_version",[],"")?
+    let local_version = first(tx,"PRAGMA data_version",[],"")?
     let .Some(c) = SQLite.changes(tx.db) else { fail DbError { code: 5 } }
     let .Some(local) = SQLite.changes(session_store(tx)?.db) else { fail DbError { code: 5 } }
+    let version = match c.revision { .Some(gaps) => "host-$gaps", .None => local_version }
     LiveChanges { main: "$version.${c.chat}", projects: "$version.${c.projects}",
         activity: "$version.${c.activity}:${local.activity}", pulls: "$version.${c.pulls}", terminals: "${c.terminals}", updates: c.updates }
 }

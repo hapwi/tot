@@ -170,8 +170,9 @@ fn group_people(host: Tx, tx: Tx) -> Vec<RoomMember> needs { SQLite, std.sys.Fs 
     for p in personas()? { out.push(RoomMember { id: p.id.clone(), name: p.name.clone(), lead: false }) }
     let env = channel_environment(host,tx)?
     if env != "" {
-        let rows = statement(host,r#"SELECT p.value->>'id',p.value->>'title' FROM settings s,json_each(s.value,'$.projects') p
-            WHERE s.key='discovery' AND s.value->>'environmentId'=?1 AND p.value->>'id'!=?2 AND p.value->>'id'!='tot-chat-project:'||?1"#,[env.clone(),WORKSPACE])?
+        let rows = statement(host,r#"SELECT p.value->>'id',p.value->>'title'
+            FROM json_each((SELECT value FROM settings WHERE key='discovery' AND value->>'environmentId'=?1),'$.projects') p
+            WHERE p.value->>'id'!=?2 AND p.value->>'id'!='tot-chat-project:'||?1"#,[env.clone(),WORKSPACE])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? { out.push(RoomMember { id: bot_id(host,env,column(rows,0)?)?, name: column(rows,1)?, lead: true }) }
     }

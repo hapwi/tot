@@ -47,6 +47,65 @@ test "live changes track local writes by topic and discard rolled back changes" 
     }
 }
 
+test "live host routes committed worker changes to their topics and recovers from gaps" {
+    let changes=std.sync.Shared.new_mutex(HostChanges { recent: [] })
+    defer std.sync.Shared.release_mutex(move changes)
+    provide { std.sys.Host, SQLite.Blood, SQLite.Live(changes), std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live-host", |dir: str| -> () {
+            let file="$dir/tot.db"
+            let other=SQLite.open(file)
+            assert other!=0
+            defer { let _=SQLite.close(other) }
+            initialize(other)?
+            init_windows(Tx { db: other })?
+            let reader=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            let worker=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            assert reader!=0 && worker!=0
+            defer { let _=SQLite.close(worker); let _=SQLite.close(reader) }
+            assert bsqlite.watch_changes(reader).is_some() && bsqlite.watch_changes(worker).is_some()
+            let tx=Tx { db: reader }
+            let writer=Tx { db: worker }
+            let start=live_changes(tx)?
+            let quiet=view_version(tx)
+            assert quiet.is_some()
+            run_sql(writer,"INSERT INTO tot_windows VALUES('c','device','env','window','token',1,'{}')",[])?
+            assert live_changes(tx)?.projects==start.projects && view_version(tx)==quiet
+            run_sql(writer,"BEGIN",[])?
+            run_sql(writer,"SAVEPOINT edit",[])?
+            save_setting(writer,"project-pins:env","[]")?
+            run_sql(writer,"ROLLBACK TO edit",[])?
+            run_sql(writer,"RELEASE edit",[])?
+            run_sql(writer,"INSERT INTO messages VALUES('msg','project','user','hello',NULL,'now')",[])?
+            assert live_changes(tx)?.main==start.main
+            run_sql(writer,"COMMIT",[])?
+            let message=live_changes(tx)?
+            assert message.main!=start.main && message.projects==start.projects && message.activity==start.activity
+            assert view_version(tx)!=quiet
+            let saved=view_version(tx)
+            run_sql(writer,"UPDATE messages SET text=text",[])?
+            assert live_changes(tx)?.main==message.main && view_version(tx)==saved
+            run_sql(tx,"BEGIN",[])?
+            assert live_changes(tx)?.main==message.main
+            save_setting(writer,"review-decisions","{}")?
+            save_setting(writer,"review-filter","{}")?
+            assert live_changes(tx)?.pulls==message.pulls
+            run_sql(tx,"COMMIT",[])?
+            let review=live_changes(tx)?
+            assert review.pulls!=message.pulls && review.projects==message.projects && review.main==message.main
+            let version=view_version(tx)
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"project-pins:env","[]")?
+            run_sql(writer,"ROLLBACK",[])?
+            assert live_changes(tx)?.projects==review.projects && view_version(tx)==version
+            save_setting(Tx { db: other },"project-pins:env","[]")?
+            let unknown=live_changes(tx)?
+            assert unknown.projects!=review.projects && unknown.main!=review.main
+            assert view_version(tx)!=version
+            assert live_changes(tx)?.projects==unknown.projects
+        })?
+    }
+}
+
 test "live changes observe other connections only after the shared database commits" {
     provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-live", |dir: str| -> () {

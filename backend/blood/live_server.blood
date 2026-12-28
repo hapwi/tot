@@ -303,8 +303,7 @@ priv fn valid_reader(host: Tx, reader: Reader, instance: str, now: i64) -> bool
 }
 
 priv struct Topics { main: bool, projects: bool, activity: bool, pulls: bool }
-priv fn updates(tx: Tx, mut reader: Reader, mut frames: std.bytes.Bytes, topics: Topics, rev: u64, content: str)
-    needs { SQLite } fails { DbError } {
+priv fn updates(reader: Reader, mut frames: std.bytes.Bytes, topics: Topics, rev: u64) {
     if reader.thread=="" {
         if reader.chat {
             if topics.activity { http.sse_event(mut frames,"","","activity") }
@@ -322,7 +321,6 @@ priv fn updates(tx: Tx, mut reader: Reader, mut frames: std.bytes.Bytes, topics:
             http.sse_event(mut frames,"change","",change_frame(rev,names))
         }
     }
-    send_content(tx,mut frames,mut reader,content)?
 }
 
 priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport, mut subs: Subscribers,
@@ -360,12 +358,14 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
                         return true
                     }
                     if changed {
-                        let content = live_content(h,t,reader)?
-                        if reader.thread!="" && content=="" { return false }
+                        let refresh = topics.main || topics.projects || topics.activity
+                        let content = if refresh { live_content(h,t,reader)? } else { "" }
+                        if refresh && reader.thread!="" && content=="" { return false }
                         if topics.main && reader.user_cursor!="" {
                             reader.user_cursor = live_user_messages(h,reader.user_cursor,mut frames)?
                         }
-                        updates(t,mut reader,mut frames,topics,subs.revision,content)?
+                        updates(reader,mut frames,topics,subs.revision)
+                        if refresh { send_content(t,mut frames,mut reader,content)? }
                     }
                     if host_update { send_host_update(h,mut frames,mut reader,release,hostname,wall)? }
                     if terminals { send_terminals(h,t,mut frames,mut reader)? }

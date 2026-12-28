@@ -114,12 +114,31 @@ fn flight_action(host: Tx, items: str, env: str, action: str, id: str, revision:
     http.Response.json(200,done)
 }
 
-fn flight_http(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+struct EmptyFlight { version: ViewVersion, env: str, page: str }
+
+fn flight_http(host: Tx, tx: Tx, req: http.Request, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
+    -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let env = channel_environment(host,tx)?
-    let routes = flight_routes(host,channel_entries(host,tx,env)?)?
+    // Keep only an empty GET result. Actions always rebuild the current
+    // task evidence and check the supplied revision under the write lock.
     if req.method() == .Get {
-        return http.Response.json(200,std.json.decode<std.json.Value>(flight_snapshot(host,tx,env,routes)?)?)
+        let version=view_version(tx)
+        let cached=std.sync.Shared.with_mutex(state,|mut shared: HostChanges| -> str {
+            if shared.empty_flight is .Some(row) && version==.Some(row.version) && row.env==env { return row.page.clone() }
+            ""
+        })
+        if cached!="" { return http.Response.json(200,std.json.decode<std.json.Value>(cached)?) }
+        let routes=flight_routes(host,channel_entries(host,tx,env)?)?
+        let page=flight_snapshot(host,tx,env,routes)?
+        let data=std.json.decode<std.json.Value>(page)?
+        if version is .Some(v) && (try data.get("items")) is .Ok(items) && items.len()==0 {
+            std.sync.Shared.with_mutex(state,|mut shared: HostChanges| {
+                shared.empty_flight=.Some(EmptyFlight { version:v, env:env.clone(), page:page.clone() })
+            })
+        }
+        return http.Response.json(200,data)
     }
+    let routes = flight_routes(host,channel_entries(host,tx,env)?)?
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
     let action = field(doc.root(),"action")
     let id = field(doc.root(),"id")

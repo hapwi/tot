@@ -32,8 +32,9 @@ priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str) -> 
             WHERE q.thread_id=?1 AND q.status='queued') THEN 'true' ELSE 'false' END),
           'lastActivityAtMs',coalesce((SELECT CAST(round(unixepoch(max(updated_at),'subsec')*1000) AS INTEGER)
             FROM orchestration_v2_projection_messages WHERE thread_id=?1),0))
-        FROM orchestration_v2_projection_threads t LEFT JOIN active a ON true
-        WHERE t.thread_id=?1 AND t.project_id=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,
+        FROM (SELECT thread_id FROM orchestration_v2_projection_threads
+            WHERE thread_id=?1 AND project_id=?2 AND deleted_at IS NULL AND archived_at IS NULL) t
+        LEFT JOIN active a ON true"#,
         [thread,project.clone(),bot.clone(),env.clone()],"{}")?
 }
 
@@ -86,23 +87,52 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
     std.json.encode(entries)
 }
 
-fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
-    let env = channel_environment(host,tx)?
+struct Sidebar {
+    version: Option<ViewVersion>, env: str, entries: str, inventory: str, compact: str, revision: str, positions: str
+}
+
+priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
+    -> Sidebar needs { SQLite } fails { DbError, std.json.Bad } {
+    let version=view_version(tx)
+    if version.is_some() {
+        let saved=std.sync.Shared.with_mutex(state,|mut shared: HostChanges| -> Option<Sidebar> {
+            if shared.sidebar is .Some(row) && row.version==version && row.env==env { return .Some(row.clone()) }
+            .None
+        })
+        if saved is .Some(row) { return row.clone() }
+    }
     let entries = channel_entries(host,tx,env)?
     let main = chat_owner(host,tx)?
     let root = if main == "" { "" } else { scalar(host,"SELECT ?->>'threadId'",main,"")? }
     let inventory = channel_workers(host,tx,env,entries,root)?
+    let compact=scalar(host,r#"SELECT json_set(?1,'$.projectBots',json((SELECT
+        json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?1,'$.projectBots'))))"#,inventory,"")?
+    let row=Sidebar { version, env: env.clone(), entries, revision: digest("$env\n$inventory"), inventory, compact,
+        positions: chat_positions(host,"null",1,true)? }
+    if version.is_some() {
+        std.sync.Shared.with_mutex(state,|mut shared: HostChanges| { shared.sidebar=.Some(row.clone()) })
+    }
+    row
+}
+
+fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, known: str,
+    state: std.sync.Shared<std.sync.Mutex<HostChanges>>) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
+    let env = channel_environment(host,tx)?
+    let snapshot=sidebar_snapshot(host,tx,env,state)?
+    // Only omit finished workers when the desktop still has this exact
+    // inventory. Personas, groups and server time are read afresh.
+    let inventory=if !startup && known==snapshot.revision { snapshot.compact.clone() } else { snapshot.inventory.clone() }
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',(SELECT id FROM messages WHERE rowid=?6->>0),
+        '$.latestReplyId',(SELECT id FROM messages WHERE rowid=?6->>0),'$.workerRevision',?7,
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4),'$.groups',json(?5))"#,
-        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?),chat_positions(host,"null",1,true)?],"")?
+        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?),snapshot.positions.clone(),snapshot.revision.clone()],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }
     if flight {
-        let items = flight_items(host,tx,env,flight_routes(host,entries)?,false)?
+        let items = flight_items(host,tx,env,flight_routes(host,snapshot.entries)?,false)?
         page = first(host,"SELECT json_set(?,'$.unfinishedWork',json(?))",[page,items],"")?
     }
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
@@ -137,10 +167,10 @@ fn mark_channel_read(host: Tx, tx: Tx, req: http.Request) -> http.Response needs
 // registered project. Descendants of a project lead must stay in its project.
 priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, compact: bool=false) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
-    let hidden = scalar(host,r#"SELECT json_group_array(thread) FROM (
+    let hidden = first(host,r#"SELECT json_group_array(thread) FROM (
         SELECT thread_id thread FROM coordinators WHERE thread_id IS NOT NULL
-        UNION SELECT substr(key,length(?1)+1) FROM settings WHERE substr(key,1,length(?1))=?1
-            AND value NOT IN ('false','null','0'))"#,"dismissed-worker:$env:","[]")?
+        UNION SELECT substr(key,length(?1)+1) FROM settings WHERE key>=?1 AND key<?2
+            AND value NOT IN ('false','null','0'))"#,["dismissed-worker:$env:","dismissed-worker:$env;"],"[]")?
     let tree = r#"WITH RECURSIVE
         bots AS (SELECT value bot,value->>'threadId' lead,value->>'projectId' project FROM json_each(?1)),
         children AS (

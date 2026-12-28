@@ -732,8 +732,11 @@ impl State {
         // Ask for one desktop snapshot. Older hosts ignore the header and catch up
         // on the next refresh without delaying the first live catalog.
         let startup = !self.embedded && (!self.catalog_loaded || self.catalog.waiting_for_workers || self.catalog_error.is_some());
-        // Subsequent reads return finished workers for the requested project only. Refresh other
-        // histories when their worker inventory or project activity changes.
+        // Older hosts may return just the requested project's finished workers.
+        // Only resume a revision if its entire history is still in memory.
+        let revision = if self.embedded || startup { None } else {
+            self.catalog.resumable_worker_revision().map(str::to_owned)
+        };
         let history = (!self.embedded && !startup).then(|| {
             self.catalog.project_bots.iter().map(|p| {
                 (p.id.clone(), (p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
@@ -741,7 +744,7 @@ impl State {
             }).collect::<std::collections::HashMap<_, _>>()
         });
         self.refresh.request(move || {
-            let mut catalog = host.read_catalog(false, settled_project.as_deref(), startup)?;
+            let mut catalog = host.read_catalog(false, settled_project.as_deref(), startup, revision.as_deref())?;
             if let Some(history) = history && catalog.activity_workers_current == Some(true) {
                 for project in &mut catalog.project_bots {
                     if project.settled_workers.is_some() || project.thread_id.is_none() { continue; }

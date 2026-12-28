@@ -19,14 +19,15 @@ priv fn review_workers(tx: Tx) -> str needs { SQLite } fails { DbError } {
 priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_each(coalesce((SELECT value FROM settings WHERE key='review-decisions'),'{}'))),
     helpers AS (SELECT p.key,w.value->>'thread' AS thread FROM tot_review_pulls p JOIN json_each(?1) w
         ON w.value->>'key'=p.key OR (w.value->>'branch'=p.data->>'headBranch' AND w.value->>'project'=p.project_id)),
-    tasks AS (SELECT p.key,l.value->>'taskId' AS task,l.value->>'linkedAt' AS at FROM tot_review_pulls p,settings s,json_each(s.value) l
-          WHERE s.key='task-pr-links' AND lower(l.value->>'prId')=p.key
-        UNION ALL SELECT h.key,substr(s.key,9),'' FROM helpers h,settings s,json_each(s.value) w
-          WHERE s.key GLOB 'workers:*' AND w.value->>'threadId'=h.thread),
-    proofs AS (SELECT p.key,s.value AS record FROM settings s JOIN tot_review_pulls p ON lower(s.value->>'pullRequest')=p.key
-        WHERE s.key GLOB 'proof-attachment:*'
-        UNION ALL SELECT t.key,s.value FROM settings s JOIN tasks t ON t.task=s.value->>'taskId'
-        WHERE s.key GLOB 'proof-attachment:*' AND coalesce(s.value->>'pullRequest','')=''),
+    assignments AS (SELECT key,value FROM settings WHERE key>='workers:' AND key<'workers;'),
+    tasks AS (SELECT p.key,l.value->>'taskId' AS task,l.value->>'linkedAt' AS at FROM tot_review_pulls p,
+          json_each((SELECT value FROM settings WHERE key='task-pr-links')) l WHERE lower(l.value->>'prId')=p.key
+        UNION ALL SELECT h.key,substr(s.key,9),'' FROM helpers h,assignments s,json_each(s.value) w
+          WHERE w.value->>'threadId'=h.thread),
+    attachments AS (SELECT value FROM settings WHERE key>='proof-attachment:' AND key<'proof-attachment;'),
+    proofs AS (SELECT p.key,s.value AS record FROM attachments s JOIN tot_review_pulls p ON lower(s.value->>'pullRequest')=p.key
+        UNION ALL SELECT t.key,s.value FROM attachments s JOIN tasks t ON t.task=s.value->>'taskId'
+        WHERE coalesce(s.value->>'pullRequest','')=''),
     files AS (SELECT key,id,max(at) AS at,file FROM (SELECT p.key,(f.value->>'sha256')||'.'||lower(replace(f.value->>'name',rtrim(f.value->>'name',replace(f.value->>'name','.','')),'')) AS id,
           p.record->>'recordedAt' AS at,f.value AS file FROM proofs p,json_each(p.record,'$.files') f) GROUP BY key,id),
     judged AS (SELECT p.*,d.d,CASE WHEN p.data->>'state'!='open' THEN p.data->>'state'
@@ -52,11 +53,13 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
 // key by index. Calling json_array in the join loads the entire settings table.
 priv const REVIEW_EVENTS: str = r#"event_projects AS (SELECT value AS project,json_array(?4,value) AS suffix FROM json_each(?3)),
     events AS (SELECT p.project,e.value AS event FROM event_projects p JOIN settings s ON s.key='pull-events:'||p.suffix,json_each(s.value,'$.events') e),
-    shared AS (SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(?1) w WHERE w.value->>'project'=project AND (w.value->>'key'=event->>'key'
-          OR w.value->>'branch'=(SELECT data->>'headBranch' FROM tot_review_pulls WHERE key=event->>'key')))
-        THEN json_set(event,'$.threadIds',json((SELECT json_group_array(thread ORDER BY thread) FROM (SELECT DISTINCT w.value->>'thread' AS thread FROM json_each(?1) w WHERE w.value->>'project'=project AND (w.value->>'key'=event->>'key'
-          OR w.value->>'branch'=(SELECT data->>'headBranch' FROM tot_review_pulls WHERE key=event->>'key'))))))
-        ELSE event END AS event FROM events)"#
+    event_workers AS (SELECT value->>'project' project,value->>'thread' thread,value->>'key' link,value->>'branch' branch FROM json_each(?1)),
+    event_links AS (SELECT project,link,json_group_array(thread ORDER BY thread) threads FROM (
+        SELECT project,link,thread FROM event_workers WHERE link IS NOT NULL
+        UNION SELECT w.project,p.key,w.thread FROM event_workers w JOIN tot_review_pulls p ON w.branch=p.data->>'headBranch'
+    ) GROUP BY project,link),
+    shared AS (SELECT CASE WHEN l.threads IS NULL THEN e.event ELSE json_set(e.event,'$.threadIds',json(l.threads)) END AS event
+        FROM events e LEFT JOIN event_links l ON l.project=e.project AND l.link=e.event->>'key')"#
 
 // The saved timeline, without asking either forge.
 fn saved_pull_events(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
