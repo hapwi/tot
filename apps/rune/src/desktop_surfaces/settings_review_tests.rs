@@ -137,6 +137,9 @@ pub(super) fn open(size: (f32, f32), dark: bool, scopes: &[&str]) -> Runtime<Sta
     for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
     rt.set_font_families("Inter", "OpenMono");
     settle(&mut rt);
+    // The orb paints at the size it is shown, as its poll does in the app.
+    rt.update(|s, _| { s.orb.poll(0., &crate::orb::OrbEvidence::default(), false, 1.); });
+    settle(&mut rt);
     rt
 }
 
@@ -176,12 +179,10 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
             scope.spawn(move || {
                 let mut rt = open((width as f32, height as f32), dark, FULL_CONTROL_SCOPES);
                 let mut camera = Camera::new(width, height);
-                if width < 740 {
-                    rt.update(|s, _| s.surfaces.settings_directory_open = true);
-                    settle(&mut rt);
-                    camera.shoot(&mut rt, &format!("{width}-directory"));
-                    rt.update(|s, _| s.surfaces.settings_directory_open = false);
-                }
+                rt.update(|s, _| s.surfaces.settings_directory_open = true);
+                settle(&mut rt);
+                camera.shoot(&mut rt, &format!("{width}-directory"));
+                rt.update(|s, _| s.surfaces.settings_directory_open = false);
                 for &tab in SettingsTab::ALL {
                     rt.update(|s, tx| {
                         tx.instant();
@@ -193,7 +194,7 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                     let elements = rt.elements();
                     let frame = elements.iter().find(|e| e.key.as_deref() == Some("settings-workspace")).unwrap().rect;
                     for e in elements.iter().filter(|e| !e.exiting && !e.inert
-                        && matches!(e.role, "button" | "switch" | "radio" | "textbox" | "link" | "tab")) {
+                        && matches!(e.role, "button" | "switch" | "radio" | "textbox" | "link" | "tab" | "option")) {
                         assert!(e.rect[0] >= frame[0] && e.rect[0] + e.rect[2] <= frame[0] + frame[2] + 1.,
                             "{width} {tab:?}: {:?} leaves the page at {:?}", e.key, e.rect);
                         assert!(e.label.as_deref().is_some_and(|label| !label.trim().is_empty()),

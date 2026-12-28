@@ -86,10 +86,11 @@ struct SettingsView: View {
             .init("Workflows", "arrow.triangle.branch", "shortcuts", .workflows),
             .init("Web browser", "safari", "websites sign in", .browser)]),
         .init(id: "workspace", title: "Workspace", rows: [
-            .init(.projects, "repositories folders import"),
+            .init(.projects, "repositories folders import")]),
+        .init(id: "system", title: "System", rows: [
             .init(.devices, "computers pair device network tailscale"),
-            .init("Connection & access", "lock.shield", "pair pairing link permissions disconnect status", .connection)]),
-        .init(id: "updates", rows: [.init(.updates, "version release notes")])
+            .init("Connection & access", "lock.shield", "pair pairing link permissions disconnect status", .connection),
+            .init(.updates, "version release notes")])
     ]
 
     @ViewBuilder private func row(_ item: Item) -> some View {

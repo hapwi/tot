@@ -31,10 +31,10 @@ pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
         .border(1., hairline(c))
 }
 
-/// A text field's inset: the well's bevel, lifted toward the card so fields inside a card read
-/// as gently recessed rather than as black holes.
+/// A text field: gently recessed in dark themes, and paper-white in light ones so it never
+/// looks disabled.
 pub fn field_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    let fill = field_fill(c);
+    let fill = if c.dark { field_fill(c) } else { c.panel.mix(Color::WHITE, 0.6) };
     node.fill(fill).radius(radius).continuous_corners().border(1., hairline(c))
         .hover_fill(fill.mix(c.hover, 0.5))
 }
@@ -64,64 +64,89 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
         .shadow(1., 2., c.shadow.alpha(shadow_alpha))
 }
 
-/// Keep grouped preferences quieter than controls raised above them.
-pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(c.settings_group_fill())
-        .radius(radius).continuous_corners()
-        .border(1., hairline(c))
+/// A soft sheet for an open editor or a decision. Ordinary rows are never boxed.
+pub fn settings_sheet(node: El, c: &ThemeColors, radius: f32) -> El {
+    node.fill(c.settings_group_fill()).radius(radius).continuous_corners()
 }
 
-pub const SETTINGS_HEADING: TextStyle = TextStyle::new(14., 600.).lh(20.);
+pub const SETTINGS_HEADING: TextStyle = TextStyle::new(17., 600.).lh(24.);
+/// Settings pages read at a larger size than the panels and pickers around them.
+pub const SETTINGS_LABEL: TextStyle = TextStyle::new(14.5, 500.).lh(20.);
+pub const SETTINGS_LABEL_STRONG: TextStyle = TextStyle::new(14.5, 600.).lh(20.);
+pub const SETTINGS_BODY: TextStyle = TextStyle::new(14.5, 400.).lh(21.);
+pub const SETTINGS_NOTE: TextStyle = TextStyle::new(13., 400.).lh(18.);
+pub const SETTINGS_NOTE_ON: TextStyle = TextStyle::new(13., 600.).lh(18.);
 
-/// Every Settings row, heading and note shares this inset, so text lines up down the page.
-pub const ROW_X: f32 = 16.;
-pub const ROW_Y: f32 = 12.;
-pub const SETTINGS_RADIUS: f32 = 12.;
+/// Rows sit straight on the page, so only their height is padded.
+pub const ROW_Y: f32 = 15.;
+/// The inset of an open editor or decision, the only panels on a Settings page.
+pub const SHEET_PAD: f32 = 18.;
+pub const SETTINGS_RADIUS: f32 = 14.;
 
-/// The line between two rows of a settings card.
+/// The action color, moved toward the ink until an icon in it stands out from the panel.
+pub fn readable_accent(c: &ThemeColors) -> Color {
+    (0..=10).map(|step| c.action.mix(c.text, step as f32 / 10.))
+        .find(|tint| contrast(c.panel, *tint) >= 3.).unwrap_or(c.text)
+}
+
+/// A short state beside a name: tinted, with no outline.
+pub fn state_pill(label_text: &str, bg: Color, tone: Color) -> El {
+    row().min_h(20.).px(8.).py(2.).shrink().min_w(0.).center().radius(10.).fill(bg)
+        .child(txt(label_text, TextStyle::new(11.5, 500.).lh(16.), readable_ink(bg, tone)).shrink().min_w(0.).truncate().help(label_text))
+}
+
+/// The line between two rows of a settings list.
 pub fn row_line(c: &ThemeColors) -> Color {
     c.text.alpha(if c.dark { 0.08 } else { 0.09 })
 }
 
-/// One padded row of a [`settings_card`].
-pub fn card_row(content: El) -> El {
-    col().w_full().px(ROW_X).py(ROW_Y).child(content)
+/// The rounded tile behind a mark that leads a row.
+pub fn row_tile(mark: El, c: &ThemeColors) -> El {
+    el().size(38., 38.).radius(10.).continuous_corners().fill(c.settings_group_fill()).center().child(mark)
 }
 
-/// One card of related rows, divided edge to edge. Rows bring their own [`card_row`] padding.
-pub fn settings_card(rows: impl IntoIterator<Item = El>, c: &ThemeColors) -> El {
-    let list = rows.into_iter().enumerate().fold(col().w_full(), |list, (index, item)| {
+/// One padded row of a [`settings_list`].
+pub fn list_row(content: El) -> El {
+    col().w_full().py(ROW_Y).child(content)
+}
+
+/// Related rows straight on the page, divided by hairlines. Rows bring their own [`list_row`]
+/// padding.
+pub fn settings_list(rows: impl IntoIterator<Item = El>, c: &ThemeColors) -> El {
+    rows.into_iter().enumerate().fold(col().w_full(), |list, (index, item)| {
         list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], row_line(c)) } else { item })
-    });
-    settings_group(list, c, SETTINGS_RADIUS)
+    })
 }
 
 /// A titled block of a Settings page: heading, an optional note for what the rows can't say,
 /// and page-level actions at the trailing edge.
 pub fn settings_section(title: &str, note: Option<&str>, action: Option<El>, body: El, c: &ThemeColors) -> El {
-    col().w_full().gap(8.).child(section_heading(title, note, action, c)).child(body)
+    col().w_full().gap(4.).child(section_heading(title, note, action, c)).child(body)
 }
 
 pub fn section_heading(title: &str, note: Option<&str>, action: Option<El>, c: &ThemeColors) -> El {
     heading_row(col().grow(1.).min_w(150.).gap(2.)
         .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).w_full().wrap())
-        .children(note.map(|copy| txt(copy, META, c.secondary).w_full().wrap())), action)
+        .children(note.map(|copy| txt(copy, SETTINGS_NOTE, c.secondary).w_full().wrap())), action)
 }
 
 /// A page whose title already names its only list needs just a note and its actions.
 pub fn page_toolbar(note: &str, actions: El, c: &ThemeColors) -> El {
-    heading_row(txt(note, META, c.secondary).grow(1.).min_w(150.).wrap().role("status"), Some(actions))
+    heading_row(txt(note, SETTINGS_BODY, c.secondary).grow(1.).min_w(150.).wrap().role("status"), Some(actions)).mb(TOOLBAR_LIFT)
 }
+
+/// Pulls the list a toolbar controls up under it, against the wider gap between sections.
+pub const TOOLBAR_LIFT: f32 = -28.;
 
 fn heading_row(copy: El, action: Option<El>) -> El {
-    row().w_full().px(ROW_X).gap(12.).items_center().flex_wrap().child(copy).children(action)
+    row().w_full().gap(12.).items_center().flex_wrap().child(copy).children(action)
 }
 
-/// An empty or unavailable list, in the card its rows would fill.
-pub fn empty_card(title: &str, note: &str, c: &ThemeColors) -> El {
-    settings_card([card_row(col().w_full().gap(3.).role("status")
-        .child(txt(title, LABEL, c.text).w_full().wrap())
-        .child(txt(note, META, c.secondary).w_full().wrap()))], c)
+/// An empty or unavailable list, where its rows would start.
+pub fn empty_list(title: &str, note: &str, c: &ThemeColors) -> El {
+    list_row(col().w_full().gap(3.).role("status")
+        .child(txt(title, SETTINGS_LABEL, c.text).w_full().wrap())
+        .child(txt(note, SETTINGS_NOTE, c.secondary).w_full().wrap()))
 }
 
 pub(super) fn refresh_button<S: 'static>(
@@ -139,12 +164,12 @@ pub(super) fn refresh_button<S: 'static>(
 /// when the available column is too narrow to read both at once.
 pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
     let copy = col().gap(2.)
-        .child(txt(title, LABEL, c.text).wrap())
-        .children((!note.trim().is_empty()).then(|| txt(note, META, c.secondary).w_full().wrap()));
+        .child(txt(title, SETTINGS_LABEL, c.text).wrap())
+        .children((!note.trim().is_empty()).then(|| txt(note, SETTINGS_NOTE, c.secondary).w_full().wrap()));
     if stacked {
         col().w_full().gap(8.).child(copy.w_full()).child(control)
     } else {
-        row().w_full().gap(16.).items_center().child(copy.grow(1.).min_w(0.)).child(control)
+        row().w_full().gap(24.).items_center().child(copy.grow(1.).min_w(0.)).child(control)
     }
 }
 

@@ -2350,21 +2350,19 @@ fn settings_page(
     let height = (size.1 - top - bottom).max(0.);
     let dialog = settings_uses_dialog(s, size, safe);
     let (settings_width, settings_height) = if dialog {
-        ((width - 64.).min(1120.), (height - 48.).min(820.))
+        ((width - 64.).min(940.), (height - 48.).min(820.))
     } else {
         (width, height)
     };
-    let narrow = settings_width < desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH;
+    let narrow = settings_width < desktop_surfaces::SETTINGS_WIDE_MIN_WIDTH;
+    let orb = (s.surfaces.settings_tab == desktop_surfaces::SettingsTab::General).then(|| mark(s, None, desktop_surfaces::SETTINGS_ORB, c));
     let settings = desktop_surfaces::settings_view(&s.surfaces, |s: &mut State| &mut s.surfaces,
-        c, narrow, &s.marks, 0., dialog);
+        c, narrow, &s.marks, orb, dialog);
     let page = col().key("settings-workspace").label("Settings").no_window_drag()
         .child(settings)
         .children(composer_model::overlays(s, c, (settings_width, settings_height)));
     let titlebar = el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
-        .h(top).window_drag()
-        .children((!dialog && !narrow && !s.embedded).then(|| el().key("settings-titlebar-divider")
-            .absolute(left + desktop_surfaces::SETTINGS_NAV_WIDTH - 1., 0.)
-            .size(1., top).fill(c.edge_soft).a11y_hidden()));
+        .h(top).window_drag();
     let layer = el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .transition(rune::Transition::none());
     let layer = if dialog {
@@ -2381,8 +2379,8 @@ fn settings_page(
             .child(titlebar)
             .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
     } else {
-        layer.fill(c.chrome).child(titlebar).child(page.role("region")
-            .pin(Some(left), Some(top), Some(right), Some(bottom)).fill(c.chrome))
+        layer.fill(c.panel).child(titlebar).child(page.role("region")
+            .pin(Some(left), Some(top), Some(right), Some(bottom)).fill(c.panel))
     };
     layer.children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
 }

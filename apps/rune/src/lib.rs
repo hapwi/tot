@@ -2026,9 +2026,6 @@ impl State {
             self.leave_for_surface();
         }
         self.surfaces.open(surface);
-        if surface == desktop_surfaces::DesktopSurface::Settings {
-            self.surfaces.settings_directory_open = true;
-        }
     }
     fn prepare_settings(&mut self) {
         self.changes_menu.open = false;

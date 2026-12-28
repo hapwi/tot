@@ -26,6 +26,12 @@ struct HarnessState {
 }
 
 fn click_key(rt: &mut Runtime<HarnessState>, key: &str) {
+    // A page in another category is one press further away.
+    if let Some(category) = super::settings_nav::category_key(key)
+        && !rt.elements().iter().any(|el| el.key.as_deref() == Some(key))
+    {
+        click_key(rt, category);
+    }
     let elem = rt
         .elements()
         .into_iter()
@@ -1579,10 +1585,13 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
 
     // Claude can be pinned before the first usage snapshot arrives.
     assert!(find_rect("provider-pin-claude")[2] > 0.);
-    // Confusing old "In use" badge is gone; distinct Lead model & Active worker labels appear.
+    // Confusing old "In use" badge is gone; the main conversation's and workers' accounts say so.
     assert!(!texts.contains(&"In use"), "old 'In use' badge must not render: {texts:?}");
-    assert!(texts.contains(&"Lead model"));
-    assert!(texts.contains(&"Active worker"));
+    let role = |id: &str| {
+        let badge = elements.iter().position(|el| el.key.as_deref() == Some(&format!("provider-role-{id}"))).unwrap();
+        elements.iter().find(|el| el.parent == Some(badge)).and_then(|el| el.text.as_deref())
+    };
+    assert_eq!((role("codex"), role("claude")), (Some("Main conversation"), Some("Active worker")));
     assert!(texts.contains(&"Ready"));
     assert!(texts.contains(&"Not installed"));
 
@@ -1656,6 +1665,8 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
         Some("codex_work")
     );
     assert!(!rt.state.surfaces.mutation.is_pending());
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-scroll", "provider-remove-confirm-codex_work-cancel"));
+    for _ in 0..30 { rt.frame(1. / 60.); }
     click_key(&mut rt, "provider-remove-confirm-codex_work-cancel");
     assert!(rt.state.surfaces.provider_confirm_remove_id.is_none());
 
@@ -1934,7 +1945,7 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
             let c = s.surfaces.colors(cx.system_dark());
             settings_personal::settings_general_body(
                 &s.surfaces, |state: &mut HarnessState| &mut state.surfaces,
-                &c, rune::col().w_full(), false,
+                &c, rune::col().w_full(), false, None,
             )
         },
         (900., 1000.),
@@ -1989,6 +2000,8 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
             assert_eq!(value["id"], "r1");
             assert_eq!(value["action"], "update");
             assert_eq!(value["prompt"], "Give me a concise changelog.");
+            // Leaves the form a moment to show it is saving.
+            thread::sleep(Duration::from_millis(100));
             if routine_calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 (409, r#"{"error":"Fixture rejected routine"}"#.into())
             } else {
@@ -2063,7 +2076,8 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
     rt.update(|s, _| s.surfaces.routine_edit_prompt = rune::TextEdit::new("Give me a concise changelog."));
     settle(&mut rt);
     assert!(enabled(&rt, "routine-edit-save-r1"));
-    click(&mut rt, "routine-edit-save-r1");
+    // One frame on, before the host can answer.
+    click_key(&mut rt, "routine-edit-save-r1");
     assert_eq!(rt.state.surfaces.routine_editing_id.as_deref(), Some("r1"));
     assert!(!enabled(&rt, "routine-edit-save-r1"));
     complete(&mut rt);
@@ -2542,9 +2556,11 @@ fn routine_settings_actions_fit_and_keep_local_flows() {
                 }
                 assert_eq!(button.focusable, !read_only);
                 let [x, y, w, h] = button.rect;
-                assert!(x >= previous_right && x + w <= left + card_width - 12.);
+                assert!(x >= previous_right && x + w <= left + card_width);
                 assert!(y >= top + 12. && y + h <= top + card_height - 12.);
-                if width <= 720 {
+                if width >= 680 {
+                    assert!(x >= badge.rect[0] + badge.rect[2] + 8., "{width}px {label} runs into the details");
+                } else {
                     assert!(y >= badge.rect[1] + badge.rect[3] + 8., "{width}px {label} did not move below the details");
                 }
                 assert_eq!(button.visible, button.rect, "{width}px {label} is clipped");
