@@ -88,7 +88,7 @@ export default defineWorkflow('ci', {
       {
         name: 'Restore Blood compiler objects',
         do: async (ctx) => {
-          const { stdout } = await ctx.sh`git rev-parse HEAD:scripts/ci-blood.sh`
+          const { stdout } = await ctx.sh`runuser -u totci -- git rev-parse HEAD:scripts/ci-blood.sh`
           await cache({ key: `blood-objects-v2-host-${stdout.trim()}`, paths: [bloodObjects] }).do(ctx)
           await ctx.sh`mkdir -p ${bloodObjects} && chown -R totci: /home/totci/.cache && chmod 700 ${bloodObjects}`
         },
