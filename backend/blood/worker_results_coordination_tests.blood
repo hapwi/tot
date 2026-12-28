@@ -1,0 +1,219 @@
+namespace tot
+
+// Inspect projected events without writing delivery receipts.
+fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = worker_result_rows(tx,session,pending)?
+    if rows == 0u64 { return "[]" }
+    defer { let _ = SQLite.finish(rows) }
+    let env = attr(session,"environmentId")
+    let batch = "[]"
+    let count = 0u64
+    while count<8 && next_row(rows)? {
+        let binding = column(rows,0)?
+        let entry = std.json.decode<std.json.Value>(binding)?
+        if !worker_event_allowed(host,env,binding,entry)? { continue }
+        let event = worker_event_row(host,tx,session,rows,binding,entry,column(rows,1)?)?
+        if event == "" { continue }
+        batch = first(host,"SELECT json_insert(?1,'$[#]',json(?2))",[batch,event],"")?
+        count += 1
+    }
+    batch
+}
+
+priv fn coord_test_setup(host: Tx, tx: Tx) -> std.json.Value
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    save_setting(host,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+    run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES('p','Project','/p','[]','now','now')"#,[])?
+    bg_test_setup(host,tx)?
+}
+
+priv fn coord_seed_worker(host: Tx, tx: Tx, session: std.json.Value, origin: str, parent_run: str,
+    wid: str, completed_at: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = attr(session,"threadId")
+    let epoch = attr(session,"epoch")
+    let w_run = "run-$wid"
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+        (?1,'p','Task '||?1,'codex','approval-required','default',NULL,?2,?2,NULL,NULL,'{}','codex')"#,
+        [wid.clone(),completed_at.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+        (?1,?2,1,'codex','codex',NULL,'completed',?3,?3,'{}')"#,
+        [w_run.clone(),wid.clone(),completed_at.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('ans-'||?1,?2,?1,?2,NULL,NULL,NULL,1,'assistant_message','completed',?3,
+         json_object('status','completed','text','Result from '||?2))"#,
+        [w_run.clone(),wid.clone(),completed_at.clone()])?
+    let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId','env','threadId',?2,
+        'runId',?3,'parentThreadId',?4,'parentRunId',?5,'projectId','p','route','worker',
+        'dispatch','thread_launch')"#,[origin.clone(),wid.clone(),w_run.clone(),thread.clone(),parent_run.clone()],"")?
+    run_sql(tx,"INSERT INTO tot_delegations VALUES('env',?,?,?,'h-'||?,?,?,?)",
+        [thread.clone(),parent_run.clone(),"req-$wid",wid.clone(),wid.clone(),w_run.clone(),binding.clone()])?
+    save_run_owner(host,"env",wid,w_run,binding)?
+    run_sql(tx,"INSERT INTO tot_worker_results VALUES(?,?,?,NULL)",[w_run.clone(),thread,epoch])?
+    w_run
+}
+
+priv fn coord_offset_time(tx: Tx, seconds_ago: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ',julianday('now')-(CAST(?1 AS REAL)/86400.0))",[seconds_ago.clone()],"")?
+}
+
+test "disposed, retired and repairable delivered workers do not starve newer results" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        assert exec != 0
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = coord_test_setup(host,tx)?
+        let now = worker_now(tx)?
+
+        let r_dismissed = bg_complete_user_turn(host,tx,session,"req-dismissed","Dismissed request","completed",false)?
+        let r_closed = bg_complete_user_turn(host,tx,session,"req-closed","Closed request","completed",false)?
+        let r_stopped_child = bg_complete_user_turn(host,tx,session,"req-stopped-child","Child of stopped root","completed",false)?
+        let r_cancelled = bg_complete_user_turn(host,tx,session,"req-cancelled","Cancelled request","completed",false)?
+        let r_historical = bg_complete_user_turn(host,tx,session,"req-historical","Historical wake request","completed",false)?
+        let r_repaired = bg_complete_user_turn(host,tx,session,"req-repaired","Delivered repair request","completed",false)?
+        let r_active = bg_complete_user_turn(host,tx,session,"req-active","Active request","completed",false)?
+        session = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+
+        // Seed 11 earlier non-capturable workers (exceeding the 8-slot capture limit).
+        let _ = coord_seed_worker(host,tx,session,"req-dismissed",r_dismissed,"wd1",coord_offset_time(tx,"32")?)?
+        let _ = coord_seed_worker(host,tx,session,"req-dismissed",r_dismissed,"wd2",coord_offset_time(tx,"31")?)?
+        let scope = task_scope(host,"req-dismissed")?
+        save_setting(host,"task-dismissal:req-dismissed",first(host,
+            r#"SELECT json_object('taskId','req-dismissed','scopeBasis',?1,'reason','Done','recordedAt',?2)"#,
+            [scope,now.clone()],"")?)?
+
+        let _ = coord_seed_worker(host,tx,session,"req-closed",r_closed,"wc1",coord_offset_time(tx,"30")?)?
+        let _ = coord_seed_worker(host,tx,session,"req-closed",r_closed,"wc2",coord_offset_time(tx,"29")?)?
+        save_setting(host,"task-closed:req-closed","true")?
+
+        let _ = coord_seed_worker(host,tx,session,"req-stopped-child",r_stopped_child,"ws1",coord_offset_time(tx,"28")?)?
+        let _ = coord_seed_worker(host,tx,session,"req-stopped-child",r_stopped_child,"ws2",coord_offset_time(tx,"27")?)?
+        save_setting(host,"work-goal:req-stopped-child",std.json.encode("req-stopped-root"))?
+        save_setting(host,"stop:req-stopped-root","true")?
+
+        let _ = coord_seed_worker(host,tx,session,"req-cancelled",r_cancelled,"wx1",coord_offset_time(tx,"26")?)?
+        let _ = coord_seed_worker(host,tx,session,"req-cancelled",r_cancelled,"wx2",coord_offset_time(tx,"25")?)?
+        run_sql(host,"UPDATE work SET status='cancelled' WHERE id='req-cancelled'",[])?
+
+        for wid in ["wh1","wh2"] {
+            let at = if wid == "wh1" { coord_offset_time(tx,"24")? } else { coord_offset_time(tx,"23")? }
+            let w_run = coord_seed_worker(host,tx,session,"req-historical",r_historical,wid,at)?
+            let suffix = digest(first(host,"SELECT json_array(?1,?2,?3,?4,?5,?5)",
+                ["req-historical","env",wid.clone(),w_run.clone(),"completed"],"")?)
+            save_setting(host,"worker-report:$suffix",r#"{"phase":"pending","observedAt":"2020-01-01T00:00:00.000Z","event":{}}"#)?
+            save_setting(host,"worker-wake:report-$suffix",first(host,
+                r#"SELECT json_object('key',?1,'environmentId','env','threadId',?2,'runId',?3,'workId','req-historical','status','completed','observedAt','2020-01-01T00:00:00.000Z','phase','historical')"#,
+                ["worker-wake:report-$suffix",wid.clone(),w_run],"")?)?
+        }
+
+        // Delivered report whose tot_worker_results receipt needs crash-recovery linking.
+        let r_run = coord_seed_worker(host,tx,session,"req-repaired",r_repaired,"wr1",coord_offset_time(tx,"22")?)?
+        let r_suffix = digest(first(host,"SELECT json_array(?1,?2,?3,?4,?5,?5)",
+            ["req-repaired","env","wr1",r_run,"completed"],"")?)
+        save_setting(host,"worker-report:$r_suffix",first(host,
+            r#"SELECT json_object('phase','delivered','toldAt',?1,'inputId','req-repaired','observedAt',?1,'event',json_object())"#,
+            [now.clone()],"")?)?
+
+        // Newer live worker after the 11 non-capturable ones.
+        let _ = coord_seed_worker(host,tx,session,"req-active",r_active,"w-live",coord_offset_time(tx,"5")?)?
+
+        assert deliver_background_work(host,tx)?
+        assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE worker_run='run-w-live' AND message_id GLOB 'worker:*'",[],"")? == "1"
+        assert first(tx,"SELECT message_id FROM tot_worker_results WHERE worker_run='run-wr1'",[],"")? == "req-repaired"
+        assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE worker_run NOT IN ('run-w-live','run-wr1') AND message_id IS NULL",[],"")? == "10"
+        assert first(host,"SELECT count(*) FROM worker_wakes WHERE environment_id='env' AND phase='historical'",[],"")? == "2"
+    }
+}
+
+test "settling sibling wakes do not block independent ready workers in the same chat" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        assert exec != 0
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = coord_test_setup(host,tx)?
+        let sid = attr(session,"id")
+        let epoch = attr(session,"epoch")
+        let thread = attr(session,"threadId")
+
+        let r_a = bg_complete_user_turn(host,tx,session,"req-a","Request A with 9 workers","completed",false)?
+        let r_b = bg_complete_user_turn(host,tx,session,"req-b","Independent Request B","completed",false)?
+        session = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+
+        // Request A has 8 finished workers plus 1 sibling still running (activates settle window).
+        save_setting(host,"work-source:req-a",first(host,
+            r#"SELECT json_object('sessionId',?1,'epoch',?2,'environmentId','env','threadId',?3)"#,
+            [sid,epoch,thread],"")?)?
+        save_setting(host,"workers:req-a",r#"[{"environmentId":"env","threadId":"a-running","runId":"run-a-running","status":"running"}]"#)?
+        for idx in ["1","2","3","4","5","6","7","8"] {
+            let ago = first(tx,"SELECT CAST(20 - CAST(?1 AS INTEGER) AS TEXT)",[idx.clone()],"10")?
+            let _ = coord_seed_worker(host,tx,session,"req-a",r_a,"a$idx",coord_offset_time(tx,ago)?)?
+        }
+
+        // First pump captures a1..a8 and defers them via wake_settle_until while a-running is active.
+        assert !deliver_background_work(host,tx)?
+        assert first(host,"SELECT count(*) FROM worker_wakes WHERE environment_id='env' AND phase='pending' AND next_attempt_at IS NOT NULL",[],"")? == "8"
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries",[],"")? == "0"
+
+        // Independent Request B's worker finishes later; unchanged a1..a8 must not consume capture slots.
+        let _ = coord_seed_worker(host,tx,session,"req-b",r_b,"b1",coord_offset_time(tx,"2")?)?
+        assert deliver_background_work(host,tx)?
+        assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE worker_run='run-b1' AND message_id GLOB 'worker:*'",[],"")? == "1"
+        assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE worker_run GLOB 'run-a*' AND message_id IS NULL",[],"")? == "8"
+    }
+}
+
+test "captured pending wake refreshes when a review decision changes before delivery" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let _ = pending_project_fixture(tx)?
+        let session = stored_json(tx,"chat-session:s")?
+        let now = worker_now(tx)?
+        let binding = r#"{"originId":"source","projectId":"p","environmentId":"env","threadId":"worker","runId":"child",
+            "parentThreadId":"tot-project-bot:p","parentRunId":"lead","messageId":"task","route":"child","dispatch":"delegate_task"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child',?)",[binding.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+        run_sql(tx,"INSERT INTO tot_review_tasks VALUES('task','child','{}',0,'prompt')",[])?
+        save_run_owner(tx,"env","worker","child",binding)?
+        run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id IN ('child','lead')",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=? WHERE run_id IN ('child','lead')",[now.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES('answer','worker','child','worker',
+            NULL,NULL,NULL,1,'assistant_message','completed',?,'{"status":"completed","text":"Result"}')"#,[now.clone()])?
+
+        let unverified = "The worker finished. The result still needs verification.\n\nResult"
+        capture_local_worker_reports(tx,tx,session,"[]",now)?
+        let suffix = digest(first(tx,"SELECT json_array('source','env','worker','child','completed','completed')",[], "")?)
+        let wake_key = "worker-wake:report-$suffix"
+        let before = setting(tx,wake_key,"")?
+        assert scalar(tx,"SELECT ?->>'$.event.update.text'",before,"")? == unverified
+        // Unchanged re-capture leaves the wake untouched.
+        capture_local_worker_reports(tx,tx,session,"[]",now)?
+        assert setting(tx,wake_key,"")? == before
+
+        // Recording an acceptance decision changes the event text and refreshes the pending wake.
+        let key = revision_key(tx,"env","tot-project-bot:p","worker","task")?
+        save_setting(tx,key,r#"{"action":"accept","runId":"child"}"#)?
+        capture_local_worker_reports(tx,tx,session,"[]",now)?
+        assert scalar(tx,"SELECT ?->>'$.event.update.text'",setting(tx,wake_key,"")?,"")? == "Result"
+    }
+}

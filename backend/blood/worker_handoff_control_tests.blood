@@ -194,7 +194,10 @@ priv fn wh_lead(mut h: HandoffHost, w: HandoffWorker) needs { std.sys.Host, SQLi
     let bots = wh_call(h,"act-as","",200)?.get("projectBots")?
     for i in 0..bots.len() { if attr(bots.at(i)?,"projectId") == h.project { h.bot = attr(bots.at(i)?,"id") } }
     assert h.bot != ""
+    let available = wh_tool(mut h,"Which workers are ready?","tot_worker_control",r#"{"action":"models","search":"opus-4-6"}"#,true)?
+    assert std.json.encode(available).contains("claude-opus-4-6")
     let delegated = wh_tool(mut h,"Start it.","tot_thread_start",r#"{"task":"Lead task OMEGA","title":"Child","clientRequestId":"c"}"#,true)?
+    assert attr(delegated.get("modelSelection")?,"model")=="gpt-5.4"
     let child = HandoffWorker { thread: attr(delegated,"threadId"), run: attr(delegated,"runId") }
     let _ = wh_settled(h,child.thread,1)?
     wh_reported(h,child.thread)?

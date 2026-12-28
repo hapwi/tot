@@ -37,15 +37,15 @@ priv fn bg_complete_user_turn(host: Tx, tx: Tx, session: std.json.Value, msg_id:
     run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
         payload_json=json_set(payload_json,'$.status','idle','$.lastRunOrdinal',CAST(?2 AS INTEGER),
           '$.nativeThreadRef',json_object('driver','codex','nativeId','native-thread','strength','strong'))
-        WHERE provider_thread_id=?1"#,[provider_thread.clone(),ord])?
+        WHERE provider_thread_id=?1"#,[provider_thread.clone(),ord.clone()])?
     run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status=?2,
         payload_json=json_set(payload_json,'$.status',?2,'$.nativeThreadId','native-thread','$.completedAt',?3)
         WHERE attempt_id=?1"#,[attempt,status.clone(),now.clone()])?
     let cp_id = "checkpoint:$run"
     run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints
         (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,status,captured_at,payload_json)
-        VALUES(?1,?2,?3,?4,?5,1,'ready',?6,'{"status":"ready"}')"#,
-        [cp_id.clone(),thread.clone(),scope,run.clone(),root.clone(),now.clone()])?
+        VALUES(?1,?2,?3,?4,?5,CAST(?7 AS INTEGER),'ready',?6,'{"status":"ready"}')"#,
+        [cp_id.clone(),thread.clone(),scope,run.clone(),root.clone(),now.clone(),ord])?
     if with_interrupt {
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
             (turn_item_id,thread_id,run_id,node_id,provider_thread_id,ordinal,type,status,updated_at,payload_json)

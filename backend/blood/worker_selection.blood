@@ -35,7 +35,8 @@ priv fn worker_request_text(request: str) -> str fails { DbError } {
     for i in 0..spans.len() {
         let span = spans.get(i)
         text.push(lower[start..span.lo])
-        text.push(" ")
+        // Keep the end of the sentence when the match includes its period.
+        text.push(if lower[span.lo..span.hi].ends_with(".") { " ." } else { " " })
         start = span.hi
     }
     text.push(lower[start..lower.len()])
@@ -45,13 +46,14 @@ priv fn worker_request_text(request: str) -> str fails { DbError } {
 // Codex, Claude Agent, OpenCode, Grok, Pi, and Antigravity have native execution adapters. Reject a request to
 // dispatch an unsupported provider (or any driver when no ready instance exists)
 // before applying any tool-supplied or saved default.
-priv fn unavailable_worker(text: str, codex: bool, has_claude: bool, has_opencode: bool, has_grok: bool, has_pi: bool, has_antigravity: bool) -> bool fails { DbError } {
+priv fn unavailable_worker(text: str, codex: bool, ready: str) -> bool fails { DbError } {
     let parts: Vec<str> = []
-    if !has_claude { parts.push(r#"claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable"#) }
-    if !has_opencode { parts.push("opencode") }
-    if !has_grok { parts.push(r#"grok|xai"#) }
-    if !has_pi { parts.push(r#"pi(?:\s+agent)?"#) }
-    if !has_antigravity { parts.push(r#"antigravity|gemini"#) }
+    if !ready.contains(",codex,") { parts.push("codex|openai|chatgpt") }
+    if !ready.contains(",claudeAgent,") { parts.push(r#"claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable"#) }
+    if !ready.contains(",opencode,") { parts.push("opencode") }
+    if !ready.contains(",grok,") { parts.push(r#"grok|xai"#) }
+    if !ready.contains(",pi,") { parts.push(r#"pi(?:\s+agent)?"#) }
+    if !ready.contains(",antigravity,") { parts.push(r#"antigravity|gemini"#) }
     // Providers Tot does not run. Naming one must not silently pick another.
     parts.push("cursor|muse")
     let names = "(?:${std.text.join(parts, "|")})"
@@ -63,12 +65,12 @@ priv fn unavailable_worker(text: str, codex: bool, has_claude: bool, has_opencod
         let span = spans.get(i)
         let before = text[0..span.lo]
         if before.ends_with("how to ") || before.ends_with("instead of ") || before.ends_with("rather than ") { continue }
-        if text[span.lo..span.hi].starts_with("with ") && (codex || before.ends_with("compare ")) { continue }
+        if text[span.lo..span.hi].starts_with("with ") && ((codex && ready.contains(",codex,")) || before.ends_with("compare ")) { continue }
         if !regex.is_match(reference,text[span.hi..text.len()]) { return true }
     }
-    if codex { return false }
+    if codex && ready.contains(",codex,") { return false }
     let .Ok(subject) = try regex.Matcher.compile("\\bwhy did you stop\\s+(?:opus|sonnet|haiku)\\b|\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
-    if has_claude {
+    if ready.contains(",claudeAgent,") {
         let .Ok(subject_other) = try regex.Matcher.compile("\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
         return regex.is_match(subject_other,text)
     }
@@ -90,6 +92,164 @@ priv fn requested_driver_dispatch(text: str, codex: bool, names: str) -> bool fa
     if codex { return false }
     let .Ok(subject) = try regex.Matcher.compile("\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
     regex.is_match(subject,text)
+}
+
+// Request words, with the text before each word. Both lists end with a sentinel.
+priv struct RequestWords { words: Vec<str>, gaps: Vec<str> }
+priv fn request_words(text: str) -> RequestWords {
+    let words: Vec<str> = []
+    let gaps: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i<text.len() {
+        if !request_byte(text.byte(i)) { i += 1; continue }
+        gaps.push(text[start..i].clone())
+        start = i
+        while i<text.len() && request_byte(text.byte(i)) { i += 1 }
+        words.push(text[start..i].clone())
+        start = i
+    }
+    gaps.push(text[start..text.len()].clone())
+    words.push("")
+    RequestWords { words, gaps }
+}
+priv fn request_byte(b: u8) -> bool { b>=48 && b<=57 || b>=97 && b<=122 }
+priv fn one_word(words: str, word: str) -> bool { word!="" && " $words ".contains(" $word ") }
+priv fn word_at(words: Vec<str>, i: u64) -> str { if i<words.len() { words[i].clone() } else { "" } }
+
+priv fn provider_word(word: str) -> str {
+    if one_word("codex openai chatgpt gpt",word) { return "codex" }
+    if one_word("claude anthropic opus sonnet haiku fable",word) { return "claudeAgent" }
+    if word=="opencode" || word=="pi" { return word.clone() }
+    if one_word("grok xai",word) { return "grok" }
+    if one_word("antigravity gemini",word) { return "antigravity" }
+    if one_word("cursor muse",word) { return "unsupported" }
+    ""
+}
+
+// Split a label into its version digits and the words that tell it apart from
+// other models of the same provider.
+priv fn model_parts(label: str) -> (str, str) {
+    let digits = ""
+    let codename = ""
+    for word in std.text.split(label," ") {
+        if word=="" { continue }
+        if word.byte(0)>=48 && word.byte(0)<=57 { digits.push("$word ") }
+        else if !one_word("codex openai chatgpt gpt claude anthropic opencode grok xai pi antigravity gemini",word) { codename.push("$word ") }
+    }
+    (digits, codename)
+}
+
+// True when the words name this exact model, its codename, or only its provider.
+// Any word that does not belong to the model means the user named another one.
+priv fn names_target(words: str, driver: str, labels: [str]) -> bool {
+    let brand = false
+    let foreign = false
+    let previous = ""
+    let named = ""
+    for word in std.text.split(words," ") {
+        let owner = provider_word(word)
+        if owner==driver { brand = true } else if owner!="" { foreign = true }
+        if (word=="code" && previous=="claude") || (word=="agent" && previous=="pi") { continue }
+        if !one_word("codex openai chatgpt claude anthropic opencode grok xai pi antigravity",word) &&
+            !one_word(labels[0],word) && !one_word(labels[1],word) { return false }
+        named.push("$word ")
+        previous = word.clone()
+    }
+    if foreign && !(brand && driver=="opencode") { return false }
+    let asked = model_parts(named)
+    if asked.0=="" && asked.1=="" { return brand }
+    for label in labels {
+        let own = model_parts(label)
+        let complete = own.1!="" || asked.0!=""
+        for word in std.text.split(own.1," ") { if word!="" && !one_word(asked.1,word) { complete = false } }
+        if complete && (asked.0=="" || asked.0==own.0) { return true }
+    }
+    false
+}
+
+priv fn punctuated(gap: str) -> bool {
+    for mark in [",",";",":","!","?","(",")","&","\n"] { if gap.contains(mark) { return true } }
+    gap.trim_start().starts_with(".") && gap.len()>1
+}
+
+// "Neon docs" and "Neon's output" mention a model without asking for it, so the
+// name must end the phrase or lead into the work.
+priv fn name_ends(req: RequestWords, at: u64, work: bool) -> bool {
+    let word = word_at(req.words,at)
+    if word=="" || punctuated(req.gaps[at]) { return true }
+    if req.gaps[at]!=" " { return false }
+    one_word("and or plus then for to on in at with about should can could please together so but while if subagents subagent agents workers teammates",word) ||
+        (work && one_word("review implement check fix build write test handle do plan verify investigate research work",word))
+}
+
+// An unavailable provider must not block a teammate the user also asked for.
+// The exact target must be in the same list as an unavailable provider, or have
+// its own clause. A target that is only mentioned does not qualify.
+priv fn requested_teammate(host: Tx, env: str, req: RequestWords, selection: str, ready: str) -> bool needs { SQLite } fails { DbError } {
+    let found = statement(host,r#"SELECT coalesce(p.value->>'driver',p.value->>'instanceId'),m.value->>'slug',coalesce(m.value->>'name','')
+        FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1 AND p.value->>'instanceId'=?2->>'providerId'
+          AND m.value->>'slug'=?2->>'modelId' AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready' LIMIT 1"#,[env.clone(),selection.clone()])?
+    defer { let _ = SQLite.finish(found) }
+    if !next_row(found)? { return false }
+    let driver = column(found,0)?
+    let labels = [model_words(column(found,1)?),model_words(column(found,2)?)]
+    for i in 0..req.words.len() {
+        let word = word_at(req.words,i)
+        let before = if i>0 { word_at(req.words,i-1) } else { "" }
+        let action = one_word("ask use using via have get let try keep with",word)
+        let starts = i==0 || punctuated(req.gaps[i]) || one_word("and then also plus or but otherwise please",before)
+        // worker_request_text leaves extra spaces where it removed a negation.
+        if (!action && !starts) || req.gaps[i].ends_with("  ") { continue }
+        if one_word("without from stop avoid",before) || (word=="with" && before=="compare") { continue }
+        if i>1 && one_word("how-to instead-of rather-than","${word_at(req.words,i-2)}-$before") { continue }
+        let own_clause = starts && !one_word("using via keep with",word)
+        let work = one_word("have let get",word)
+        let at = if action { i+1 } else { i }
+        let wanted = false
+        let missing = false
+        let head = true
+        let role = ""
+        // Read "Claude Opus 5.6, Codex and Neon" one name at a time.
+        while true {
+            if word_at(req.words,at)=="the" { at += 1 }
+            let end = at
+            let names = ""
+            let absent = false
+            while end<req.words.len() && (end==at || (req.gaps[end].len()==1 && !punctuated(req.gaps[end]))) {
+                let next = word_at(req.words,end)
+                let owner = provider_word(next)
+                if owner=="" && !(next!="" && next.byte(0)<=57) && !one_word("code agent",next) &&
+                    !one_word(labels[0],next) && !one_word(labels[1],next) { break }
+                if owner!="" && !ready.contains(",$owner,") { absent = true }
+                if names!="" { names.push(" ") }
+                names.push(next)
+                end += 1
+            }
+            if names=="" { break }
+            if role!="" && word_at(req.words,end)!=role { break }
+            if names_target(names,driver,labels) && name_ends(req,end,work) {
+                if head && own_clause && (action || one_word("should can could",word_at(req.words,end))) { return true }
+                wanted = true
+            } else if absent { missing = true }
+            if wanted && missing { return true }
+            if !action { break }
+            head = false
+            // Paired roles such as "Claude for backend and Neon for UI".
+            // Require the same preposition on both sides.
+            if one_word("for to",word_at(req.words,end)) && end+2<req.words.len() && req.gaps[end+1]==" " {
+                role = word_at(req.words,end)
+                end += 2
+            }
+            let gap = req.gaps[end].clone()
+            let joined = one_word("and or plus then",word_at(req.words,end))
+            if gap!=", " && gap!=" & " && !(gap==" " && joined) { break }
+            if joined { end += 1; if req.gaps[end]!=" " { break } }
+            at = end
+        }
+    }
+    false
 }
 
 priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: bool, asked_opencode: bool, asked_grok: bool, asked_pi: bool, asked_antigravity: bool) -> str needs { SQLite } fails { DbError } {
@@ -200,32 +360,12 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
     let text = worker_request_text(request)?
     let .Ok(provider) = try regex.Matcher.compile(r#"\b(?:ask|as|use|using|with|via|have|get|let|try|switch to|in|on|by)\s+(?:the\s+)?(?:codex|openai|chatgpt)\b|\b(?:codex|openai|chatgpt)\s+(?:to|should|can|could|for)\b"#,.{}) else { fail DbError { code: 20 } }
     let asked_codex = regex.is_match(provider,text)
-    let has_claude = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
-        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
-          AND p.value->>'driver'='claudeAgent' AND coalesce(p.value->>'enabled',1)=1
-          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
-    let has_opencode = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
-        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
-          AND p.value->>'driver'='opencode' AND coalesce(p.value->>'enabled',1)=1
-          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
-    let has_grok = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
-        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
-          AND p.value->>'driver'='grok' AND coalesce(p.value->>'enabled',1)=1
-          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
-    let has_pi = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
-        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
-          AND p.value->>'driver'='pi' AND coalesce(p.value->>'enabled',1)=1
-          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
-    let has_antigravity = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
-        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
-          AND p.value->>'driver'='antigravity' AND coalesce(p.value->>'enabled',1)=1
-          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
-    if text!="" && unavailable_worker(text,asked_codex,has_claude,has_opencode,has_grok,has_pi,has_antigravity)? { return "" }
-    let asked_claude = has_claude && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable)"#)?
-    let asked_opencode = has_opencode && text != "" && requested_driver_dispatch(text,asked_codex,"opencode")?
-    let asked_grok = has_grok && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:grok|xai)"#)?
-    let asked_pi = has_pi && text != "" && requested_driver_dispatch(text,asked_codex,r#"pi(?:\s+agent)?"#)?
-    let asked_antigravity = has_antigravity && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:antigravity|gemini)"#)?
+    let ready = if text=="" { "" } else { scalar(host,r#"SELECT ','||group_concat(DISTINCT coalesce(p.value->>'driver',p.value->>'instanceId'))||','
+        FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1 AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0"#,env,"")? }
+    let blocked = text!="" && unavailable_worker(text,asked_codex,ready)?
+    if blocked && target=="" { return "" }
     let selection = ""
     if target != "" {
         let default_inst = scalar(host,r#"SELECT coalesce(?->>'providerId','codex')"#,setting(host,"chat-selection","null")?,"codex")?
@@ -233,8 +373,15 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
             WHERE json_type(?1,'$.model')='text' AND coalesce(json_type(?1,'$.providerInstanceId'),'text')='text'
             AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,
             [target.clone(),default_inst],"")?
+        if blocked && (selection=="" || scalar(host,"SELECT coalesce(?->>'providerInstanceId','')",target,"")?=="" ||
+            !requested_teammate(host,env,request_words(text),selection,ready)?) { return "" }
     } else {
-        let requested = requested_worker(host,text,asked_codex,asked_claude,asked_opencode,asked_grok,asked_pi,asked_antigravity)?
+        let asked_claude = ready.contains(",claudeAgent,") && requested_driver_dispatch(text,asked_codex,r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable)"#)?
+        let asked_opencode = ready.contains(",opencode,") && requested_driver_dispatch(text,asked_codex,"opencode")?
+        let asked_grok = ready.contains(",grok,") && requested_driver_dispatch(text,asked_codex,r#"(?:grok|xai)"#)?
+        let asked_pi = ready.contains(",pi,") && requested_driver_dispatch(text,asked_codex,r#"pi(?:\s+agent)?"#)?
+        let asked_antigravity = ready.contains(",antigravity,") && requested_driver_dispatch(text,asked_codex,r#"(?:antigravity|gemini)"#)?
+        let requested = if text=="" { "" } else { requested_worker(host,text,asked_codex,asked_claude,asked_opencode,asked_grok,asked_pi,asked_antigravity)? }
         if requested!="" { return codex_run_model(host,env,requested)? }
         if asked_claude || asked_codex || asked_opencode || asked_grok || asked_pi || asked_antigravity { return "" }
         let fact = scalar(host,r#"SELECT json_object('scope',scope,'value',value) FROM memory_facts

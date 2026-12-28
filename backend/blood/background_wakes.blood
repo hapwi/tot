@@ -247,71 +247,89 @@ fn retire_local_wakes(host: Tx, tx: Tx, session: std.json.Value, now: str)
     }
 }
 
-// Capture ready completed/failed local delegations into durable worker-report:*
-// and worker_wakes rows so they survive restarts and interact cleanly with
-// dismissal, pause, settlement and deduplication.
+// Capture up to 8 newly completed/failed or changed local delegations into
+// durable worker-report:* and worker_wakes rows so they survive restarts and
+// interact cleanly with dismissal, pause, settlement and deduplication without
+// letting disposed, retired or unchanged pending wakes starve newer workers.
 fn capture_local_worker_reports(host: Tx, tx: Tx, session: std.json.Value, pending: str, now: str)
     needs { SQLite } fails { DbError, std.json.Bad } {
-    let events = worker_events(host,tx,session,pending)?
-    if events == "[]" { return }
+    let rows = worker_result_rows(tx,session,pending)?
+    if rows == 0u64 { return }
+    defer { let _ = SQLite.finish(rows) }
     let env = attr(session,"environmentId")
     let chat_thread = attr(session,"threadId")
-    let stmt = statement(host,"SELECT value FROM json_each(?)",[events])?
-    defer { let _ = SQLite.finish(stmt) }
-    while next_row(stmt)? {
-        let ev_raw = column(stmt,0)?
-        let ev = std.json.decode<std.json.Value>(ev_raw)?
-        let work_id = attr(ev,"workId")
-        let thread = attr(ev,"threadId")
-        let run = attr(ev,"runId")
-        let status = attr(ev,"status")
-        let observed = attr(ev,"observedAt")
-        if observed == "" { observed = now.clone() }
-        if marked(host,"dismissed-worker:$env:$thread")? || marked(host,"closed-worker:$env:$thread")? ||
-           marked(host,"stopped-run:$run")? || marked(host,"stop:$work_id")? { continue }
-        let root = owner_id(host,work_id)?
-        if marked(host,"stop:$root")? || marked(host,"task-closed:$work_id")? || task_dismissed(host,root)? { continue }
+    let captured = 0u64
+    while captured < 8 && next_row(rows)? {
+        let binding = column(rows,0)?
+        let entry = std.json.decode<std.json.Value>(binding)?
+        if !worker_event_allowed(host,env,binding,entry)? { continue }
+        let work_id = attr(entry,"originId")
+        let thread = attr(entry,"threadId")
+        let run = attr(entry,"runId")
+        let status = column(rows,1)?
+        let root = if work_id != "" { owner_id(host,work_id)? } else { "" }
+        if (work_id != "" && marked(host,"task-closed:$work_id")?) ||
+           (root != "" && (marked(host,"stop:$root")? || task_dismissed(host,root)?)) { continue }
+        if work_id != "" {
+            let work_status = scalar(host,"SELECT status FROM work WHERE id=?",work_id,"")?
+            if work_status == "cancelled" || work_status == "interrupted" || work_status == "rolled_back" { continue }
+        }
+        // Revalidate the original human or project turn before repairing a
+        // delivered receipt as well as before creating a new one.
+        let ev_raw = worker_event_row(host,tx,session,rows,binding,entry,status)?
+        if ev_raw == "" { continue }
         let suffix = digest(first(host,"SELECT json_array(?1,?2,?3,?4,?5,?5)",
             [work_id.clone(),env.clone(),thread.clone(),run.clone(),status.clone()],"")?)
         let report_key = "worker-report:$suffix"
         let wake_key = "worker-wake:report-$suffix"
         let existing_report = setting(host,report_key,"")?
+        let prev_obs = ""
+        let rep_phase = ""
         if existing_report != "" {
-            let phase = scalar(host,"SELECT coalesce(?->>'phase','')",existing_report,"")?
-            let told = scalar(host,"SELECT coalesce(?->>'toldAt','')",existing_report,"")?
-            if phase == "dismissed" { continue }
-            if told != "" || phase == "delivered" {
-                let input_id = scalar(host,"SELECT coalesce(?->>'inputId','')",existing_report,"")?
+            let rep = std.json.Doc.parse(existing_report)?.root()
+            rep_phase = field(rep,"phase")
+            let told = field(rep,"toldAt")
+            prev_obs = field(rep,"observedAt")
+            if rep_phase == "dismissed" { continue }
+            if told != "" || rep_phase == "delivered" {
+                let input_id = field(rep,"inputId")
                 if input_id != "" && first(tx,"SELECT 1 FROM tot_chat_delivery WHERE thread_id=? AND message_id=?",
                     [chat_thread.clone(),input_id.clone()],"")? == "1" {
                     run_sql(tx,r#"UPDATE tot_worker_results SET message_id=?1
-                        WHERE chat_thread=?2 AND message_id IS NULL
-                          AND coalesce((SELECT c.run_id FROM tot_worker_continuations c
-                            WHERE c.worker_run=tot_worker_results.worker_run),worker_run)=?3"#,
-                        [input_id,chat_thread.clone(),run.clone()])?
+                        WHERE chat_thread=?2 AND worker_run=?3 AND epoch=?4 AND message_id IS NULL"#,
+                        [input_id,chat_thread.clone(),column(rows,7)?,attr(session,"epoch")])?
                 }
                 continue
             }
         }
+        let existing_wake = setting(host,wake_key,"")?
+        let wake_phase = if existing_wake != "" {
+            field(std.json.Doc.parse(existing_wake)?.root(),"phase")
+        } else { "" }
+        if existing_wake != "" && wake_phase != "pending" { continue }
         let enriched = first(host,"SELECT json_set(?1,'$.reportKey',?2)",[ev_raw,report_key.clone()],"")?
-        let saved_observed = if existing_report != "" {
-            let prev_obs = scalar(host,"SELECT coalesce(?->>'observedAt','')",existing_report,"")?
-            if prev_obs != "" { prev_obs } else { observed.clone() }
-        } else { observed.clone() }
+        if existing_report != "" && existing_wake != "" && rep_phase == "pending" &&
+           first(host,"SELECT 1 WHERE ?1->'event'=?3 AND ?2->'event'=?3",
+               [existing_report,existing_wake.clone(),enriched.clone()],"")? == "1" {
+            continue
+        }
+        let observed = column(rows,2)?
+        if observed == "" { observed = now.clone() }
+        let saved_observed = if prev_obs != "" { prev_obs } else { observed }
         let report_val = first(host,r#"SELECT json_object('key',?1,'event',json(?2),'phase','pending','observedAt',?3)"#,
             [wake_key.clone(),enriched.clone(),saved_observed.clone()],"")?
         save_setting(host,report_key,report_val)?
-        let existing_wake = setting(host,wake_key,"")?
         if existing_wake == "" {
             let wake_val = first(host,r#"SELECT json_object('key',?1,'environmentId',?2,'threadId',?3,
                 'runId',?4,'workId',?5,'sequence',0,'status',?6,'observedAt',?7,'phase','pending','event',json(?8))"#,
                 [wake_key.clone(),env.clone(),thread.clone(),run.clone(),work_id.clone(),
                  status.clone(),saved_observed,enriched],"")?
             save_setting(host,wake_key,wake_val)?
-        } else if scalar(host,"SELECT coalesce(?->>'phase','')",existing_wake,"")? == "pending" {
+        } else {
             let updated_wake = first(host,"SELECT json_set(?1,'$.event',json(?2))",[existing_wake,enriched],"")?
             save_setting(host,wake_key,updated_wake)?
         }
+        captured += 1
     }
 }
 
