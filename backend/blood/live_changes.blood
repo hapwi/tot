@@ -1,6 +1,6 @@
 namespace tot
 
-struct LiveChanges { main: str, projects: str, activity: str, pulls: str, terminals: str }
+struct LiveChanges { main: str, projects: str, activity: str, pulls: str, terminals: str, updates: u64 }
 
 // Local changes carry topic counts. A different connection's commit has no
 // local row information, so invalidate all topics on a new data version.
@@ -9,5 +9,5 @@ fn live_changes(tx: Tx) -> LiveChanges needs { SQLite } fails { DbError } {
     let .Some(c) = SQLite.changes(tx.db) else { fail DbError { code: 5 } }
     let .Some(local) = SQLite.changes(session_store(tx)?.db) else { fail DbError { code: 5 } }
     LiveChanges { main: "$version.${c.chat}", projects: "$version.${c.projects}",
-        activity: "$version.${c.activity}:${local.activity}", pulls: "$version.${c.pulls}", terminals: "${c.terminals}" }
+        activity: "$version.${c.activity}:${local.activity}", pulls: "$version.${c.pulls}", terminals: "${c.terminals}", updates: c.updates }
 }

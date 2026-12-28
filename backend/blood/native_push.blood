@@ -1,5 +1,11 @@
 namespace tot
 
+priv fn start_push_observation(host: Tx, reset: bool) needs { SQLite } fails { DbError } {
+    if first(host,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='orchestration_events'",[],"")?=="" { return }
+    if !reset && setting(host,"native-push-through","")?!="" { return }
+    save_setting(host,"native-push-through",first(host,"SELECT sequence FROM orchestration_events ORDER BY sequence DESC LIMIT 1",[],"0")?)?
+}
+
 fn init_push(host: Tx, config: str) needs { SQLite } fails { DbError } {
     for sql in [
         "CREATE TABLE IF NOT EXISTS native_push_subscriptions(device_id TEXT PRIMARY KEY,token TEXT NOT NULL,created_at INTEGER NOT NULL,focused_at INTEGER NOT NULL DEFAULT 0)",
@@ -13,6 +19,9 @@ fn init_push(host: Tx, config: str) needs { SQLite } fails { DbError } {
         "CREATE TABLE IF NOT EXISTS tot_push_config(id INTEGER PRIMARY KEY,config TEXT NOT NULL)",
         "UPDATE native_push_deliveries SET state='uncertain' WHERE state='sending'"
     ] { run_sql(host,sql,[])? }
+    // Older hosts used different alert IDs. Start watching at the current
+    // event boundary on upgrade, without replaying those results.
+    start_push_observation(host,false)?
     // Only public routing data belongs in the database.
     run_sql(host,"INSERT OR REPLACE INTO tot_push_config VALUES(1,?)",[config.clone()])?
 }
@@ -74,6 +83,7 @@ fn push_action(host: Tx, device: str, action: str, raw: str, now: i64) -> http.R
     } else {
         if !enabled { return denied(400,"Apple push is not configured on this Tot host.") }
         if !valid { return denied(400,"A valid Apple device token is required.") }
+        if first(host,"SELECT 1 FROM native_push_subscriptions LIMIT 1",[],"")?=="" { start_push_observation(host,true)? }
         run_sql(host,r#"INSERT INTO native_push_subscriptions VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET
             token=excluded.token,created_at=CASE WHEN token=excluded.token THEN created_at ELSE excluded.created_at END,focused_at=excluded.focused_at"#,
             [device.clone(),token,"$now","$focus"])?

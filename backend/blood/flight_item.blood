@@ -104,14 +104,13 @@ priv fn flight_stopped(host: Tx, rows: str) -> bool needs { SQLite } fails { DbE
     false
 }
 
-priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: str, env: str, routes: str, reason: str)
+priv fn flight_controls(host: Tx, task: str, context: str, proof: FlightProof, pending: str, env: str, routes: str, reason: str)
     -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let item = std.json.decode<std.json.Value>(context)?
-    let id = attr(item,"id")
     let status = attr(item,"status")
     let category = attr(item,"category")
     let protected = if env=="" { "Connect to your Tot host to manage attention." }
-    else if flight_stopped(host,rows)? {
+    else if flight_stopped(host,proof.rows)? {
         "This work was stopped. Review the stop in its original conversation."
     } else if attr(item,"check")=="yes" || first(host,r#"SELECT 1 FROM json_each(?1) q
         WHERE q.value->>'environmentId'=?2 AND q.value->>'threadId' IN (
@@ -120,7 +119,7 @@ priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: s
         "Respond to the pending decision in its own controls."
     } else if attr(item,"held")=="yes" || category=="held" { "Use the original hold or wait controls." }
     else if category=="review" { "Continue the review from its pull request or worker." }
-    else if scalar(host,"SELECT 1 WHERE ?->>'isWorking'=1",task,"")?=="1" || task_live(host,id)? {
+    else if scalar(host,"SELECT 1 WHERE ?->>'isWorking'=1",task,"")?=="1" || proof.live {
         "Work is still active. Open its worker to see progress."
     } else { "" }
     let projects = scalar(host,"SELECT ?->'projects'",context,"[]")?
@@ -140,17 +139,24 @@ priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: s
         scalar(host,"SELECT json_object('kind','project-chat','botId',?1->>'botId','threadId',?1->>'threadId')",owner,"")?
     } else { scalar(host,"SELECT json_object('kind','unavailable','reason',?)",retry_reason,"")? }
     let basis = first(host,"SELECT json_array(nullif(?,''),json(?),?,?,?,json(?),json(?))",
-        [env.clone(),projects,task_scope(host,id)?,status,reason.clone(),dismiss.clone(),retry.clone()],"")?
+        [env.clone(),projects,proof.basis.clone(),status,reason.clone(),dismiss.clone(),retry.clone()],"")?
     first(host,"SELECT json_object('revision',?,'dismiss',json(?),'retry',json(?))",[digest(basis),dismiss,retry],"")?
 }
 
-fn flight_item(host: Tx, task: str, pending: str, env: str, routes: str, controls: bool)
+fn flight_item(host: Tx, task: str, pending: str, env: str, routes: str, controls: bool,
+    move links: Option<str> = .None)
     -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let input = std.json.decode<std.json.Value>(task)?
     let id = attr(input,"id")
     let state = attr(input,"state")
     if id=="" || attr(input,"dismissedAt")!="" || state=="done" || state=="shipped" || state=="needs-input" { return "" }
-    let rows = if controls { task_rows(host,id)? } else { "[]" }
+    let dismissed = task_receipt_basis(host,"task-dismissal:$id")?
+    let accepted = task_receipt_basis(host,"task-user-acceptance:$id")?
+    let proof = if controls || dismissed!="" || accepted!="" {
+        let current = flight_proof(host,id,links ?? (flight_links(host)?.get(id) ?? "[]"))?
+        if !current.live && (dismissed==current.basis || accepted==current.basis) { return "" }
+        current
+    } else { FlightProof { rows:"[]",basis:"",live:false } }
     let hidden: Vec<str> = []
     let threads = statement(host,"SELECT value->>'threadId' FROM json_each(?1,'$.threads')",[task.clone()])?
     defer { let _ = SQLite.finish(threads) }
@@ -190,13 +196,13 @@ fn flight_item(host: Tx, task: str, pending: str, env: str, routes: str, control
           AND NOT EXISTS(SELECT id FROM projects EXCEPT SELECT id FROM allowed)
           AND NOT EXISTS(SELECT 1 FROM threads WHERE ?3='' OR value->>'environmentId' IS NOT ?3)
           AND (NOT EXISTS(SELECT 1 FROM threads) OR EXISTS(SELECT 1 FROM visible))"#,
-        [task.clone(),setting(host,"ordered-work","{}")?,env.clone(),routes.clone(),rows.clone(),"$controls",std.json.encode(hidden)],"")?
+        [task.clone(),setting(host,"ordered-work","{}")?,env.clone(),routes.clone(),if controls { proof.rows.clone() } else { "[]" },"$controls",std.json.encode(hidden)],"")?
     if context=="" { return "" }
     let item = std.json.decode<std.json.Value>(context)?
     let reason = flight_reason(attr(input,"title"),attr(input,"reason"))?
     if reason=="" { reason = attr(item,"fallback") }
     let url = flight_url(host,task,env,routes)?
-    let actions = if controls { flight_controls(host,task,context,rows,pending,env,routes,reason)? } else { "null" }
+    let actions = if controls { flight_controls(host,task,context,proof,pending,env,routes,reason)? } else { "null" }
     first(host,r#"SELECT json_patch('{}',json_object('id',?1->>'id','title',?1->>'title','status',?2->>'status',
         'reason',?3,'projectId',nullif(?2->>'project',''),'target',CASE
             WHEN ?4!='' THEN json_object('kind','pull-request','url',?4)

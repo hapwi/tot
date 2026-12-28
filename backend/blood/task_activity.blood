@@ -207,8 +207,8 @@ fn task_target(host: Tx, task_id: str) -> TaskTarget needs { SQLite } fails { Db
         row_data AS (SELECT json_array(id,coalesce(json(assignments),json('null')),coalesce(json(stop),json('null'))) entry,
             position,CASE WHEN stop IS NOT NULL AND stop NOT IN ('null','false','0','""') THEN 1 ELSE 0 END stopped
             FROM controls),
-        gates AS (SELECT i.value item,i.key pos FROM settings p,json_each(p.value,'$.items') i
-            WHERE p.key='ordered-work' AND i.value->>'workId' IS NOT NULL
+        gates AS (SELECT i.value item,i.key pos FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items') i
+            WHERE i.value->>'workId' IS NOT NULL
               AND i.value->>'workId' IN (SELECT id FROM owned))
         SELECT json_object(
             'raw',json_array(?2,
