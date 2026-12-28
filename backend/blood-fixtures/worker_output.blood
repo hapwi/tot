@@ -84,7 +84,10 @@ fn finish(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoE
         for text in [first.clone(),"wrong ack"] {
             let steer = request(mut p,"turn/steer")?
             let expected = if scenario == "fourth" && !p.main_chat && project { "$text${p.context}" } else { text.clone() }
-            assert eq(steer.get("params")?,parse("{\"threadId\":\"fixture-thread\",\"expectedTurnId\":\"$scenario\",\"input\":[{\"type\":\"text\",\"text\":${std.json.encode(expected)}}]}")?)
+            let client=attr(steer.get("params")?,"clientUserMessageId")
+            assert client!=""
+            let fields=parse("{\"threadId\":\"fixture-thread\",\"expectedTurnId\":\"$scenario\",\"input\":[{\"type\":\"text\",\"text\":${std.json.encode(expected)}}]}")?
+            assert eq(steer.get("params")?,put(fields,"clientUserMessageId",.Str(client)))
             if no_ack { touch("steer-received")?; break }
             if scenario == "fourth" { fixture_io.append("steers",text)? }
             let ack = if text == first { if scenario == "second" { "second" } else { "fourth" } } else { "foreign" }

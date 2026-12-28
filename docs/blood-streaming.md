@@ -1,14 +1,14 @@
 # Reply streaming and recovery
 
 This review compares Tot at `71ae25ba4` with [T3 Code main at
-`2b60931f05`](https://github.com/pingdotgg/t3code/tree/2b60931f05267b572f8c5b1dd03919de67ba588d).
+`de9b023993`](https://github.com/pingdotgg/t3code/tree/de9b0239937b0103e368d34dd16842b3f8b5687e).
 Tot owns the Blood host, provider sessions and event log. The reference
 checkout is never needed to run Tot. The [upstream MIT notice](../vendor/t3/LICENSE)
 ships with Tot.
 
 ## What stays in the main conversation
 
-T3's [notification mailbox](https://github.com/pingdotgg/t3code/blob/2b60931f05267b572f8c5b1dd03919de67ba588d/apps/server/src/orchestration-v2/NotificationMailbox.ts)
+T3's [notification mailbox](https://github.com/pingdotgg/t3code/blob/de9b0239937b0103e368d34dd16842b3f8b5687e/apps/server/src/orchestration-v2/NotificationMailbox.ts)
 distinguishes messages, completion notices and undelivered steering.
 Two proposals address the [extra request to fetch a result](https://github.com/pingdotgg/t3code/pull/65603)
 and [following the right run after a follow-up](https://github.com/pingdotgg/t3code/pull/67711).
@@ -18,25 +18,39 @@ are checked against the owning chat and generation. [Durable notifications](../b
 wait for the main reply to finish. A partial reply must never satisfy a
 worker request. The changes below leave these delivery rules intact.
 
+## A follow-up during an answer
+
+Codex can start the next prompt in the same turn without completing the
+previous answer. [T3's replay case](https://github.com/pingdotgg/t3code/pull/65704)
+shows how to recognize that transition. Tot sends its existing message ID
+as `clientUserMessageId` on a steer. Only an echo of a sent ID from the
+same native thread and turn can close an unfinished answer. The host
+preserves the partial text, marks it interrupted and ignores late fragments
+for that item. A repeated echo cannot interrupt the next answer.
+
+The recorded prompt can also resolve an outstanding delivery before the
+RPC responds. For peers that send only the RPC response, the existing
+turn ID check still applies. A response alone does not interrupt text.
+
 ## Where work was repeated
 
 * **Provider input.** Each text fragment triggered a transaction with a
   running node, message and turn item. Both text records repeated the
-  entire growing reply. T3's [text buffering](https://github.com/pingdotgg/t3code/blob/2b60931f05267b572f8c5b1dd03919de67ba588d/apps/server/src/orchestration-v2/Adapters/ProviderTextDeltaCoalescer.ts)
-  and [bounded commit batches](https://github.com/pingdotgg/t3code/blob/2b60931f05267b572f8c5b1dd03919de67ba588d/apps/server/src/orchestration-v2/ProviderCommitBatch.ts)
+  entire growing reply. T3's [text buffering](https://github.com/pingdotgg/t3code/blob/de9b0239937b0103e368d34dd16842b3f8b5687e/apps/server/src/orchestration-v2/Adapters/ProviderTextDeltaCoalescer.ts)
+  and [bounded commit batches](https://github.com/pingdotgg/t3code/blob/de9b0239937b0103e368d34dd16842b3f8b5687e/apps/server/src/orchestration-v2/ProviderCommitBatch.ts)
   reduce that work. Tot's [Blood implementation](../backend/blood/assistant_stream.blood)
   keeps one buffer per active provider turn. The first text of an item is
   written immediately. Subsequent appends flush on a 50 ms schedule, at 64
   fragments or at 32 KiB. A larger single fragment goes straight through.
   Codex, Claude, Antigravity, Grok, Pi and both OpenCode protocols share
   this path. Each adapter still checks its own session and turn identity.
-* **Projection.** T3 [groups thread timestamp updates](https://github.com/pingdotgg/t3code/blob/2b60931f05267b572f8c5b1dd03919de67ba588d/apps/server/src/orchestration-v2/ProjectionStore.ts).
+* **Projection.** T3 [groups thread timestamp updates](https://github.com/pingdotgg/t3code/blob/de9b0239937b0103e368d34dd16842b3f8b5687e/apps/server/src/orchestration-v2/ProjectionStore.ts).
   [PR 67032](https://github.com/pingdotgg/t3code/pull/67032) separately
   proposes suppressing duplicate running nodes. Tot writes the node at
   first appearance and on status changes, reuses the decoded record, and
   skips repeated writes of the same thread timestamp. The event schema,
   stable transcript position and terminal provider text are unchanged.
-* **Phone delivery.** T3 [keeps replacement events in sequence order](https://github.com/pingdotgg/t3code/blob/2b60931f05267b572f8c5b1dd03919de67ba588d/apps/server/src/orchestration-v2/ThreadLiveEventCoalescer.ts).
+* **Phone delivery.** T3 [keeps replacement events in sequence order](https://github.com/pingdotgg/t3code/blob/de9b0239937b0103e368d34dd16842b3f8b5687e/apps/server/src/orchestration-v2/ThreadLiveEventCoalescer.ts).
   A [live Tot batch](../backend/blood/conversation_socket_replay.blood)
   retains the latest streaming message and turn item at their original
   positions. A different identity in either family, user input, tool or
