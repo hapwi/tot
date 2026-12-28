@@ -13,6 +13,10 @@ place. If copying or verification fails, Tot asks the previous supervisor to
 restart the original host. Check the chat and provider connections after
 relaunch. Some providers may need a new session.
 
+Subsequent Blood updates take a temporary SQLite snapshot. Tot removes
+that snapshot after it verifies the new host and saves the installation
+record to disk. This cleanup leaves the original migration stores intact.
+
 ## Manual upgrade for older installations
 
 Use these steps for a separately managed service, an older desktop without

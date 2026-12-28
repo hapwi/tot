@@ -26,12 +26,16 @@ questions from **Review decision** in Updates. Waiting preserves the
 selected host. Notification and handoff identities stay in the database.
 
 At the switch, Blood checks the stored instance and execution environment,
-takes SQLite snapshots of both stores and produces the new service
-configuration. Rune starts the candidate on the same port and verifies its
-reported identity, version and commit. It then atomically publishes the
+takes a temporary SQLite snapshot of each store and produces the new
+service configuration. Rune starts the candidate on the same port and
+verifies its identity, version and commit. It then atomically publishes the
 service description and receipt together. A failed switch attempts to
-restart the previously selected Blood service. Snapshots and the prior
-receipt are kept beside the replacement host for recovery.
+restart the previously selected Blood service.
+
+Only after the new receipt is durable does Rune remove this update’s
+snapshot directory. The prior receipt and any original stores from a
+split-database migration are kept separately. If cleanup is interrupted,
+the new host stays selected and inactive files may remain.
 
 On a supported relaunch the supervisor offers the new desktop a short
 window to adopt the running host. Adoption requires the selected instance,

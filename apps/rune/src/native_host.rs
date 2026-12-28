@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 
 const MANIFEST: &str = "tot-host-release.json";
 const BINARY: &str = "bin/tot-host";
+const UPDATE_SNAPSHOT: &str = "update-snapshot";
 const PRESERVE: &str =
     "Existing Tot host files were preserved. Fresh native setup requires an unused host directory.";
 
@@ -300,6 +301,9 @@ impl Candidate {
             stable,
         )?;
         if let Some(old) = &candidate.old {
+            if old.native {
+                private_dir(&candidate.slot.join(UPDATE_SNAPSHOT))?;
+            }
             let previous = candidate.slot.join("previous");
             private_dir(&previous)?;
             write_new(&previous.join("installation.json"), &old.bytes, 0o600)?;
@@ -377,7 +381,7 @@ impl Candidate {
         }
         if let Some(old) = &self.old {
             if old.native {
-                prepare.env("TOT_NATIVE_BACKUP", self.slot.join("previous"));
+                prepare.env("TOT_NATIVE_BACKUP", self.slot.join(UPDATE_SNAPSHOT));
                 if old.receipt["database"] == "tot.db" {
                     prepare.env("TOT_NATIVE_DATABASE", "tot.db");
                 }
@@ -517,15 +521,16 @@ impl Candidate {
                 fs::hard_link(&pending, &published)?;
                 let _ = fs::remove_file(pending);
             }
-            // Keep the originals in place until the new receipt is durable.
-            // An interrupted cleanup leaves only inactive recovery files.
+            // Keep recovery data until the verified host's receipt is durable.
+            // Cleanup failures must never roll back a committed switch.
             if fs::File::open(base).and_then(|dir| dir.sync_all()).is_ok()
                 && let Some(old) = &self.old
                 && old.native
-                && receipt["database"] == "tot.db"
-                && old.receipt["database"].is_null()
             {
-                let _ = archive_originals(&old.data, &self.slot.join("previous"));
+                if receipt["database"] == "tot.db" && old.receipt["database"].is_null() {
+                    let _ = archive_originals(&old.data, &self.slot.join("previous"));
+                }
+                let _ = fs::remove_dir_all(self.slot.join(UPDATE_SNAPSHOT));
             }
             Ok(())
         });

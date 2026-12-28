@@ -504,11 +504,29 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
         stable_return: false,
     };
     let blocked = Candidate::stage(&candidate, &directory, home, 0, &request, false).unwrap();
-    let collision = blocked.slot.join("previous/tot.db");
+    let collision = blocked.slot.join(UPDATE_SNAPSHOT).join("tot.db");
     fs::write(collision, b"occupied").unwrap();
     let error = replace(&owner, &directory, home, bin.as_os_str(), blocked);
     assert!(error.is_err());
     assert_eq!(fs::read(&record).unwrap(), original);
+    verify(&current, &origin).unwrap();
+    // Simulate a stale receipt at the final check, after the candidate starts.
+    let mut stale = Candidate::stage(&candidate, &directory, home, 0, &request, false).unwrap();
+    let recovery = stale.slot.join(UPDATE_SNAPSHOT).join("tot.db");
+    {
+        let _guard = owner.begin_change(Some(&instance)).unwrap();
+        stale.old.as_mut().unwrap().bytes.push(b'\n');
+        assert!(
+            stale
+                .activate(&owner, &directory, home, bin.as_os_str())
+                .is_err()
+        );
+    }
+    drop(stale);
+    assert_eq!(fs::read(&record).unwrap(), original);
+    assert!(recovery.is_file());
+    assert_eq!(sql(&recovery, "PRAGMA integrity_check"), "ok");
+    owner.start("tot-local.service").unwrap();
     verify(&current, &origin).unwrap();
     update(&digest).unwrap();
     assert!(update(&digest).is_err());
@@ -532,23 +550,24 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
         fs::read(previous.join("installation.json")).unwrap(),
         original
     );
-    for db in [&database, &previous.join("tot.db")] {
-        assert_eq!(
-            sql(db, "SELECT value FROM settings WHERE key='update-test'"),
-            r#""preserved""#
-        );
-        assert_eq!(
-            sql(
-                db,
-                "SELECT status FROM orchestration_v2_projection_runs WHERE run_id='held'"
-            ),
-            "completed"
-        );
-    }
+    assert!(!selected.join(UPDATE_SNAPSHOT).exists());
+    assert!(!previous.join("tot.db").exists());
+    assert!(recovery.is_file());
     assert_eq!(
-        sql(&previous.join("tot.db"), "PRAGMA integrity_check"),
-        "ok"
+        sql(
+            &database,
+            "SELECT value FROM settings WHERE key='update-test'"
+        ),
+        r#""preserved""#
     );
+    assert_eq!(
+        sql(
+            &database,
+            "SELECT status FROM orchestration_v2_projection_runs WHERE run_id='held'"
+        ),
+        "completed"
+    );
+    assert_eq!(sql(&database, "PRAGMA integrity_check"), "ok");
     owner.prepare_native_quit(&instance).unwrap();
     owner.close(&["tot-local.service"]);
     let reopened = Supervisor::listen(directory).unwrap();

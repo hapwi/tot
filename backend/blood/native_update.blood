@@ -67,8 +67,8 @@ priv fn copy_host_resources(source: str, target: str, depth: u64)
 }
 
 // Called with the exclusive execution lock and both identities checked.
-// Keep complete snapshots, including committed WAL pages, beside the old
-// receipt. Never copy a live sqlite file as a sequence of ordinary files.
+// Include committed WAL pages in the private snapshot Rune removes after
+// the switch is durable. Never copy a live SQLite file as ordinary files.
 fn save_update_store(db: u64, name: str, previous: str)
     needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed } {
     let info = std.sys.Fs.lstat(previous)?
