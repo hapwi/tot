@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot chat retries messages automatically when another host update briefly blocks delivery. If the host stays busy, Tot tells you to retry the message.
 - Tot uses less CPU while idle. The sidebar looks up persona settings directly, reuses unchanged worker history, and skips repeated checks of an empty In flight list.
 - Desktop updates free the space used by temporary database copies once the new Blood host is verified and saved.
 - Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.

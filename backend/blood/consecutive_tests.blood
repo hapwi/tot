@@ -1,0 +1,41 @@
+namespace tot
+
+priv layer ReleaseChatLock(blocker: u64): std.sys.Clock needs { SQLite } {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { assert SQLite.exec(blocker,"COMMIT")==0 }
+}
+
+test "ordered chat follow-ups survive a busy writer and retry exactly once" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("chat-busy", |dir: str| -> () {
+            let path = "$dir/tot.db"
+            let db = SQLite.open(path)
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            initialize(db)?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=0"))?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            let model = r#"{"instanceId":"codex","model":"offline"}"#
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+            run_sql(tx,"INSERT INTO orchestration_v2_turn_item_positions VALUES('tot-chat:s','original',1000000)",[])?
+            let blocker = SQLite.open(path)
+            defer { let _ = SQLite.close(blocker) }
+            let endpoint = "http://127.0.0.1:4317"
+            let first_req = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-1","text":"hi","orderedDelivery":true}"#,"")?
+            let next = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-2","text":"who are you","orderedDelivery":true,"afterMessageId":"follow-up-message-1"}"#,"")?
+            assert submit_chat(db,first_req,endpoint,"instance",true)?.status==202
+            check_db(SQLite.exec(blocker,"BEGIN IMMEDIATE"))?
+            assert storage_contention(SQLite.exec(db,"BEGIN IMMEDIATE"))
+            provide { ReleaseChatLock(blocker) } {
+                assert submit_chat(db,next,endpoint,"instance",true)?.status==202
+            }
+            assert submit_chat(db,next,endpoint,"instance",true)?.status==202
+            assert first(tx,"SELECT count(*) FROM tot_chat_steers WHERE run_id='run'",[],"")?=="2"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")?=="2"
+        })?
+    }
+}

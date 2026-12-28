@@ -70,6 +70,31 @@ fn settled_chat_page(db: u64, req: http.Request, endpoint: str, instance: str, n
     })?
 }
 
+// A provider update can hold the writer while a follow-up arrives. Retry
+// only after rollback, with the original message ID and fresh authorization.
+fn submit_chat(db: u64, req: http.Request, endpoint: str, instance: str, enabled: bool) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Random } fails { std.json.Bad, std.os.Errno } {
+    loop (attempt = 0u64) {
+        let now = std.sys.Clock.wall().ns / 1000000
+        try {
+            return transaction(db,true,|mut host: Tx| -> http.Response {
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                main_chat(host,db,req,enabled)?
+            })?
+        } catch {
+            DbError { code } => {
+                if !storage_contention(code) { return denied(500,"Could not save this message (database error $code).") }
+                if attempt>=2 || SQLite.in_transaction(db) || std.tasks.scope_cancelled() {
+                    return denied(503,"The host is busy. Retry this message.")
+                }
+                std.sys.Clock.sleep(std.time.millis(100))
+            },
+            _ => ?
+        }
+        continue(attempt+1)
+    }
+}
+
 fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let write = req.route_id() == 35 || req.route_id() == 106 || req.route_id()==386
