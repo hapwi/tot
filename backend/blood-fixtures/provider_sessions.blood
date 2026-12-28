@@ -270,6 +270,10 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
             write("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${stop.get("request_id")?},\"response\":{}}}")?
             return
         }
+        if line.contains("FORCE_PROVIDER_ERROR") {
+            write(r#"{"type":"result","session_id":"SESSION","subtype":"success","is_error":false,"terminal_reason":"api_error","api_error_status":529,"result":"DISCARD_ERROR_RESULT"}"#.replace("SESSION",sid))?
+            return
+        }
         if line.contains("LAUNCH_ISOLATED") {
             provider_mcp.launch(mut buf,mut pos,.Null,"claudeAgent","claude-sonnet-4-6")?
         } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"claudeAgent","")? }
@@ -279,6 +283,11 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
         }
         let id = std.Uuid.v4()?.text()
         let usage = r#"{"input_tokens":1600,"cache_creation_input_tokens":100,"cache_read_input_tokens":300,"output_tokens":180,"reasoning_tokens":45}"#
+        // Several background tasks can finish together. The CLI sends a
+        // zero-turn acknowledgment before the reply that answers them.
+        if !resumed && line.contains("Offline turn 1") {
+            write(r#"{"type":"result","session_id":"SESSION","origin":{"kind":"task-notification","runId":"worker"},"num_turns":0,"subtype":"success","is_error":false,"terminal_reason":null,"result":""}"#.replace("SESSION",sid))?
+        }
         write("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"$id\"}}}")?
         for chunk in ["Claude"," offline"," reply"] {
             write(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"TEXT"}}}"#.replace("TEXT",chunk))?

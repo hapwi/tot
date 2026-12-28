@@ -32,6 +32,25 @@ The recorded prompt can also resolve an outstanding delivery before the
 RPC responds. For peers that send only the RPC response, the existing
 turn ID check still applies. A response alone does not interrupt text.
 
+## When Claude sends more than one result
+
+[T3's Claude adapter](https://github.com/pingdotgg/t3code/blob/bb6439df0ee26056011461b015ae968bbb485045/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts)
+distinguishes a task notification from an answer. Its [background command
+fix](https://github.com/pingdotgg/t3code/pull/67849) also tracks work across
+turns in a persistent SDK session. Tot starts a CLI process for each turn
+and keeps project work in its own durable threads. Waiting for an arbitrary
+second reply would leave ordinary turns open.
+
+The [Blood transport](../backend/blood/claude_transport.blood) continues
+reading only for a successful, empty, zero-turn result explicitly identified
+as a task notification. It sends no extra prompt. An ordinary empty reply
+still settles. Explicit aborts, provider failure reasons, rate limits and
+overload take precedence over the outer success flag. The [offline CLI
+peer](../backend/blood-fixtures/provider_sessions.blood) reproduces the
+early notification and an overloaded response. The [host test](../backend/blood/provider_host_tests.blood)
+checks that the actual reply arrives, resumptions send each prompt once,
+and the overloaded response cannot become an assistant answer.
+
 ## Where work was repeated
 
 * **Provider input.** Each text fragment triggered a transaction with a

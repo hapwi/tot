@@ -617,6 +617,30 @@ priv fn extract_claude_tool_result_text(content: std.json.Value) -> str {
     std.text.join(parts, "\n")
 }
 
+// A successful envelope can describe a stopped turn or acknowledge a
+// background task without answering the prompt. Only that exact zero-turn
+// notice is nonterminal. Ordinary empty replies still finish the turn.
+fn claude_result_status(frame: std.json.Value, interrupt_sent: bool) -> Option<str> {
+    let reason = attr(frame, "terminal_reason")
+    if reason == "aborted_streaming" || reason == "aborted_tools" { return .Some("interrupted") }
+    let failed = match reason {
+        "api_error" | "model_error" | "image_error" | "blocking_limit" | "prompt_too_long" |
+        "budget_exhausted" | "malformed_tool_use_exhausted" | "structured_output_retry_exhausted" |
+        "tool_deferred_unavailable" | "turn_setup_failed" | "rapid_refill_breaker" => true,
+        _ => false
+    }
+    let api = member(frame, "api_error_status").as_i64()
+    let error = member(frame, "is_error").as_bool()
+    if failed || api == .Some(429) || api == .Some(529) || attr(frame, "subtype") != "success" || error == .Some(true) {
+        return .Some(if interrupt_sent { "interrupted" } else { "failed" })
+    }
+    if error == .Some(false) && member(frame, "num_turns").as_i64() == .Some(0) &&
+        attr(member(frame, "origin"), "kind") == "task-notification" && member(frame, "result").as_str() == .Some("") {
+        return .None
+    }
+    .Some("completed")
+}
+
 fn claude_stream(
     db: u64,
     plan: CodexStart,
@@ -843,15 +867,8 @@ fn claude_stream(
             continue
         }
         if kind == "result" {
+            let .Some(status) = claude_result_status(frame, interrupt_sent) else { continue }
             let subtype = attr(frame, "subtype")
-            let is_err = (frame.get("is_error") ?? std.json.Value.Null).as_bool() == .Some(true)
-            let status = if interrupt_sent && (subtype != "success" || is_err) {
-                "interrupted"
-            } else if subtype == "success" && !is_err {
-                "completed"
-            } else {
-                "failed"
-            }
             let result_text = attr(frame, "result")
             if status == "completed" && result_text != "" && !emitted_text {
                 let mid = if current_msg_id != "" { current_msg_id.clone() } else { "msg-${plan.run}" }
