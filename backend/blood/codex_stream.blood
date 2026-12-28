@@ -238,9 +238,20 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     let full = if change == .Append { "${attr(old,"text")}$text" } else { text.clone() }
     let done = change == .Complete
     let status = if done { "completed" } else { "running" }
-    let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
-    let record = native_item_node(tx,plan,run,suffix,turn,native,"assistant_message",status,since,now)?
+    // The first write commits the node and position with the item. A text
+    // batch never needs another max(ordinal) or a speculative position insert.
+    let node_changed = previous == "{}" || attr(old,"status") != status
+    let record = if node_changed {
+        let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
+        native_item_node(tx,plan,run,suffix,turn,native,"assistant_message",status,since,now)?
+    } else {
+        first(tx,r#"SELECT payload_json FROM orchestration_v2_projection_nodes
+            WHERE node_id=? AND thread_id=? AND run_id=? AND provider_turn_id=?
+              AND kind='assistant_message' AND status='running'"#,
+            ["node:$suffix",plan.thread.clone(),plan.run.clone(),turn.clone()],"")?
+    }
+    if record == "" { fail DbError { code: 19 } }
     let body = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'runId',
         'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json_array(),
         'text',?3,'streaming',json(CASE WHEN ?2->>'status'='completed' THEN 'false' ELSE 'true' END),
@@ -254,9 +265,7 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     if label == "commentary" || label == "partial_answer" || label == "final_answer" {
         item = first(tx,"SELECT json_set(?,'$.phase',?)",[item,label],"")?
     }
-    // Text and phase live on the item and message. The running node is
-    // unchanged until settlement, and the first write committed all three.
-    if previous == "{}" || attr(old,"status") != status {
+    if node_changed {
         let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,plan.driver,now)?
     }
     let _ = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now)?
