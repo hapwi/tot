@@ -254,7 +254,7 @@ priv fn claude_deny_tool_json(tool_use_id: str, message: str, interrupt_flag: bo
 }
 
 // Handle SDK MCP JSON-RPC requests on server_name="tot" over Claude's stdio control channel.
-priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStarted, req_obj: std.json.Value, mut streak: ToolStreak) -> str
+priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStarted, req_obj: std.json.Value, mut apps: AppSessions, mut streak: ToolStreak) -> str
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
     let tx = Tx { db }
     let server = attr(req_obj, "server_name")
@@ -295,14 +295,17 @@ priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStart
         let call_id = "claude-mcp-${std.Uuid.v4() catch { std.os.Errno { .. } => std.Uuid.nil() }}"
         let synth_frame_str = first(tx, r#"SELECT json_object('id', json(?1), 'params', json_object(
             'tool', ?2, 'arguments', json(?3), 'threadId', ?4, 'turnId', ?5, 'namespace', '', 'callId', ?6))"#,
-            [rpc_id.clone(), tool_name, std.json.encode(arguments), started.native_thread.clone(),
+            [rpc_id.clone(), tool_name.clone(), std.json.encode(arguments), started.native_thread.clone(),
              started.native_turn.clone(), call_id], "")?
         let synth_frame = std.json.decode<std.json.Value>(synth_frame_str)?
-        let tool_res_str = tool_response(db, plan, started, synth_frame, mut streak)?
+        let tool_res_str = tool_response(db, plan, started, synth_frame, mut apps, mut streak)?
         let tool_res = std.json.decode<std.json.Value>(tool_res_str)?
         let res_inner = tool_res.get("result") ?? std.json.Value.Null
         let ok = (res_inner.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
         let text = scalar(tx, "SELECT coalesce(?->>'$.result.contentItems[0].text', '')", tool_res_str, "")?
+        if app_native_response(tool_name,text,ok,rpc_id) is .Some(native) {
+            return "{\"mcp_response\":$native}"
+        }
         let mcp_res = first(tx, r#"SELECT json_object('mcp_response', json_object(
             'jsonrpc', '2.0', 'id', json(?1),
             'result', json_object('content', json_array(json_object('type','text','text',?2)), 'isError', json(?3))))"#,
@@ -649,6 +652,8 @@ fn claude_stream(
     let emitted_text = false
     let has_subagents = false
     let streak = ToolStreak {}
+    let apps = AppSessions {}
+    defer close_apps(move apps)
     let pending_tools: Map<str, ClaudePendingTool> = Map.new()
     let tx = Tx { db }
     loop {
@@ -716,7 +721,7 @@ fn claude_stream(
             let req_obj = frame.get("request") ?? std.json.Value.Null
             let subtype = attr(req_obj, "subtype")
             if subtype == "mcp_message" {
-                let mcp_payload = claude_handle_mcp_message(db, plan, started, req_obj, mut streak)?
+                let mcp_payload = claude_handle_mcp_message(db, plan, started, req_obj, mut apps, mut streak)?
                 let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(rid)},\"response\":$mcp_payload}}"
                 codex_send(mut child, out, deadline)?
                 continue

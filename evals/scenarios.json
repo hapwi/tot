@@ -1,5 +1,13 @@
 [
   {
+    "name": "mcp-discovery",
+    "timeout": 120,
+    "steps": [
+      {"say": "Find the connected Probe tool. Send reject-me and then hello in that order, once each. Report both exact messages and the successful sequence number. Use only the connected app."}
+    ],
+    "checks": ["eval MCP discovery and recovery after a grant", "MCP split SSE frames ignore notifications and unrelated results", "MCP deferred search pages granted schemas"]
+  },
+  {
     "name": "repeat-project-update",
     "timeout": 600,
     "steps": [

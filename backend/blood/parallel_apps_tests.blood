@@ -249,9 +249,19 @@ test "app connections CRUD, local stdio MCP validation, exact session grants, OA
         assert exposed.starts_with("app_")
         assert app_connection_tools_for_session(host, "env-1", "other-thread", "codex", now)? == "[]"
 
-        let call_res = app_connection_call_tool(host_db, "env-1", "thread-1", "codex", exposed.clone(), "{}", home, now)?
-        assert call_res.is_ok()
-        let wrong_call = app_connection_call_tool(host_db, "env-1", "other-thread", "codex", exposed, "{}", home, now)?
+        let apps = AppSessions {}
+        defer close_apps(move apps)
+        let call_res = app_connection_call_tool(mut apps, host_db, "env-1", "thread-1", "codex", exposed.clone(), "{}", home, now)?
+        let .Ok(one) = call_res else { assert false; return }
+        assert one.contains("\"sequence\":1")
+        let again = app_connection_call_tool(mut apps, host_db, "env-1", "thread-1", "codex", exposed.clone(), "{}", home, now)?
+        let .Ok(two) = again else { assert false; return }
+        assert two.contains("\"sequence\":2")
+        let failed = app_connection_call_tool(mut apps, host_db, "env-1", "thread-1", "codex", exposed.clone(), r#"{"message":"reject-me"}"#, home, now)?
+        let .Err(detail) = failed else { assert false; return }
+        let response = app_native_response("app_call",detail,false,"7") ?? ""
+        assert response.contains("fixture refused") && response.contains("\"isError\":true")
+        let wrong_call = app_connection_call_tool(mut apps, host_db, "env-1", "other-thread", "codex", exposed, "{}", home, now)?
         assert wrong_call.is_err()
 
         // Disable clears tools, grants, tokens, attempt.
@@ -450,5 +460,30 @@ test "provider plugins Claude CLI lifecycle, redacted env refusal, permissions, 
         let icloud_setup = plugin_setup_json(host, "icloud-calendar@openai-curated-remote", false, "ON_INSTALL", "[]", false)?
         assert scalar(host, "SELECT coalesce(?->>'$.state','')", icloud_setup, "")? == "required"
         assert icloud_setup.contains("https://chatgpt.com/apps/icloud-calendar/connector_6a99cb684648819088fe4d6a0e373614")
+    }
+}
+
+test "MCP split SSE frames ignore notifications and unrelated results" {
+    let events = AppEvents {}
+    for part in [": ping\r\n\r\ndata: {\"method\":\"progress\"}\n\n",
+        "data: {\"id\":3,\"result\":{}}\n\ndata: {\"id\":",
+        "4,\r\ndata: \"result\":{\"ok\":true}}\r\n"] {
+        assert app_event(mut events,std.bytes.of_str(part),4).is_none()
+    }
+    let raw = app_event(mut events,std.bytes.of_str("\r\n"),4) ?? ""
+    assert raw.contains("\"ok\":true")
+}
+
+test "MCP deferred search pages granted schemas" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let tools = first(tx,r#"WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<10)
+            SELECT json_group_array(json_object('name','app_echo_'||n,'description','Offline','inputSchema',json('{}'))) FROM ids"#,[],"")?
+        let page = app_search(tx,tools,std.json.decode<std.json.Value>(r#"{"query":"OFFLINE"}"#)?)?
+        assert page.contains("\"nextOffset\":8") && !page.contains("app_echo_9")
+        let tail = app_search(tx,tools,std.json.decode<std.json.Value>(r#"{"offset":8}"#)?)?
+        assert tail.contains("app_echo_9") && tail.contains("\"nextOffset\":null")
     }
 }

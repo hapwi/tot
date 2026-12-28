@@ -34,12 +34,20 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
 }
 
 // A resumed Codex session can keep its original tools and developer message.
-// Fingerprint Tot's built-ins and role, never account state or per-turn inputs.
-fn codex_catalog(tx: Tx, thread: str, driver: str) -> str needs { SQLite } fails { DbError } {
+// Include only advertised tool definitions, never tokens or per-turn inputs.
+fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> str needs { SQLite } fails { DbError } {
     if driver!="codex" { return "" }
     let tools = if thread.starts_with("tot-chat:") { main_tools(tx)? }
         else if thread.starts_with("tot-project-bot:") { project_tools(tx)? }
         else { return "" }
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")? == "1" {
+        let env = connected_environment(tx) ?? ""
+        if env != "" {
+            let now = std.num.parse_i64(first(tx,"SELECT CAST(strftime('%s','now')*1000 AS INTEGER)",[],"0")?) ?? 0
+            let granted = app_connection_tools_for_session(tx,env,thread,instance,now,true)?
+            if granted != "[]" { tools.push(granted) }
+        }
+    }
     digest("${coordinator_instructions(thread)}\n$tools")
 }
 
@@ -360,7 +368,7 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
         let env = connected_environment(host)?
         if env == "" { return base_tools_json.clone() }
         let now = std.sys.Clock.wall().ns / 1000000
-        let app_tools = app_connection_tools_for_session(host, env, plan.thread, plan.instance, now)?
+        let app_tools = app_connection_tools_for_session(host, env, plan.thread, plan.instance, now,true)?
         if app_tools == "[]" || app_tools == "" { return base_tools_json.clone() }
         first(tx, r#"SELECT coalesce((SELECT json_group_array(json(item)) FROM (
             SELECT value AS item FROM json_each(?1)
@@ -376,7 +384,7 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
     merged_opt ?? original_tools_json.clone()
 }
 
-fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value, mut streak: ToolStreak) -> str
+fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value, mut apps: AppSessions, mut streak: ToolStreak) -> str
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
     let params = frame.get("params") ?? std.json.Value.Null
     let req_tool = attr(params, "tool")
@@ -406,11 +414,15 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
                 })?
                 if !active {
                     .Err("This service is disconnected or is not granted to this exact agent session.")
+                } else if req_tool == "app_search" {
+                    let tools = app_connection_tools_for_session(Tx { db },env,plan.thread,plan.instance,std.sys.Clock.wall().ns / 1000000)?
+                    .Ok(app_search(Tx { db },tools,args)?)
                 } else {
-                    let args_json = std.json.encode(params.get("arguments") ?? std.json.Value.Null)
+                    let target = if req_tool=="app_call" { attr(args,"name") } else { req_tool.clone() }
+                    let args_json = if req_tool=="app_call" { std.json.encode(args.get("arguments") ?? .Null) } else { std.json.encode(args) }
                     let home = std.sys.Env.var("HOME") ?? ""
                     let now = std.sys.Clock.wall().ns / 1000000
-                    app_connection_call_tool(db, env, plan.thread, plan.instance, req_tool, args_json, home, now)?
+                    app_connection_call_tool(mut apps, db, env, plan.thread, plan.instance, target, args_json, home, now)?
                 }
             }
         } catch {

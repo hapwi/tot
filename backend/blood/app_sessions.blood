@@ -1,0 +1,166 @@
+namespace tot
+
+// Bound to a single provider turn. Never share process handles across turns.
+linear struct AppSessions {
+    local: Vec<LocalApp> = Vec.new_linear<LocalApp>(),
+    remote: Vec<RemoteApp> = [],
+    serial: u64 = 1
+}
+
+linear struct LocalApp {
+    binding: str,
+    child: std.sys.IoChild,
+    buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0
+}
+
+struct RemoteApp { binding: str, url: str, token: str, sid: str }
+
+fn close_apps(move apps: AppSessions) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let AppSessions { local, remote, .. } = apps
+    for session in move local { stop_app_child(move session) }
+    for session in remote { app_end_remote(session.url,session.token,session.sid) }
+}
+
+fn stop_app_child(move session: LocalApp) needs { std.sys.Process } {
+    let LocalApp { child, .. } = session
+    std.sys.IoChild.abort(move child)
+}
+
+fn take_local(mut apps: AppSessions, binding: str) -> Option<LocalApp> {
+    for i in 0..apps.local.len_linear() {
+        if apps.local[i].binding == binding { return (try apps.local.swap_remove(i)).ok() }
+    }
+    .None
+}
+
+fn app_result(value: std.json.Value) -> Result<str,str> {
+    if !value.is_object() || (!(value.get("content") ?? .Null).is_array() && !value.get_view("structuredContent").is_some()) {
+        return .Err("The MCP service returned an invalid tool result.")
+    }
+    // Private resource metadata is not part of the model's context.
+    let visible = without_member(value,"_meta")
+    if (value.get("isError") ?? .Null) == .Bool(true) { return .Err(std.json.encode(visible)) }
+    .Ok(std.json.encode(visible))
+}
+
+// SSE frames may cross chunk or UTF-8 boundaries. Only a complete response to
+// our request ends the read, even if the server keeps its stream open.
+struct AppEvents {
+    line: std.bytes.Bytes = std.bytes.Bytes.new(),
+    data: str = ""
+}
+
+fn app_event(mut events: AppEvents, bytes: [u8], serial: u64) -> Option<str> {
+    for b in bytes {
+        if b != 10 { if b != 13 { events.line.push_byte(b) }; continue }
+        let line = events.line.to_str() ?? ""
+        events.line = std.bytes.Bytes.new()
+        if line == "" {
+            let raw = std.mem.replace(mut events.data,"")
+            let .Ok(msg) = try std.json.decode<std.json.Value>(raw) else { continue }
+            if app_response_matches(msg,serial) { return .Some(raw) }
+        } else if (try std.text.strip_prefix(line,"data:")) is .Ok(part) {
+            if events.data != "" { events.data.push("\n") }
+            events.data.push(part)
+        }
+    }
+    .None
+}
+
+fn app_response_matches(msg: std.json.Value, serial: u64) -> bool {
+    (msg.get("id") ?? .Null).as_i64() == .Some(serial.to_i64()) && !msg.get_view("method").is_some() &&
+        (msg.get_view("result").is_some() || msg.get_view("error").is_some())
+}
+
+// ClientFetch buffers until EOF. Drive a single HTTPS request with the HTTP
+// reactor so an SSE response can finish while the upstream is still open.
+fn app_read_rpc(move req: http.ClientRequest, serial: u64, config: http.ClientReactorConfig) -> OutboundResponse
+    needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { OutboundError } {
+    let failure = OutboundError { status: 0, message: "No matching MCP response.", network: true, timeout: false }
+    let .Ok(roots) = try tls.TrustStore.system() else { fail failure }
+    let .Ok(core) = try http.ClientReactorCore.open(config) else { fail failure }
+    defer http.ClientReactorCore.shutdown(move core)
+    let .Ok(prepared) = try config.resolve_request(move req,.Some(move roots)) else { fail failure }
+    let _ = core.submit_open(move prepared,std.sys.Clock.now())
+    let events = AppEvents {}
+    let buf = std.bytes.Bytes.new()
+    let size = 0u64
+    let status = 0u16
+    let headers = http.ClientHeaders.new()
+    let stream = false
+    let body: Option<http.BodyHandle> = .None
+    defer {
+        match move body {
+            .Some(handle) => { let _ = core.submit_close(move handle,true,std.sys.Clock.now()) },
+            .None => ()
+        }
+    }
+    let done = false
+    let failed = false
+    while !done && !failed {
+        if !core.has_events() {
+            if (try core.poll_once(.None)).is_err() { fail failure }
+            continue
+        }
+        let batch = core.take_events()
+        for event in move batch {
+            match event {
+                .Opened { response, .. } => {
+                    let (code,fields,handle) = http.OpenedResponse.into_parts(move response)
+                    status = code
+                    headers = fields
+                    stream = std.text.lower(headers.get("content-type") ?? "").contains("text/event-stream")
+                    done = status < 200 || status >= 300
+                    match std.mem.replace(mut body,.Some(move handle)) {
+                        .Some(prev) => { let _ = core.submit_close(move prev,true,std.sys.Clock.now()); failed = true },
+                        .None => ()
+                    }
+                },
+                .ReadDone { chunk, .. } => {
+                    size += chunk.data.len()
+                    if size > APP_MAX_HTTP_BYTES { failed = true }
+                    else if stream {
+                        if app_event(mut events,chunk.data.view_of(),serial) is .Some(raw) {
+                            buf.push_str(raw)
+                            done = true
+                        }
+                    } else { buf.push_bytes(chunk.data.view_of()) }
+                    if chunk.done { done = true }
+                },
+                .OpenFailed { .. } | .ReadFailed { .. } | .Closed { .. } => failed = true
+            }
+        }
+        if !done && !failed {
+            if body is .Some(handle) {
+                if core.submit_read(handle,16384,std.sys.Clock.now()).is_err() { fail failure }
+            } else { fail failure }
+        }
+    }
+    if failed { fail failure }
+    OutboundResponse { status,headers,body: buf.to_str() ?? "" }
+}
+
+const APP_SEARCH: str = r#"{"name":"app_search","type":"function","description":"Search connected apps by keyword or list with an empty query. Returns up to 8 tool names and schemas. Pass nextOffset for more.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}}}"#
+const APP_CALL: str = r#"{"name":"app_call","type":"function","description":"Call a connected tool by exact name from app_search with arguments matching its schema.","inputSchema":{"type":"object","required":["name","arguments"],"properties":{"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":true}}}}"#
+
+fn app_search(tx: Tx, tools: str, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH matches AS (
+        SELECT value FROM json_each(?1)
+        WHERE instr(lower(value->>'name' || ' ' || (value->>'description')),lower(?2))>0
+        LIMIT 9 OFFSET max(0,cast(coalesce(?3->>'offset',0) AS INTEGER))
+    ) SELECT json_object('tools',json((SELECT json_group_array(json(value)) FROM (SELECT value FROM matches LIMIT 8))),
+        'nextOffset',CASE WHEN count(*)>8 THEN max(0,cast(coalesce(?3->>'offset',0) AS INTEGER))+8 END) FROM matches"#,
+        [tools.clone(),attr(args,"query"),std.json.encode(args)],"{}")?
+}
+
+// Native MCP bridges can preserve content blocks and structuredContent. Codex
+// dynamic tools receive the entire JSON result as inputText instead.
+fn app_native_response(tool: str, text: str, ok: bool, id: str) -> Option<str> {
+    if !tool.starts_with("app_") || tool=="app_search" { return .None }
+    let .Ok(value) = try std.json.decode<std.json.Value>(text) else { return .None }
+    if !value.get_view("content").is_some() { return .None }
+    let result = with_member(value,"isError",.Bool(!ok))
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${std.json.encode(result)}}")
+}

@@ -99,7 +99,7 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
         let _ = emit_thread(tx,cmd,event,session,plan.instance,plan.driver,now)?
         let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,plan.instance,plan.driver,now)?
         if plan.native=="" {
-            let catalog = codex_catalog(tx,plan.thread,plan.driver)?
+            let catalog = codex_catalog(tx,plan.thread,plan.driver,plan.instance)?
             if catalog!="" {
                 run_sql(tx,"INSERT OR REPLACE INTO tot_codex_toolsets(provider_thread_id,native_id,catalog) VALUES(?,?,?)",
                     [plan.binding.clone(),native.clone(),catalog])?
