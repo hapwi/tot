@@ -16,8 +16,7 @@ mod update_notes;
 mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
-pub(crate) use settings_nav::{focus_search as focus_settings_search, settings_view, SETTINGS_WIDE_MIN_WIDTH};
-pub(crate) use settings_personal::ORB_PICTURE as SETTINGS_ORB;
+pub(crate) use settings_nav::{focus_search as focus_settings_search, settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_FORM_MIN_WIDTH, SETTINGS_WIDE_MIN_WIDTH};
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;
@@ -716,6 +715,92 @@ impl DesktopSurfacesState {
             }
             _ => false,
         }
+    }
+
+    /// What Escape does before it leaves Settings: closes the question or editor over the page.
+    /// One with unsaved text stays, and says so.
+    pub(crate) fn escape_settings_sheet(&mut self) -> bool {
+        if self.cancel_settings_confirmation() {
+            return true;
+        }
+        if self.mutation.is_pending() {
+            return false;
+        }
+        let blank = |fields: &[&TextEdit]| fields.iter().all(|field| field.text.trim().is_empty());
+        let unsaved = match self.settings_tab {
+            SettingsTab::Memory => {
+                let Some(id) = &self.memory_editing_id else { return false };
+                let saved = self.memory_data.as_ref().and_then(|data| data.entries.iter().find(|entry| entry.stable_id() == *id));
+                let unsaved = saved.is_some_and(|entry| entry.value.trim() != self.memory_edit_draft.text.trim());
+                if !unsaved { self.cancel_memory_edit(); }
+                unsaved
+            }
+            SettingsTab::Projects if self.project_detail.is_some() => {
+                if self.storage_report.is_none() { return false; }
+                let unsaved = !self.storage_selection.is_empty();
+                if !unsaved { self.storage_report = None; }
+                unsaved
+            }
+            SettingsTab::Projects => {
+                if self.project_folders.take().is_some() { return true; }
+                let Some(members) = &self.group_members else { return false };
+                let unsaved = !members.is_empty() || !blank(&[&self.group_name]);
+                if !unsaved { self.group_members = None; }
+                unsaved
+            }
+            SettingsTab::Personas => {
+                if !self.persona_form_open && self.persona_edit_previous_id.is_none() { return false; }
+                let saved = self.persona_edit_previous_id.as_ref().and_then(|id|
+                    self.personas_data.as_ref()?.personas.iter().find(|persona| persona.id == *id));
+                let unsaved = match saved {
+                    Some(saved) => self.persona_name.text != saved.name || self.persona_id.text != saved.id
+                        || self.persona_description.text != saved.description || self.persona_instructions.text != saved.instructions,
+                    None => !blank(&[&self.persona_name, &self.persona_id, &self.persona_description, &self.persona_instructions]),
+                };
+                if !unsaved { self.reset_persona_form(); }
+                unsaved
+            }
+            SettingsTab::Routines => {
+                let Some(id) = &self.routine_editing_id else { return false };
+                let saved = self.routines_data.as_ref().and_then(|data| data.routines.iter().find(|routine| routine.id == *id));
+                let unsaved = saved.is_some_and(|routine| routine.title != self.routine_edit_title.text.trim()
+                    || routine.prompt != self.routine_edit_prompt.text.trim());
+                if !unsaved { self.routine_editing_id = None; }
+                unsaved
+            }
+            SettingsTab::Providers => {
+                if let Some(id) = &self.provider_editing_id {
+                    let Some(row) = self.providers_data.as_ref().and_then(|data| data.providers.iter().find(|row| row.instance_id == *id))
+                        else { return false };
+                    let config = row.config.clone().unwrap_or_default();
+                    let name = if row.name == row.instance_id { "" } else { row.name.as_str() };
+                    let unsaved = [(&self.provider_edit_name, name), (&self.provider_edit_binary, config.binary_path.as_str()),
+                        (&self.provider_edit_home, config.home_path.as_str()), (&self.provider_edit_args, config.launch_args.as_str())]
+                        .iter().any(|(edit, saved)| edit.text.trim() != saved.trim());
+                    if unsaved { self.settings_notice = Some("Save or cancel first.".into()); }
+                    else { self.provider_editing_id = None; }
+                    return true;
+                }
+                if !self.provider_add_open { return false; }
+                let unsaved = !blank(&[&self.provider_add_display_name, &self.provider_add_instance_id]);
+                if !unsaved { self.clear_provider_add(); }
+                unsaved
+            }
+            SettingsTab::HostDevices if self.pairing_panel_open => {
+                self.toggle_pairing_panel();
+                false
+            }
+            SettingsTab::HostDevices if self.network_options_open => {
+                let unsaved = self.network_hostname_dirty || self.network_port_dirty;
+                self.network_options_open = unsaved;
+                unsaved
+            }
+            _ => return false,
+        };
+        if unsaved {
+            self.settings_notice = Some("Save or cancel first.".into());
+        }
+        true
     }
 
     pub fn close(&mut self) -> bool {
@@ -4065,7 +4150,7 @@ pub fn view<S: 'static>(
 ) -> El {
     let s = read(state);
     match s.active {
-        Some(DesktopSurface::Settings) => settings_view(s, write, c, narrow, marks, None, false),
+        Some(DesktopSurface::Settings) => settings_view(s, write, c, narrow, narrow, marks, false),
         Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow, dock_room),
         None => el().w_full().grow(1.),
     }

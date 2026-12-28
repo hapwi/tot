@@ -2343,32 +2343,35 @@ fn settings_uses_dialog(s: &State, size: (f32, f32), safe: [f32; 4]) -> bool {
 }
 
 fn settings_page(
-    s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool,
+    s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4],
 ) -> El {
     let [top, right, bottom, left] = safe;
     let width = (size.0 - left - right).max(0.);
     let height = (size.1 - top - bottom).max(0.);
     let dialog = settings_uses_dialog(s, size, safe);
     let (settings_width, settings_height) = if dialog {
-        ((width - 64.).min(940.), (height - 48.).min(820.))
+        ((width - 64.).min(1040.), (height - 48.).min(780.))
     } else {
         (width, height)
     };
     let narrow = settings_width < desktop_surfaces::SETTINGS_WIDE_MIN_WIDTH;
-    let orb = (s.surfaces.settings_tab == desktop_surfaces::SettingsTab::General).then(|| mark(s, None, desktop_surfaces::SETTINGS_ORB, c));
     let settings = desktop_surfaces::settings_view(&s.surfaces, |s: &mut State| &mut s.surfaces,
-        c, narrow, &s.marks, orb, dialog);
+        c, narrow, settings_width < desktop_surfaces::SETTINGS_FORM_MIN_WIDTH, &s.marks, dialog);
     let page = col().key("settings-workspace").label("Settings").no_window_drag()
         .child(settings)
         .children(composer_model::overlays(s, c, (settings_width, settings_height)));
     let titlebar = el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
-        .h(top).window_drag();
+        .h(top).window_drag()
+        // The sidebar runs up under the window's own buttons.
+        .children((!dialog && !narrow && !s.embedded).then(|| el().key("settings-titlebar-rail")
+            .absolute(left, 0.).size(desktop_surfaces::SETTINGS_NAV_WIDTH, top).fill(c.chrome)
+            .border_sides([0., 1., 0., 0.], c.edge_soft).a11y_hidden()));
     let layer = el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .transition(rune::Transition::none());
     let layer = if dialog {
         let dialog = floating_surface(page.role("dialog").size(settings_width, settings_height)
             .modal_tx(false, |s: &mut State, tx| {
-                if !s.surfaces.cancel_settings_confirmation() {
+                if !s.surfaces.escape_settings_sheet() {
                     s.surfaces.dismiss_settings();
                     tx.focus_when_shown("settings", tx.by_keys());
                 }
@@ -2382,7 +2385,7 @@ fn settings_page(
         layer.fill(c.panel).child(titlebar).child(page.role("region")
             .pin(Some(left), Some(top), Some(right), Some(bottom)).fill(c.panel))
     };
-    layer.children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
+    layer.children(s.surfaces.appearance_toast(c, top + 8.))
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -3022,7 +3025,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if settings_open {
             return col().w_full().h_full()
                 .child(window.inert().a11y_hidden().opacity(if settings_dialog { 1. } else { 0. }).opacity_motion(rune::Anim::INSTANT))
-                .child(settings_page(s, &c, window_size, settings_safe, reduced_motion))
+                .child(settings_page(s, &c, window_size, settings_safe))
                 .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.

@@ -156,6 +156,14 @@ impl Camera {
         }), width, height)
     }
 
+    /// Where the sidebar's rows are, for reviewers who link the pictures together.
+    fn note_sidebar(&self, rt: &Runtime<State>, width: u32) {
+        let Some((dir, ..)) = &self.0 else { return };
+        let rows: Vec<_> = rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("settings-tab-")))
+            .map(|e| json!({"key": e.key, "label": e.label, "rect": e.rect})).collect();
+        std::fs::write(dir.join(format!("{width}-sidebar.json")), serde_json::to_string_pretty(&rows).unwrap()).unwrap();
+    }
+
     fn shoot(&mut self, rt: &mut Runtime<State>, name: &str) {
         let Some((dir, gpu, renderer, target)) = &mut self.0 else { return };
         renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
@@ -175,14 +183,18 @@ impl Camera {
 #[test]
 fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
     std::thread::scope(|scope| {
-        for (width, height, dark) in [(1360_u32, 860_u32, true), (1100, 1700, false), (900, 700, true), (390, 844, false)] {
+        for (width, height, dark) in [(1360_u32, 860_u32, true), (1100, 1700, false), (900, 700, true), (740, 700, true), (390, 844, false), (320, 640, true)] {
             scope.spawn(move || {
                 let mut rt = open((width as f32, height as f32), dark, FULL_CONTROL_SCOPES);
                 let mut camera = Camera::new(width, height);
-                crate::tests::press(&mut rt, "settings-search");
+                rt.update(|s, tx| super::settings_nav::focus_search(&mut s.surfaces, tx));
                 settle(&mut rt);
                 camera.shoot(&mut rt, &format!("{width}-directory"));
-                rt.update(|s, _| s.surfaces.settings_directory_open = false);
+                camera.note_sidebar(&rt, width);
+                rt.update(|s, tx| {
+                    s.surfaces.settings_directory_open = false;
+                    if width < 740 { tx.focus_when_shown("settings-directory-toggle", false); }
+                });
                 for &tab in SettingsTab::ALL {
                     rt.update(|s, tx| {
                         tx.instant();
@@ -192,6 +204,27 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                     settle(&mut rt);
                     camera.shoot(&mut rt, &format!("{width}-{tab:?}"));
                     let elements = rt.elements();
+                    // What each setting is called, and what its options are, is never cut or squeezed.
+                    for label in ["Assistant name", "Color mode", "Theme sync", "Interface font", "Search", "Show", "Topic", "Main conversation",
+                        "Workers", "Reasoning", "Provider profile", "Project name", "Private connection", "Update channel"] {
+                        for text in elements.iter().filter(|e| !e.exiting && e.role == "text" && e.text.as_deref() == Some(label)) {
+                            assert!(!text.text_cut && text.rect[3] < 24., "{width} {tab:?}: {label} is squeezed into {:?}", text.rect);
+                        }
+                    }
+                    let controls: Vec<_> = elements.iter().filter(|e| !e.exiting && !e.inert && e.focusable
+                        && e.key.as_deref().is_some_and(|key| !key.starts_with("settings-tab-"))).collect();
+                    for (i, a) in controls.iter().enumerate() {
+                        for b in &controls[i + 1..] {
+                            let (a_rect, b_rect) = (a.rect, b.rect);
+                            let within = |a: [f32; 4], b: [f32; 4]| a[0] >= b[0] - 1. && a[1] >= b[1] - 1.
+                                && a[0] + a[2] <= b[0] + b[2] + 1. && a[1] + a[3] <= b[1] + b[3] + 1.;
+                            let clear = a_rect[0] + a_rect[2] <= b_rect[0] + 0.5 || b_rect[0] + b_rect[2] <= a_rect[0] + 0.5
+                                || a_rect[1] + a_rect[3] <= b_rect[1] + 0.5 || b_rect[1] + b_rect[3] <= a_rect[1] + 0.5;
+                            assert!(clear || within(a_rect, b_rect) || within(b_rect, a_rect)
+                                || a.visible[3] <= 0. || b.visible[3] <= 0. || [a, b].iter().any(|e| e.visible != e.rect),
+                                "{width} {tab:?}: {:?} overlaps {:?}", a.key, b.key);
+                        }
+                    }
                     let frame = elements.iter().find(|e| e.key.as_deref() == Some("settings-workspace")).unwrap().rect;
                     for e in elements.iter().filter(|e| !e.exiting && !e.inert
                         && matches!(e.role, "button" | "switch" | "radio" | "textbox" | "link" | "tab" | "option")) {
@@ -201,7 +234,7 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                             "{width} {tab:?}: {:?} has no name", e.key);
                     }
                 }
-                for shot in ["search", "mcp", "project", "pairing", "edit"] {
+                for shot in ["search", "mcp", "project", "pairing", "edit", "provider", "persona", "forget", "error"] {
                     rt.update(|s, tx| {
                         tx.instant();
                         let s = &mut s.surfaces;
@@ -213,7 +246,7 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                             }
                             "mcp" => {
                                 s.settings_search = rune::TextEdit::new("");
-                                tx.blur();
+                                tx.focus(if width < 740 { "settings-directory-toggle" } else { "settings-tab-apps" }, false);
                                 s.settings_tab = SettingsTab::Apps;
                                 s.apps_subtab = AppsSubTab::DirectConnections;
                             }
@@ -226,13 +259,32 @@ fn every_settings_page_fits_its_window_with_a_named_control_for_each_action() {
                                 s.profile_title = rune::TextEdit::new("Field Notes");
                             }
                             "edit" => {
+                                s.pairing_panel_open = false;
                                 s.settings_tab = SettingsTab::General;
                                 s.owner_name_edit = rune::TextEdit::new("Avery Lee");
+                                s.settings_notice = Some("Saved to host.".into());
+                            }
+                            "provider" => {
+                                s.settings_tab = SettingsTab::Providers;
+                                s.provider_editing_id = Some("claudeAgent".into());
+                                s.provider_edit_name = rune::TextEdit::new("Claude");
+                            }
+                            "persona" => {
+                                s.settings_tab = SettingsTab::Personas;
+                                s.persona_form_open = true;
+                            }
+                            "forget" => {
+                                s.settings_tab = SettingsTab::Memory;
+                                s.memory_confirm_forget_id = s.memory_data.as_ref().map(|data| data.entries[0].stable_id());
+                            }
+                            "error" => {
+                                s.settings_tab = SettingsTab::Appearance;
+                                s.settings_notice = None;
+                                s.settings_error = Some("The host didn’t accept the change. Check the connection, then try again.".into());
                             }
                             _ => {
                                 s.settings_tab = SettingsTab::HostDevices;
                                 s.pairing_panel_open = true;
-                                s.network_options_open = true;
                             }
                         }
                         tx.scroll_to_instant("settings-scroll", 0., 0.);
@@ -300,67 +352,65 @@ fn search_for(rt: &mut Runtime<State>, label: &str, key: &str, click: bool) {
 }
 
 #[test]
-fn the_search_list_opens_from_one_press_and_keeps_the_keyboard_in_sight() {
+fn the_sidebar_lists_every_page_and_keeps_the_keyboard_in_sight() {
     use rune::{Key, KeyEvent, Mods};
     for size in [(1360., 860.), (900., 700.), (390., 844.), (320., 560.)] {
+        let narrow = size.0 < 700.;
         let mut rt = open(size, true, FULL_CONTROL_SCOPES);
         let key = |rt: &mut Runtime<State>, key: Key| {
             rt.key(KeyEvent { mods: Mods { cmd: matches!(key, Key::Command(_)), ..Mods::default() }, key });
             settle(rt);
         };
-        let unfocus = |rt: &mut Runtime<State>| {
-            rt.update(|s, tx| { s.surfaces.settings_search.focused = false; tx.blur(); });
-            settle(rt);
-        };
-        let options = |rt: &Runtime<State>| rt.elements().iter().filter(|e| !e.exiting && e.role == "option").count();
-        rt.update(|_, tx| tx.focus("settings-search", true));
-        settle(&mut rt);
-        assert_eq!(options(&rt), 0, "{size:?}: Settings opens on its page, with the field ready");
+        let rows = |rt: &Runtime<State>| rt.elements().iter()
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("settings-tab-"))).count();
+        let all = SettingsTab::ALL.len();
+        if narrow {
+            // One button on the left opens it, with the search field ready.
+            assert_eq!((rows(&rt), rt.presented_focus_key()), (0, Some("settings-directory-toggle")), "{size:?}");
+            key(&mut rt, Key::Enter);
+        } else {
+            rt.update(|_, tx| tx.focus("settings-search", true));
+            settle(&mut rt);
+        }
+        assert_eq!((rows(&rt), rt.presented_focus_key()), (all, Some("settings-search")), "{size:?}");
 
-        // Pressing the field lists every page, even though it already has focus.
-        crate::tests::press(&mut rt, "settings-search");
-        settle(&mut rt);
-        assert_eq!(options(&rt), SettingsTab::ALL.len(), "{size:?}");
-        assert_eq!(rt.presented_focus_key(), Some("settings-search"), "{size:?}");
-
-        // Tab goes to the pages first, and never to a control the list covers.
+        // Tab goes to the pages first, and in a drawer never to the page behind it.
         let mut reached = Vec::new();
-        for _ in 0..SettingsTab::ALL.len() + 7 {
+        for _ in 0..all + 7 {
             key(&mut rt, Key::Tab);
             let elements = rt.elements();
             let on = elements.iter().find(|e| e.focused && !e.exiting).unwrap_or_else(|| panic!("{size:?}: focus is lost after {reached:?}"));
             let name = on.key.clone().unwrap_or_default();
             assert!(on.visible[2] >= on.rect[2] - 1. && on.visible[3] >= on.rect[3] - 1., "{size:?}: {name} is out of sight");
-            if on.role != "option" {
-                let list = elements.iter().find(|e| e.key.as_deref() == Some("settings-nav-scroll")).unwrap().rect;
-                let apart = on.rect[0] >= list[0] + list[2] || on.rect[0] + on.rect[2] <= list[0]
-                    || on.rect[1] >= list[1] + list[3] || on.rect[1] + on.rect[3] <= list[1];
-                assert!(apart, "{size:?}: {name} is behind the list");
+            if narrow {
+                let drawer = elements.iter().find(|e| e.key.as_deref() == Some("settings-nav-sidebar")).unwrap().rect;
+                assert!(on.rect[0] >= drawer[0] && on.rect[0] + on.rect[2] <= drawer[0] + drawer[2] + 0.5, "{size:?}: {name} is behind the drawer");
             }
             reached.push(name);
         }
-        let pages: Vec<_> = SettingsTab::ALL.iter().map(|tab| format!("settings-result-{}", tab.key())).collect();
-        assert!(pages.iter().all(|page| reached[..pages.len()].contains(page)), "{size:?}: {reached:?}");
+        let pages: Vec<_> = SettingsTab::ALL.iter().map(|tab| tab.key()).collect();
+        assert!(pages.iter().all(|page| reached[..all].iter().any(|key| key == page)), "{size:?}: {reached:?}");
 
-        // Wherever focus lands once the field lets go (a dialog takes it back), Escape puts the
-        // list away before Settings, and Cmd/Ctrl+K brings it back.
-        unfocus(&mut rt);
-        key(&mut rt, Key::Escape);
-        assert!(options(&rt) == 0 && rt.state.surfaces.is_open(), "{size:?}");
-        unfocus(&mut rt);
+        // Erasing a query puts the pages back.
         key(&mut rt, Key::Command('k'));
-        assert_eq!((options(&rt), rt.presented_focus_key()), (SettingsTab::ALL.len(), Some("settings-search")), "{size:?}");
-
-        // Erasing a query leaves every page listed.
         key(&mut rt, Key::Text("f".into()));
-        assert_ne!(options(&rt), SettingsTab::ALL.len());
-        key(&mut rt, Key::Backspace);
-        assert_eq!(options(&rt), SettingsTab::ALL.len(), "{size:?}");
-        rt.update(|_, tx| tx.scroll_into_view_in("settings-nav-scroll", "settings-result-settings-tab-updates"));
+        assert_eq!(rows(&rt), 0, "{size:?}: results take the pages' place");
+        key(&mut rt, Key::Escape);
+        assert_eq!((rows(&rt), rt.presented_focus_key()), (all, Some("settings-search")), "{size:?}: Escape clears the search first");
+        if narrow {
+            key(&mut rt, Key::Escape);
+            assert_eq!((rows(&rt), rt.presented_focus_key()), (0, Some("settings-directory-toggle")), "{size:?}: then the drawer");
+            key(&mut rt, Key::Command('k'));
+            assert_eq!((rows(&rt), rt.presented_focus_key()), (all, Some("settings-search")), "{size:?}");
+        }
+        assert!(rt.state.surfaces.is_open());
+        rt.update(|_, tx| tx.scroll_into_view_in("settings-nav-scroll", "settings-tab-updates"));
         settle(&mut rt);
-        crate::tests::press(&mut rt, "settings-result-settings-tab-updates");
+        crate::tests::press(&mut rt, "settings-tab-updates");
         settle(&mut rt);
-        assert_eq!((rt.state.surfaces.settings_tab, options(&rt)), (SettingsTab::Updates, 0), "{size:?}");
+        assert_eq!((rt.state.surfaces.settings_tab, rows(&rt)), (SettingsTab::Updates, if narrow { 0 } else { all }), "{size:?}");
+        key(&mut rt, Key::Escape);
+        assert!(!rt.state.surfaces.is_open(), "{size:?}");
     }
 }
 
@@ -379,23 +429,368 @@ fn enter_opens_the_first_available_result() {
 }
 
 #[test]
-fn categories_and_page_titles_show_their_whole_names() {
+fn page_names_show_whole_in_the_sidebar_and_title() {
     for width in [320., 360., 390., 640., 900., 1360.] {
         let mut rt = open((width, 700.), true, FULL_CONTROL_SCOPES);
         for &tab in SettingsTab::ALL {
-            rt.update(|s, _| s.surfaces.settings_tab = tab);
+            rt.update(|s, _| { s.surfaces.settings_tab = tab; s.surfaces.settings_directory_open = false; });
             settle(&mut rt);
-            let elements = rt.elements();
-            for name in ["Personal", "Agents", "Tools", "Workspace", "System", tab.label()] {
-                let text: Vec<_> = elements.iter().filter(|e| e.text.as_deref() == Some(name)).collect();
-                assert!(!text.is_empty() && text.iter().all(|e| !e.text_cut), "{width}px {tab:?}: {name} is cut");
-            }
-            let mut end = 0.;
-            for tab in elements.iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("settings-group-"))) {
-                assert!(tab.rect[0] >= end - 0.5 && tab.rect[0] + tab.rect[2] <= width + 0.5, "{width}px: {:?} at {:?}", tab.key, tab.rect);
-                end = tab.rect[0] + tab.rect[2];
-            }
+            let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-title")).unwrap();
+            assert!(title.text.as_deref() == Some(tab.label()) && !title.text_cut, "{width}px: {:?}", title.text);
         }
+        rt.update(|s, _| s.surfaces.settings_directory_open = true);
+        settle(&mut rt);
+        let elements = rt.elements();
+        for name in ["Personal", "Agents", "Tools", "Workspace", "System"].into_iter().chain(SettingsTab::ALL.iter().map(|tab| tab.label())) {
+            let text: Vec<_> = elements.iter().filter(|e| e.text.as_deref() == Some(name)).collect();
+            assert!(!text.is_empty() && text.iter().all(|e| !e.text_cut), "{width}px: {name} is cut");
+        }
+    }
+}
+
+type Places = Vec<(String, [f32; 4])>;
+
+/// Where everything in Settings is: controls and rows by key, words by what they say.
+fn places(rt: &Runtime<State>) -> Places {
+    rt.elements().into_iter().filter(|e| !e.exiting)
+        // A long draft scrolls inside its box; the part that shows is what has a place.
+        .map(|e| (if e.key.as_deref() == Some("settings-instructions") { e.visible } else { e.rect }, e))
+        .filter_map(|(rect, e)| Some((e.key.or_else(|| e.text.map(|text| format!("“{text}”")))?, rect)))
+        .filter(|(key, _)| !key.starts_with("settings-status") && !key.starts_with("settings-alert"))
+        .collect()
+}
+
+/// Everything in `before` is still there, where it was.
+#[track_caller]
+fn assert_still(before: &Places, rt: &Runtime<State>, at: &str) {
+    let now = places(rt);
+    for (key, rect) in before {
+        let same: Vec<_> = now.iter().filter(|(name, _)| name == key).map(|(_, place)| place).collect();
+        // Words may change where they stand; what follows them is checked by its own place.
+        assert!(!same.is_empty() || key.starts_with('“'), "{at}: {key} went away");
+        // A word's box may take less of its line; the word itself still starts where it did.
+        let width = |i: usize| i == 2 && key.starts_with('“');
+        assert!(same.is_empty() || same.iter().any(|place| (0..4).all(|i| width(i) || (rect[i] - place[i]).abs() < 0.6)),
+            "{at}: {key} moved from {rect:?} to {same:?}");
+    }
+}
+
+/// What went wrong is on screen in full, and spoken.
+#[track_caller]
+fn assert_error_reads(rt: &Runtime<State>, message: &str, at: &str) {
+    let elements = rt.elements();
+    let error = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("settings-alert-text")).unwrap_or_else(|| panic!("{at}: no error"));
+    assert_eq!((error.role, error.text.as_deref()), ("alert", Some(message)), "{at}");
+    assert!(!error.text_cut && !error.inert && error.visible == error.rect, "{at}: {error:?}");
+}
+
+const LONG_ERROR: &str = "Couldn’t save to studio. The host closed the connection before it answered. Check that Tot is running there, then try again.";
+
+/// The dialog, the window with a sidebar at its most and least room, and phones' widths.
+const SIZES: [(f32, f32); 4] = [(1360., 860.), (900., 700.), (740., 700.), (390., 844.)];
+
+#[test]
+fn switching_pages_moves_nothing_around_them() {
+    std::thread::scope(|scope| for size in SIZES { scope.spawn(move || {
+        let narrow = size.0 < 700.;
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        // The frame every page shares: the title and Close, and the whole sidebar where there is room.
+        let frame = |rt: &Runtime<State>| -> std::collections::BTreeMap<String, [f32; 4]> {
+            rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| {
+                let key = e.key?;
+                let shared = ["settings-title", "settings-close", "settings-scroll", "settings-nav-sidebar", "settings-search-box",
+                    "settings-directory-toggle", "settings-header", "settings-nav-narrow"].contains(&key.as_str());
+                // Titles differ in length only.
+                let rect = if key == "settings-title" { [e.rect[0], e.rect[1], 0., e.rect[3]] } else { e.rect };
+                (shared || key.starts_with("settings-tab-")).then_some((key, rect))
+            }).collect()
+        };
+        let mut start = None;
+        for &tab in SettingsTab::ALL.iter().rev() {
+            if narrow {
+                crate::tests::press(&mut rt, "settings-directory-toggle");
+                settle(&mut rt);
+            }
+            for &page in SettingsTab::ALL {
+                let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(page.key())).unwrap();
+                assert_eq!(row.visible, row.rect, "{size:?}: {page:?} is in reach without scrolling");
+            }
+            crate::tests::press(&mut rt, tab.key());
+            // From the first frame, not only once things settle.
+            for step in 0..12 {
+                let at = format!("{tab:?} at {size:?}, frame {step}");
+                assert!(!rt.elements().iter().any(|e| e.exiting), "{at}: the last page is gone at once");
+                let now = frame(&rt);
+                assert_eq!(now.keys().filter(|key| key.starts_with("settings-tab-")).count(), if narrow { 0 } else { SettingsTab::ALL.len() }, "{at}");
+                let first = start.get_or_insert_with(|| now.clone());
+                assert_eq!(first.keys().collect::<Vec<_>>(), now.keys().collect::<Vec<_>>(), "{at}");
+                for (key, rect) in first.iter() {
+                    assert!(rect.iter().zip(now[key]).all(|(a, b)| (a - b).abs() < 0.1), "{at}: {key} moved from {rect:?} to {:?}", now[key]);
+                    if let Some((shown, alpha)) = rt.presented(key) {
+                        assert!(alpha == 1. && (shown[0] - rect[0]).abs() < 0.1 && (shown[1] - rect[1]).abs() < 0.1, "{at}: {key} is drawn at {shown:?}");
+                    }
+                }
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(rt.state.surfaces.settings_tab, tab);
+            rt.update(|s, _| finish_loads(&mut s.surfaces));
+            settle(&mut rt);
+        }
+    }); });
+}
+
+#[test]
+fn names_and_instructions_stay_put_from_the_first_key_to_the_answer() {
+    use rune::{Key, KeyEvent, Mods};
+    std::thread::scope(|scope| for size in SIZES.into_iter().chain([(800., 700.), (320., 640.)]) { scope.spawn(move || {
+        let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refusing = refuse.clone();
+        let (origin, _) = self_update_tests::spawn_http_server(move |req| {
+            let headers = vec![("Content-Type".into(), "application/json".into()), ("x-tot-instance".into(), "studio".into())];
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                (500, "Error", headers, json!({"error": LONG_ERROR}).to_string().into_bytes())
+            } else if req.path == "/api/profile/name" {
+                (200, "OK", headers, br#"{"name":"Avery Lee"}"#.to_vec())
+            } else {
+                (404, "Not Found", headers, b"{}".to_vec())
+            }
+        });
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| s.surfaces.client = DesktopClient::new(&origin, "studio", "", None, None).unwrap());
+        settle(&mut rt);
+        let idle = places(&rt);
+        assert!(["settings-owner-name", "settings-nickname", "settings-detailed-replies", "settings-instructions",
+            "“Assistant name”", "“Replies”", "“Custom instructions”"].iter().all(|key| idle.iter().any(|(name, _)| name == key)), "{size:?}: {idle:?}");
+        for words in ["Assistant name", "What you call Tot.", "Your name", "How Tot addresses you."] {
+            let label = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap();
+            assert!(!label.text_cut && label.rect[3] < 24., "{size:?}: {words} takes one full line: {:?}", label.rect);
+        }
+        let text = |rt: &mut Runtime<State>, text: &str| {
+            rt.key(KeyEvent { key: Key::Text(text.into()), mods: Mods::default() });
+            rt.frame(1. / 60.);
+        };
+        let wait = |rt: &mut Runtime<State>, at: &str| {
+            let start = std::time::Instant::now();
+            while rt.state.surfaces.owner_save.is_pending() {
+                assert!(start.elapsed().as_secs() < 5, "{at}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                rt.frame(1. / 60.);
+                assert_still(&idle, rt, at);
+            }
+            rt.update(|s, _| { s.surfaces.poll(0.); });
+            rt.frame(1. / 60.);
+        };
+
+        for (field, save, cancel) in [("settings-owner-name", "settings-save-owner-name", "settings-cancel-owner-name"),
+            ("settings-nickname", "settings-save-nickname", "settings-cancel-nickname")] {
+            crate::tests::press(&mut rt, field);
+            assert_still(&idle, &rt, &format!("{field} focused at {size:?}"));
+            text(&mut rt, "x");
+            assert!(shown(&rt, save) && shown(&rt, cancel), "{field} at {size:?}");
+            assert_still(&idle, &rt, &format!("{field} edited at {size:?}"));
+            text(&mut rt, &"y".repeat(81));
+            assert_still(&idle, &rt, &format!("{field} too long at {size:?}"));
+            let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("{field}-note"))).unwrap();
+            assert!(note.text.as_deref().is_some_and(|text| text.starts_with("Enter 1–")) && !note.text_cut, "{field} at {size:?}: {:?}", note.text);
+            for words in ["Assistant name", "Your name"] {
+                assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(words) && !e.text_cut), "{size:?}: {words} is cut while editing");
+            }
+            crate::tests::press(&mut rt, cancel);
+            settle(&mut rt);
+            assert!(!shown(&rt, save));
+            assert_still(&idle, &rt, &format!("{field} cancelled at {size:?}"));
+        }
+
+        // Saved, then refused: the answer never lands between the rows.
+        rt.update(|s, _| s.surfaces.owner_name_edit = rune::TextEdit::new("Avery Lee"));
+        settle(&mut rt);
+        crate::tests::press(&mut rt, "settings-save-owner-name");
+        assert!(rt.state.surfaces.owner_save.is_pending());
+        wait(&mut rt, &format!("saving at {size:?}"));
+        assert_still(&idle, &rt, &format!("saved at {size:?}"));
+        let status = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Saved your name.")).unwrap_or_else(|| panic!("{size:?}"));
+        assert!(status.role == "status" && !status.text_cut && status.visible == status.rect, "{size:?}: {status:?}");
+
+        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        rt.update(|s, _| s.surfaces.owner_name_edit = rune::TextEdit::new("Avery L"));
+        settle(&mut rt);
+        crate::tests::press(&mut rt, "settings-save-owner-name");
+        wait(&mut rt, &format!("saving again at {size:?}"));
+        assert_still(&idle, &rt, &format!("refused at {size:?}"));
+        assert_eq!(rt.state.surfaces.owner_name_edit.text, "Avery L", "the draft is kept");
+        let error = rt.state.surfaces.settings_error.clone().unwrap();
+        assert_error_reads(&rt, &error, &format!("{size:?}"));
+        crate::tests::press(&mut rt, "settings-alert-dismiss");
+        assert!(rt.state.surfaces.settings_error.is_none() && !shown(&rt, "settings-alert"));
+        assert_still(&idle, &rt, &format!("dismissed at {size:?}"));
+
+        // The whole box takes a press, not only its first line.
+        let footer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-cancel-instructions")).unwrap().rect;
+        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-instructions")).unwrap().rect;
+        if footer[1] < size.1 {
+            rt.pointer_down(field[0] + field[2] / 2., footer[1] - 24.);
+            rt.pointer_up(field[0] + field[2] / 2., footer[1] - 24.);
+            settle(&mut rt);
+            assert_eq!(rt.presented_focus_key(), Some("settings-instructions"), "{size:?}");
+        }
+        for draft in ["Short.".to_owned(), "A line of its own.\n".repeat(40), "x".repeat(6001)] {
+            rt.update(|s, _| s.surfaces.instructions_edit = rune::TextEdit::new(&draft));
+            settle(&mut rt);
+            assert_still(&idle, &rt, &format!("instructions of {} at {size:?}", draft.len()));
+        }
+    }); });
+}
+
+/// Holds every read and change open until the returned senders drop.
+fn hold_requests(s: &mut DesktopSurfacesState) -> Vec<std::sync::mpsc::Sender<()>> {
+    let mut held = Vec::new();
+    macro_rules! hold {
+        ($($request:ident),*) => {$({
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            s.$request.request((), move |_| { let _ = wait.recv(); Err("Stopped".into()) });
+            held.push(release);
+        })*};
+    }
+    hold!(mutation, memory_load, projects_load, personas_load, routines_load, providers_load, lead_model_load, plugins_load, apps_load, host_devices_load);
+    held
+}
+
+#[test]
+fn loading_saving_and_answers_leave_every_page_in_place() {
+    std::thread::scope(|scope| for size in SIZES {
+        scope.spawn(move || for &tab in SettingsTab::ALL {
+            let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+            rt.update(|s, _| { s.surfaces.settings_tab = tab; finish_loads(&mut s.surfaces); });
+            settle(&mut rt);
+            let idle = places(&rt);
+            let controls: Places = idle.iter().filter(|(key, _)| !key.starts_with('“')).cloned().collect();
+            let mut check = |state: &str, change: &dyn Fn(&mut DesktopSurfacesState)| {
+                rt.update(|s, _| change(&mut s.surfaces));
+                let at = format!("{tab:?} {state} at {size:?}");
+                // Controls hold still on every frame; a changed label settles inside its button.
+                for _ in 0..3 {
+                    rt.frame(1. / 60.);
+                    assert_still(&controls, &rt, &at);
+                }
+                settle(&mut rt);
+                assert_still(&idle, &rt, &at);
+                if state.contains("error") { assert_error_reads(&rt, LONG_ERROR, &at); }
+            };
+            let held = std::cell::RefCell::new(Vec::new());
+            check("busy", &|s| { *held.borrow_mut() = hold_requests(s); s.settings_notice = Some("Saving…".into()); });
+            check("done", &|s| {
+                held.borrow_mut().clear();
+                s.mutation = Latest::default();
+                finish_loads(s);
+                s.settings_notice = Some("Saved to host.".into());
+            });
+            check("a long note", &|s| s.settings_notice = Some(LONG_ERROR.into()));
+            check("an error", &|s| { s.settings_notice = None; s.settings_error = Some(LONG_ERROR.into()); });
+            check("clear", &|s| s.settings_error = None);
+        });
+    });
+}
+
+#[test]
+fn editors_and_questions_open_over_a_page_that_stays_put() {
+    use rune::{Key, KeyEvent, Mods};
+    type Open = fn(&mut DesktopSurfacesState);
+    /// The page, how it opens, and the control the keyboard returns to.
+    const SHEETS: &[(SettingsTab, Open, &str)] = &[
+        (SettingsTab::Memory, |s| { let entry = s.memory_data.as_ref().unwrap().entries[0].clone(); s.begin_memory_edit(entry.stable_id(), entry.value); }, "memory-edit-m1"),
+        (SettingsTab::Memory, |s| s.memory_confirm_forget_id = Some("m1".into()), "memory-forget-m1"),
+        (SettingsTab::Providers, |s| { let row = s.providers_data.as_ref().unwrap().providers[1].clone(); s.toggle_provider_edit(row); }, "provider-configure-claudeAgent"),
+        (SettingsTab::Personas, |s| s.persona_form_open = true, "persona-new"),
+        (SettingsTab::Personas, |s| { let persona = s.personas_data.as_ref().unwrap().personas[0].clone(); s.load_persona_for_edit(persona); }, "persona-edit-triage"),
+        (SettingsTab::Personas, |s| s.persona_confirm_delete_id = Some("triage".into()), "persona-delete-triage"),
+        (SettingsTab::Routines, |s| { let routine = s.routines_data.as_ref().unwrap().routines[0].clone(); s.begin_routine_edit(routine); }, "routine-edit-r1"),
+        (SettingsTab::Routines, |s| s.routine_confirm_delete_id = Some("r2".into()), "routine-delete-r2"),
+        (SettingsTab::Projects, |s| s.group_members = Some(Default::default()), "projects-group"),
+        (SettingsTab::HostDevices, |s| s.pairing_panel_open = true, "pair-device-toggle"),
+        (SettingsTab::HostDevices, |s| s.device_confirm_revoke_id = Some("d2".into()), "device-revoke-d2"),
+        (SettingsTab::HostDevices, |s| s.host_link_confirm_remove_id = Some("h2".into()), "host-link-remove-h2"),
+    ];
+    std::thread::scope(|scope| for size in SIZES {
+        scope.spawn(move || for &(tab, reveal, back) in SHEETS {
+            let at = format!("{back} at {size:?}");
+            let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+            rt.update(|s, _| { s.surfaces.settings_tab = tab; finish_loads(&mut s.surfaces); });
+            settle(&mut rt);
+            rt.update(|_, tx| tx.scroll_center_in_instant("settings-scroll", back));
+            settle(&mut rt);
+            rt.update(|_, tx| tx.focus(back, true));
+            settle(&mut rt);
+            assert_eq!(rt.presented_focus_key(), Some(back), "{at}");
+            let idle = places(&rt);
+            rt.update(|s, _| reveal(&mut s.surfaces));
+            for _ in 0..3 {
+                rt.frame(1. / 60.);
+                assert_still(&idle, &rt, &format!("{at}, open"));
+            }
+            settle(&mut rt);
+            let inside = |rt: &Runtime<State>, what: &str| {
+                let elements = rt.elements();
+                let rect = |key: &str| elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{at}: no {key}")).rect;
+                let (sheet, page) = (rect("settings-sheet"), rect("settings-page"));
+                let holds = |outer: [f32; 4], inner: [f32; 4]| inner[0] >= outer[0] - 0.5 && inner[1] >= outer[1] - 0.5
+                    && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5 && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5;
+                assert!(holds(page, sheet), "{at}: {what} runs out of the page: {sheet:?} in {page:?}");
+                let on = elements.iter().find(|e| e.focused && !e.exiting).unwrap_or_else(|| panic!("{at}: {what} has no focus"));
+                assert!(holds(sheet, on.rect), "{at}: {what} leaves the keyboard on {:?}", on.key);
+            };
+            inside(&rt, "the sheet");
+            // A refusal shows in the sheet itself, over nothing.
+            rt.update(|s, _| s.surfaces.settings_error = Some(LONG_ERROR.into()));
+            settle(&mut rt);
+            assert_still(&idle, &rt, &format!("{at}, refused"));
+            assert_error_reads(&rt, LONG_ERROR, &at);
+            inside(&rt, "the refused sheet");
+            rt.update(|s, _| s.surfaces.settings_error = None);
+            settle(&mut rt);
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            settle(&mut rt);
+            assert!(rt.state.surfaces.is_open() && !shown(&rt, "settings-sheet"), "{at}: Escape closes the sheet, not Settings");
+            assert_eq!(rt.presented_focus_key(), Some(back), "{at}");
+            assert_still(&idle, &rt, &format!("{at}, closed"));
+        });
+    });
+}
+
+#[test]
+fn escape_and_search_never_drop_an_unsaved_editor() {
+    use rune::{Key, KeyEvent, Mods};
+    for size in [(1360., 860.), (390., 844.)] {
+        let mut rt = open(size, true, FULL_CONTROL_SCOPES);
+        rt.update(|s, _| {
+            let s = &mut s.surfaces;
+            s.settings_tab = SettingsTab::Personas;
+            let persona = s.personas_data.as_ref().unwrap().personas[0].clone();
+            s.load_persona_for_edit(persona);
+            s.persona_instructions = rune::TextEdit::new("Draft");
+        });
+        settle(&mut rt);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        settle(&mut rt);
+        assert!(rt.state.surfaces.is_open() && shown(&rt, "settings-sheet"), "{size:?}");
+        assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Save or cancel first."));
+        assert_eq!(rt.state.surfaces.persona_instructions.text, "Draft");
+
+        // A control the editor covers can't take the keyboard, so the editor keeps it.
+        rt.update(|s, _| {
+            let s = &mut s.surfaces;
+            s.reset_persona_form();
+            s.settings_tab = SettingsTab::Providers;
+            let row = s.providers_data.as_ref().unwrap().providers[1].clone();
+            s.toggle_provider_edit(row);
+            s.provider_edit_name = rune::TextEdit::new("Draft");
+        });
+        settle(&mut rt);
+        search_for(&mut rt, "Worker model", "worker-model-picker-toggle", false);
+        rt.update(|s, _| finish_loads(&mut s.surfaces));
+        settle(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-claudeAgent"), "{size:?}");
+        assert_eq!(rt.state.surfaces.provider_edit_name.text, "Draft");
     }
 }
 

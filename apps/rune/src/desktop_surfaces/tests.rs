@@ -26,12 +26,6 @@ struct HarnessState {
 }
 
 fn click_key(rt: &mut Runtime<HarnessState>, key: &str) {
-    // A page in another category is one press further away.
-    if let Some(category) = super::settings_nav::category_key(key)
-        && !rt.elements().iter().any(|el| el.key.as_deref() == Some(key))
-    {
-        click_key(rt, category);
-    }
     let elem = rt
         .elements()
         .into_iter()
@@ -819,7 +813,10 @@ fn worker_settings_reconcile_host_status_and_actions_after_refresh() {
     }
     click_key(&mut rt, "env-remove-env-1234567890");
     assert!(rt.state.surfaces.env_confirm_remove_key.is_some());
+    // The page behind the question can't be pressed; a refresh still withdraws it.
     click_key(&mut rt, "host-devices-refresh");
+    assert!(rt.state.surfaces.env_confirm_remove_key.is_some() && !rt.state.surfaces.host_devices_load.is_pending());
+    rt.update(|s, _| s.surfaces.request_host_devices_load());
     assert!(rt.state.surfaces.env_confirm_remove_key.is_none());
     settle(&mut rt, &|s| !s.host_devices_load.is_pending());
     click_key(&mut rt, "env-enable-env-1234567890");
@@ -1107,6 +1104,10 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
             .any(|el| el.key.as_deref() == Some("provider-edit-home-codex_work"))
     );
 
+    // Cancel puts the editor away before the next one opens.
+    click_key(&mut rt, "provider-edit-cancel-codex_work");
+    assert!(rt.state.surfaces.provider_editing_id.is_none());
+
     // Expanding Add a provider renders driver choices from host data (codex, claudeAgent).
     click_key(&mut rt, "provider-add-toggle");
     assert!(
@@ -1141,13 +1142,12 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
     let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
     s.settings_tab = SettingsTab::Providers;
+    s.active = Some(DesktopSurface::Settings);
     s.providers_data = Some(serde_json::from_str(catalog).unwrap());
     let mut rt = Runtime::new(
         HarnessState { surfaces: s },
-        |st: &HarnessState, cx| settings_integrations::settings_providers_body(
-            &st.surfaces, |st: &mut HarnessState| &mut st.surfaces,
-            &st.surfaces.colors(cx.system_dark()), rune::col().gap(12.),
-        ),
+        |st: &HarnessState, cx| view(st, |st| &st.surfaces, |st| &mut st.surfaces,
+            &st.surfaces.colors(cx.system_dark()), true, &Default::default(), 0.),
         (480., 1200.),
         Env::new(false, 1.),
     );
@@ -1178,6 +1178,15 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
 
+    // Escape never drops what was typed; Cancel does, and Escape closes an untouched editor.
+    press(&mut rt, rune::Key::Escape);
+    assert_eq!(rt.state.surfaces.provider_editing_id.as_deref(), Some("fixture"));
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Save or cancel first."));
+    click_key(&mut rt, "provider-edit-cancel-fixture");
+    assert!(rt.state.surfaces.provider_editing_id.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("provider-configure-fixture"));
+    press(&mut rt, rune::Key::Enter);
+    assert_eq!(rt.state.surfaces.provider_editing_id.as_deref(), Some("fixture"));
     press(&mut rt, rune::Key::Escape);
     assert!(rt.state.surfaces.provider_editing_id.is_none());
     assert_eq!(rt.presented_focus_key(), Some("provider-configure-fixture"));
@@ -1263,15 +1272,15 @@ fn lead_settings_picker_preserves_query_and_current_selection_until_success() {
 fn provider_editor_links_to_instructions_only_when_sign_in_is_needed() {
     let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
     let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.active = Some(DesktopSurface::Settings);
+    s.settings_tab = SettingsTab::Providers;
     s.providers_data = Some(serde_json::from_str(
         r#"{"available":true,"drivers":["codex"],"providers":[{"instanceId":"fixture","driver":"codex","name":"Example profile","enabled":true,"installed":true,"auth":"unauthenticated"}]}"#,
     ).unwrap());
     let mut rt = Runtime::new(
         HarnessState { surfaces: s },
-        |st: &HarnessState, cx| settings_integrations::settings_providers_body(
-            &st.surfaces, |st: &mut HarnessState| &mut st.surfaces,
-            &st.surfaces.colors(cx.system_dark()), rune::col().gap(12.),
-        ),
+        |st: &HarnessState, cx| view(st, |st| &st.surfaces, |st| &mut st.surfaces,
+            &st.surfaces.colors(cx.system_dark()), true, &Default::default(), 0.),
         (480., 1200.),
         Env::new(false, 1.),
     );
@@ -1644,6 +1653,8 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
     assert!(!rt.state.surfaces.mutation.is_pending(), "the removed offer must not start");
     assert!(rt.state.surfaces.provider_update_review.is_none());
     assert!(rt.state.surfaces.settings_error.as_deref().is_some_and(|error| error.contains("offer changed")));
+    rt.invalidate();
+    rt.frame(1. / 60.);
 
     // Apps action works on enabled installed provider.
     assert!(
@@ -1945,7 +1956,7 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
             let c = s.surfaces.colors(cx.system_dark());
             settings_personal::settings_general_body(
                 &s.surfaces, |state: &mut HarnessState| &mut state.surfaces,
-                &c, rune::col().w_full(), false, None,
+                &c, rune::col().w_full(), false, false,
             )
         },
         (900., 1000.),
@@ -1989,6 +2000,8 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
             assert_eq!(value["action"], "save");
             assert_eq!(value["id"], "release-help");
             assert_eq!(value["name"], "Release help");
+            // Leaves the form a moment to show it is saving.
+            thread::sleep(Duration::from_millis(100));
             if persona_calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 (409, r#"{"error":"Fixture rejected persona"}"#.into())
             } else {
@@ -2057,7 +2070,7 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
     rt.update(|s, _| s.surfaces.persona_id = rune::TextEdit::new("release-help"));
     settle(&mut rt);
     assert!(enabled(&rt, "persona-form-save"));
-    click(&mut rt, "persona-form-save");
+    click_key(&mut rt, "persona-form-save");
     assert!(rt.state.surfaces.persona_form_open);
     assert!(!enabled(&rt, "persona-form-save"));
     complete(&mut rt);
@@ -2195,6 +2208,8 @@ fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
     assert!(rt.state.surfaces.storage_selection.contains("/fixture/tot-worktree"));
     click(&mut rt, "storage-select-all");
     assert!(rt.state.surfaces.storage_selection.is_empty());
+    click(&mut rt, "storage-done");
+    assert!(rt.state.surfaces.storage_report.is_none());
 
     click(&mut rt, "project-inspect-p1");
     complete(&mut rt);
@@ -2443,8 +2458,9 @@ fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
             let action = find(&rt, key);
             assert!(action.focusable && action.rect == action.visible, "{width} {tab:?} clipped or disabled: {:?}", action.rect);
             if tab == SettingsTab::Hapstack {
-                for label in ["Hapstack skills", "v0.8.0", "Last used by a worker · v0.6.0"] {
-                    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)),
+                for label in ["Hapstack skills", "v0.8.0", "Last used v0.6.0"] {
+                    assert!(rt.elements().iter().any(|e| !e.exiting && !e.text_cut
+                        && e.text.as_deref().is_some_and(|text| text == label || text.ends_with(&format!("· {label}")))),
                         "{width}px {tab:?}: missing {label}");
                 }
             }
@@ -2557,9 +2573,11 @@ fn routine_settings_actions_fit_and_keep_local_flows() {
                 assert_eq!(button.focusable, !read_only);
                 let [x, y, w, h] = button.rect;
                 assert!(x >= previous_right && x + w <= left + card_width);
-                assert!(y >= top + 12. && y + h <= top + card_height - 12.);
+                assert!(y >= top + super::ui::ROW_Y && y + h <= top + card_height - super::ui::ROW_Y);
                 if width >= 680 {
-                    assert!(x >= badge.rect[0] + badge.rect[2] + 8., "{width}px {label} runs into the details");
+                    // Beside the details, or on a line of their own under them.
+                    assert!(x >= badge.rect[0] + badge.rect[2] + 8. || y >= badge.rect[1] + badge.rect[3] + 8.,
+                        "{width}px {label} runs into the details");
                 } else {
                     assert!(y >= badge.rect[1] + badge.rect[3] + 8., "{width}px {label} did not move below the details");
                 }

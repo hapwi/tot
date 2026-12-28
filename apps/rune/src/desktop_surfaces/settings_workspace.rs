@@ -3,9 +3,9 @@
 use super::DesktopSurfacesState;
 use super::models::{HapstackKind, RoutineEntry};
 use super::ui::{
-    SETTINGS_BODY as BODY, SETTINGS_LABEL as LABEL, SETTINGS_NOTE as META, ROW_Y, SHEET_PAD, SETTINGS_HEADING, SETTINGS_RADIUS, state_pill, banner, list_row, confirm_bar,
-    danger_button, empty_list, external_url_button, icon_button, input_field, page_toolbar, preference_row,
-    primary_button, secondary_button, segment, segment_track, settings_list, settings_sheet, settings_section,
+    ROW_X, ROW_Y, SETTINGS_BODY as BODY, SETTINGS_HEADING, SETTINGS_LABEL as LABEL, SETTINGS_NOTE as META, SHEET_PAD, Sheet, TILE_GAP,
+    banner, confirm_bar, danger_button, empty_list, external_url_button, field_row, icon_button, input_field, list_row, page_toolbar,
+    preference_row, primary_button, secondary_button, segment, segment_track, settings_list, settings_section, state_pill,
     toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -31,13 +31,20 @@ fn multiline_field<S: 'static>(
         .key(key.into()).w_full().wrap_anywhere().px(10.).py(8.)
         .color(c.text).label(title).placeholder(placeholder, c.muted)
         .disabled(disabled).on_edit(edit);
-    super::ui::field_box(rune::auto_grow(field, lines.0, lines.1).w_full(), c, 8.)
+    super::ui::field_box(super::ui::text_box(field, BODY, lines.0, lines.1).w_full(), c, 8.)
 }
 
 fn editor_footer(note: &str, actions: El, c: &ThemeColors) -> El {
     row().w_full().pt(10.).gap(8.).items_center().flex_wrap()
         .border_sides([1., 0., 0., 0.], c.edge_soft)
         .child(txt(note, META, c.secondary).grow(1.).min_w(136.).wrap().role("status"))
+        .child(actions)
+}
+
+/// The same footer inside a page's own group, where the row already draws the line above it.
+fn footer_row(note: &str, actions: El, c: &ThemeColors) -> El {
+    row().w_full().gap(8.).items_center().flex_wrap()
+        .child(txt(note, META, c.secondary).grow(1.).min_w(120.).wrap().role("status"))
         .child(actions)
 }
 
@@ -91,7 +98,7 @@ pub fn settings_projects_body<S: 'static>(
         row().items_center().gap(6.).flex_wrap()
             .child(super::ui::refresh_button("projects-refresh", "Refresh projects", busy, c,
                 move |root: &mut S| write(root).request_projects_load()))
-            .children((projects.is_some_and(|entries| !entries.is_empty()) && s.group_members.is_none()).then(|| {
+            .children(projects.is_some_and(|entries| !entries.is_empty()).then(|| {
                 secondary_button("projects-group".into(), "Group repositories…", false, !can_manage || busy || !can_group, c,
                     move |root: &mut S| write(root).group_members = Some(Default::default()))
                     .help(if can_group { "Give one worker access to related repositories." } else { "Register at least two repositories first." })
@@ -101,103 +108,27 @@ pub fn settings_projects_body<S: 'static>(
         c,
     ));
 
-    if let Some(dir) = &s.project_folders {
-        let blocked = busy || !can_manage;
-        let path_edited = s.project_add_root.text != dir.path;
-        let mut picker = col().key("projects-add-editor").w_full().padding(SHEET_PAD).gap(12.)
-            .child(editor_heading("Add a project",
-                &format!("Choose an existing repository folder on {}.", dir.machine), c))
-            .child(editor_field("Folder path", row().w_full().items_center().gap(8.)
-                .child(input_field("projects-add-root", &s.project_add_root, "Folder location", "Enter a folder path", c,
-                    move |root: &mut S| &mut write(root).project_add_root).disabled(blocked))
-                .child(secondary_button("project-folder-go".into(), "Open folder", false,
-                    blocked || s.project_add_root.text.trim().is_empty(), c, move |root: &mut S| {
-                        let state = write(root);
-                        state.browse_project_folder(state.project_add_root.text.clone());
-                    })), c))
-            .child(input_field("projects-folder-search", &s.project_folder_filter, "Filter folders", "Find a folder here…", c,
-                move |root: &mut S| &mut write(root).project_folder_filter).disabled(blocked));
-        let filter = s.project_folder_filter.text.trim().to_lowercase();
-        let mut folders = col().w_full().padding(4.).gap(3.).max_h(192.).scroll(rune::ScrollSpec { stick_bottom: false });
-        if let Some(parent) = dir.parent.clone() {
-            folders = folders.child(secondary_button("project-folder-up".into(), "↑ Parent folder", false, blocked, c,
-                move |root: &mut S| write(root).browse_project_folder(parent.clone())));
-        }
-        let mut count = 0;
-        for folder in dir.folders.iter().filter(|f| f.name.to_lowercase().contains(&filter)) {
-            count += 1;
-            let path = folder.path.clone();
-            folders = folders.child(super::ui::neutral_focus(row(), c).w_full().min_h(34.).items_center().px(8.).gap(8.)
-                .key(format!("project-folder/{path}")).role("button").label(&folder.name).focusable(true).press_on_return()
-                .radius(6.).continuous_corners().hover_fill(c.well_hover).cursor(rune::Cursor::Pointer).disabled(blocked)
-                .child(crate::icons::steady(&crate::hugeicons::FOLDER, 14., c.secondary).a11y_hidden())
-                .child(txt(&folder.name, BODY, c.text).grow(1.).min_w(0.).truncate())
-                .children(folder.repository.then(|| state_pill("Git", c.pill, c.secondary)))
-                .child(crate::icons::steady(&crate::icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden())
-                .on_press(move |root: &mut S| write(root).browse_project_folder(path.clone())));
-        }
-        if count == 0 {
-            folders = folders.child(txt(if filter.is_empty() { "No subfolders here." } else { "No folders match this filter." },
-                META, c.secondary).px(8.).py(8.).w_full().wrap().role("status"));
-        }
-        picker = picker.child(well_box(folders, c, 8.))
-            .child(editor_field("Project name (optional)", input_field("projects-add-title", &s.project_add_title,
-                "Project name", "Use the folder name", c, move |root: &mut S| &mut write(root).project_add_title).disabled(blocked), c))
-            .child(editor_footer(if busy { "Waiting for the host…" } else if path_edited { "Open the new path before adding it." }
-                else { "Your source files stay where they are." }, editor_actions()
-                .child(secondary_button("projects-folder-cancel".into(), "Cancel", false, busy, c, move |root: &mut S| write(root).project_folders = None))
-                .child(primary_button("projects-add-submit", "Add this folder", blocked || path_edited, c,
-                    move |root: &mut S| write(root).submit_add_project())), c));
-        body = body.child(settings_sheet(picker, c, SETTINGS_RADIUS));
-    }
     if let Some(snapshot) = &s.projects_data {
         if let Some(err) = &snapshot.error {
             body = body.child(banner(err, true, c));
         }
 
-        if let Some(selected) = &s.group_members {
-            let mut picker = col().w_full().padding(SHEET_PAD).gap(12.)
-                .child(editor_heading("Group repositories",
-                    "Let one worker coordinate changes across related repositories.", c))
-                .child(editor_field("Group name", input_field("group-name", &s.group_name, "Group name", "e.g. Storefront and API", c,
-                    move |root: &mut S| &mut write(root).group_name).disabled(!can_manage || busy), c));
-            let mut choices = col().w_full().max_h(220.).scroll(rune::ScrollSpec { stick_bottom: false });
-            for project in snapshot.projects.iter().filter(|p| !p.id.starts_with("tot-group:")) {
-                let id = project.id.clone();
-                let checked = selected.contains(&id);
-                choices = choices.child(row().w_full().px(8.).py(4.).gap(8.).items_center()
-                    .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 22., c))
-                    .child(txt(&project.title, BODY, c.text).grow(1.).min_w(0.).truncate())
-                    .child(toggle_pill(format!("group-repo-{id}"), &project.title, checked, !can_manage || busy, c,
-                        move |root: &mut S| if let Some(set) = &mut write(root).group_members
-                            && !set.remove(&id) { set.insert(id.clone()); })));
-            }
-            let selection = format!("{} selected · choose 2 to 32 repositories", selected.len());
-            picker = picker.child(well_box(choices, c, 8.)).child(editor_footer(&selection, editor_actions()
-                .child(secondary_button("group-cancel".into(), "Cancel", false, busy, c,
-                    move |root: &mut S| write(root).group_members = None))
-                .child(primary_button("create-group", "Create group",
-                    !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
-                    move |root: &mut S| write(root).submit_group())), c));
-            body = body.child(settings_sheet(picker, c, SETTINGS_RADIUS));
-        }
         let list = if snapshot.projects.is_empty() {
             empty_list("No projects yet",
                 "Add an existing repository folder. Tot will keep your source files where they are.", c)
         } else {
             let blocked = s.mutation.is_pending();
-            // Rows reach past the column so a hovered one keeps its text on the page's edge.
-            snapshot.projects.iter().map(|project| {
+            settings_list(snapshot.projects.iter().map(|project| {
                 let id = project.id.clone();
                 super::ui::neutral_focus(row(), c)
                     .key(format!("project-row-{id}")).role("button").label(&project.title)
                     .focusable(true).press_on_return().disabled(blocked)
                     .cursor(if blocked { rune::Cursor::Default } else { rune::Cursor::Pointer })
                     .hover_fill(c.hover).press_fill(c.active)
-                    .self_stretch().min_h(62.).px(10.).py(10.).gap(14.).items_center().radius(10.).continuous_corners()
+                    .focus_ring(1.5, -2., c.secondary).w_full().px(ROW_X).py(9.).gap(TILE_GAP).items_center()
                     .child(crate::workspace_view::identity_mark(&project.title,
-                        marks.get(&id).and_then(Option::as_ref), None, 34., c))
-                    .child(col().grow(1.).min_w(0.).gap(1.)
+                        marks.get(&id).and_then(Option::as_ref), None, 28., c))
+                    .child(col().grow(1.).min_w(0.)
                         .child(txt(&project.title, LABEL, c.text).truncate())
                         .child(if project.id.starts_with("tot-group:") {
                             txt("Repository group", META, c.secondary)
@@ -210,9 +141,7 @@ pub fn settings_projects_body<S: 'static>(
                         tx.scroll_to_instant("settings-scroll", 0., 0.);
                         tx.focus_when_shown("project-detail-back", tx.by_keys());
                     })
-            }).enumerate().fold(col().self_stretch().mx(-10.), |list, (index, item)| {
-                list.children((index > 0).then(|| el().h(1.).mx(10.).self_stretch().fill(super::ui::row_line(c)))).child(item)
-            })
+            }), c).clip_rounded(super::ui::SETTINGS_RADIUS)
         };
         body = body.child(list.key("settings-projects-list"));
 
@@ -285,16 +214,154 @@ pub fn settings_projects_body<S: 'static>(
         }
 
         body = body.child(settings_section("Import from T3 Code",
-            Some("Register its repository folders here. Existing threads stay in T3 Code."),
+            Some("Adds its repository folders here. Existing threads stay in T3 Code."),
             Some(state_pill(import_label, bg, fg)), settings_list([list_row(import_card)], c), c));
     } else if busy {
-        body = body.child(txt("Loading projects…", BODY, c.secondary).role("status"));
+        body = body.child(empty_list("Loading projects…", "Reading repository folders from this host.", c));
     } else {
         body = body.child(empty_list("Projects aren’t available",
             "Refresh to try loading repository folders from this host again.", c));
     }
 
     body
+}
+
+/// Adding a project, grouping repositories, or the worktrees a storage review found.
+pub(super) fn projects_sheet<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
+) -> Option<Sheet> {
+    let can_manage = s.client.scopes().can_manage_limits;
+    let busy = s.projects_load.is_pending() || s.mutation.is_pending();
+    if let Some(id) = &s.project_detail {
+        return storage_sheet(s, id, write, c);
+    }
+    if let Some(dir) = &s.project_folders {
+        let blocked = busy || !can_manage;
+        let path_edited = s.project_add_root.text != dir.path;
+        let mut picker = col().key("projects-add-editor").w_full().padding(SHEET_PAD).gap(12.)
+            .child(editor_heading("Add a project",
+                &format!("Choose an existing repository folder on {}.", dir.machine), c))
+            .child(editor_field("Folder path", row().w_full().items_center().gap(8.)
+                .child(input_field("projects-add-root", &s.project_add_root, "Folder location", "Enter a folder path", c,
+                    move |root: &mut S| &mut write(root).project_add_root).disabled(blocked))
+                .child(secondary_button("project-folder-go".into(), "Open folder", false,
+                    blocked || s.project_add_root.text.trim().is_empty(), c, move |root: &mut S| {
+                        let state = write(root);
+                        state.browse_project_folder(state.project_add_root.text.clone());
+                    })), c))
+            .child(input_field("projects-folder-search", &s.project_folder_filter, "Filter folders", "Find a folder here…", c,
+                move |root: &mut S| &mut write(root).project_folder_filter).disabled(blocked));
+        let filter = s.project_folder_filter.text.trim().to_lowercase();
+        let mut folders = col().w_full().padding(4.).gap(3.).max_h(192.).scroll(rune::ScrollSpec { stick_bottom: false });
+        if let Some(parent) = dir.parent.clone() {
+            folders = folders.child(secondary_button("project-folder-up".into(), "↑ Parent folder", false, blocked, c,
+                move |root: &mut S| write(root).browse_project_folder(parent.clone())));
+        }
+        let mut count = 0;
+        for folder in dir.folders.iter().filter(|f| f.name.to_lowercase().contains(&filter)) {
+            count += 1;
+            let path = folder.path.clone();
+            folders = folders.child(super::ui::neutral_focus(row(), c).w_full().min_h(34.).items_center().px(8.).gap(8.)
+                .key(format!("project-folder/{path}")).role("button").label(&folder.name).focusable(true).press_on_return()
+                .radius(6.).continuous_corners().hover_fill(c.well_hover).cursor(rune::Cursor::Pointer).disabled(blocked)
+                .child(crate::icons::steady(&crate::hugeicons::FOLDER, 14., c.secondary).a11y_hidden())
+                .child(txt(&folder.name, BODY, c.text).grow(1.).min_w(0.).truncate())
+                .children(folder.repository.then(|| state_pill("Git", c.pill, c.secondary)))
+                .child(crate::icons::steady(&crate::icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden())
+                .on_press(move |root: &mut S| write(root).browse_project_folder(path.clone())));
+        }
+        if count == 0 {
+            folders = folders.child(txt(if filter.is_empty() { "No subfolders here." } else { "No folders match this filter." },
+                META, c.secondary).px(8.).py(8.).w_full().wrap().role("status"));
+        }
+        picker = picker.child(well_box(folders, c, 8.))
+            .child(editor_field("Project name (optional)", input_field("projects-add-title", &s.project_add_title,
+                "Project name", "Use the folder name", c, move |root: &mut S| &mut write(root).project_add_title).disabled(blocked), c))
+            .child(editor_footer(if busy { "Waiting for the host…" } else if path_edited { "Open the new path before adding it." }
+                else { "Your source files stay where they are." }, editor_actions()
+                .child(secondary_button("projects-folder-cancel".into(), "Cancel", false, busy, c, move |root: &mut S| write(root).project_folders = None))
+                .child(primary_button("projects-add-submit", "Add this folder", blocked || path_edited, c,
+                    move |root: &mut S| write(root).submit_add_project())), c));
+        return Some(Sheet::new(picker, "projects-add-root", "projects-browse"));
+    }
+    if let Some(selected) = &s.group_members && let Some(snapshot) = &s.projects_data {
+        let mut picker = col().w_full().padding(SHEET_PAD).gap(12.)
+            .child(editor_heading("Group repositories",
+                "Let one worker coordinate changes across related repositories.", c))
+            .child(editor_field("Group name", input_field("group-name", &s.group_name, "Group name", "e.g. Storefront and API", c,
+                move |root: &mut S| &mut write(root).group_name).disabled(!can_manage || busy), c));
+        let mut choices = col().w_full().max_h(220.).scroll(rune::ScrollSpec { stick_bottom: false });
+        for project in snapshot.projects.iter().filter(|p| !p.id.starts_with("tot-group:")) {
+            let id = project.id.clone();
+            let checked = selected.contains(&id);
+            choices = choices.child(row().w_full().px(8.).py(4.).gap(8.).items_center()
+                .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 22., c))
+                .child(txt(&project.title, BODY, c.text).grow(1.).min_w(0.).truncate())
+                .child(toggle_pill(format!("group-repo-{id}"), &project.title, checked, !can_manage || busy, c,
+                    move |root: &mut S| if let Some(set) = &mut write(root).group_members
+                        && !set.remove(&id) { set.insert(id.clone()); })));
+        }
+        let selection = format!("{} selected · choose 2 to 32 repositories", selected.len());
+        picker = picker.child(well_box(choices, c, 8.)).child(editor_footer(&selection, editor_actions()
+            .child(secondary_button("group-cancel".into(), "Cancel", false, busy, c,
+                move |root: &mut S| write(root).group_members = None))
+            .child(primary_button("create-group", "Create group",
+                !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
+                move |root: &mut S| write(root).submit_group())), c));
+        return Some(Sheet::new(picker, "group-name", "projects-group"));
+    }
+    None
+}
+
+fn storage_sheet<S: 'static>(
+    s: &DesktopSurfacesState, project_id: &str, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors,
+) -> Option<Sheet> {
+    let report = s.storage_report.as_ref().filter(|report| report.project_id == project_id)?;
+    let busy = s.mutation.is_pending();
+    let mut review = col().w_full().gap(10.);
+    if report.entries.is_empty() {
+        review = review.child(txt("This project has no managed worktrees.", META, c.secondary));
+    }
+    let eligible: Vec<_> = report.entries.iter().filter(|e| e.eligible).filter_map(|e| e.path.clone()).collect();
+    for (i, entry) in report.entries.iter().enumerate() {
+        let mut line = row().w_full().gap(8.).items_center().child(col().grow(1.).min_w(0.)
+            .child(txt(entry.thread_title.as_deref().unwrap_or("Worktree"), LABEL, c.text).wrap_anywhere())
+            .child(txt(entry.path.as_deref().unwrap_or(""), META, c.secondary).wrap_anywhere())
+            .child(txt(&entry.reason, META, c.muted).wrap_anywhere()));
+        if entry.eligible && let Some(path) = entry.path.clone() {
+            line = line.child(toggle_pill(format!("storage-select-{i}"), "Select worktree",
+                s.storage_selection.contains(&path), busy, c, move |root: &mut S| {
+                    let selected = &mut write(root).storage_selection;
+                    if !selected.remove(&path) { selected.insert(path.clone()); }
+                }));
+        }
+        review = review.child(line);
+    }
+    let mut actions = editor_actions();
+    if !eligible.is_empty() {
+        let all = eligible.iter().all(|p| s.storage_selection.contains(p));
+        let pid = project_id.to_owned();
+        actions = actions
+            .child(secondary_button("storage-select-all".into(), if all { "Clear selection" } else { "Select all eligible" }, false, busy, c,
+                move |root: &mut S| { let sel = &mut write(root).storage_selection; sel.clear(); if !all { sel.extend(eligible.iter().cloned()); } }))
+            .child(danger_button("storage-remove-selected", &format!("Remove selected ({})", s.storage_selection.len()),
+                busy || s.storage_selection.is_empty(), c, move |root: &mut S| write(root).review_project_storage(pid.clone(), false)));
+    }
+    let done = secondary_button("storage-done".into(), "Done", false, busy, c, move |root: &mut S| {
+        let s = write(root);
+        s.storage_report = None;
+        s.storage_selection.clear();
+    }).press_on_return();
+    Some(Sheet::new(
+        col().key("storage-review").w_full().padding(SHEET_PAD).gap(12.)
+            .child(editor_heading("Managed worktrees", "Only worktrees Tot created and no longer needs can be removed.", c))
+            .child(review)
+            .child(editor_footer("", actions.child(done), c)),
+        "storage-done", format!("project-clean-{project_id}"),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -325,66 +392,32 @@ fn project_detail_body<S: 'static>(
     let profile = s.project_profile.as_ref().filter(|p| p.project_id == project.id);
     let title = profile.map_or(project.title.as_str(), |p| p.title.as_str());
     let subtitle = if project.id.starts_with("tot-group:") { "Repository group" } else { &project.workspace_root };
-    body = body.child(col().key("project-detail-header").w_full().gap(8.)
+    body = body.child(col().key("project-detail-header").w_full().gap(6.)
         .child(row().w_full().ml(-6.).child(back))
         .child(row().w_full().gap(12.).items_center()
             .child(crate::workspace_view::identity_mark(title,
-                marks.get(&project.id).and_then(Option::as_ref), None, 48., c))
-            .child(col().grow(1.).min_w(0.).gap(2.)
+                marks.get(&project.id).and_then(Option::as_ref), None, 32., c))
+            .child(col().grow(1.).min_w(0.)
                 .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).w_full().wrap())
                 .child(txt(subtitle, META, c.secondary).w_full().truncate().help(subtitle)))));
     if can_manage {
         if let Some(profile) = profile {
             body = body.child(profile_editor(s, profile, write, c, busy || !can_manage));
         } else if busy {
-            body = body.child(txt("Loading project preferences…", BODY, c.secondary)
-                .key("project-preferences-loading").role("status").wrap());
+            body = body.child(empty_list("Loading project preferences…", "Reading them from this host.", c).key("project-preferences-loading"));
         } else {
             let id = project.id.clone();
-            body = body.child(settings_sheet(row().w_full().padding(12.).gap(8.).items_center().flex_wrap()
-                .child(txt("Project preferences aren’t loaded.", BODY, c.secondary).grow(1.).wrap())
-                .child(secondary_button("project-profile-retry".into(), "Load preferences", false, false, c,
-                    move |root: &mut S| write(root).project_preferences(id.clone(), None))), c, SETTINGS_RADIUS));
+            body = body.child(settings_list([list_row(preference_row("Project preferences aren’t loaded", "",
+                secondary_button("project-profile-retry".into(), "Load preferences", false, false, c,
+                    move |root: &mut S| write(root).project_preferences(id.clone(), None)), false, c))], c));
         }
     }
 
     let storage = project.id.clone();
     let review_storage = secondary_button(format!("project-clean-{storage}"), "Review storage…", false, !can_manage || busy, c,
         move |root: &mut S| write(root).review_project_storage(storage.clone(), true));
-    let mut storage_rows = vec![list_row(preference_row("Managed worktrees",
-        "Review and remove worktrees Tot created for this project.", review_storage, false, c))];
-    if let Some(report) = &s.storage_report && report.project_id == project.id {
-        let mut review = col().w_full().gap(10.);
-        if report.entries.is_empty() {
-            review = review.child(txt("This project has no managed worktrees.", META, c.secondary));
-        }
-        let eligible: Vec<_> = report.entries.iter().filter(|e| e.eligible).filter_map(|e| e.path.clone()).collect();
-        for (i, entry) in report.entries.iter().enumerate() {
-            let mut line = row().w_full().gap(8.).items_center().child(col().grow(1.).min_w(0.)
-                .child(txt(entry.thread_title.as_deref().unwrap_or("Worktree"), LABEL, c.text).wrap_anywhere())
-                .child(txt(entry.path.as_deref().unwrap_or(""), META, c.secondary).wrap_anywhere())
-                .child(txt(&entry.reason, META, c.muted).wrap_anywhere()));
-            if entry.eligible && let Some(path) = entry.path.clone() {
-                line = line.child(toggle_pill(format!("storage-select-{i}"), "Select worktree",
-                    s.storage_selection.contains(&path), busy, c, move |root: &mut S| {
-                        let selected = &mut write(root).storage_selection;
-                        if !selected.remove(&path) { selected.insert(path.clone()); }
-                    }));
-            }
-            review = review.child(line);
-        }
-        if !eligible.is_empty() {
-            let all = eligible.iter().all(|p| s.storage_selection.contains(p));
-            let pid = project.id.clone();
-            review = review.child(row().w_full().flex_wrap().gap(8.).justify_end()
-                .child(secondary_button("storage-select-all".into(), if all { "Clear selection" } else { "Select all eligible" }, false, busy, c,
-                    move |root: &mut S| { let sel = &mut write(root).storage_selection; sel.clear(); if !all { sel.extend(eligible.iter().cloned()); } }))
-                .child(danger_button("storage-remove-selected", &format!("Remove selected ({})", s.storage_selection.len()),
-                    busy || s.storage_selection.is_empty(), c, move |root: &mut S| write(root).review_project_storage(pid.clone(), false))));
-        }
-        storage_rows.push(list_row(review));
-    }
-    body = body.child(settings_section("Storage", None, None, settings_list(storage_rows, c), c));
+    let storage = preference_row("Managed worktrees", "Worktrees Tot created for this project.", review_storage, false, c);
+    body = body.child(settings_section("Storage", None, None, settings_list([list_row(storage)], c), c));
 
     let remove = project.id.clone();
     let checking_removal = s.project_pending_inspection.as_deref() == Some(remove.as_str());
@@ -392,7 +425,7 @@ fn project_detail_body<S: 'static>(
         if checking_removal { "Checking…" } else { "Remove project…" }, false, !can_manage || busy, c,
         move |root: &mut S| write(root).inspect_project_for_delete(remove.clone()));
     body.child(settings_section("Remove from Tot", None, None, settings_list([list_row(preference_row(
-        "Remove this project", "Removes the registration and its threads. Your files stay on disk.",
+        "Remove this project", "Its threads go too. Your files stay on disk.",
         remove_button, false, c))], c), c))
 }
 
@@ -403,12 +436,11 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
     let missing_name = s.profile_title.text.trim().is_empty();
     let (title_conflict, icon_conflict) = s.project_identity_conflicts();
     let review_needed = title_conflict || icon_conflict;
-    let identity = col().w_full().gap(10.)
-        .child(row().w_full().flex_wrap().items_start().gap(10.)
-            .child(editor_field("Project name", input_field("project-profile-title", &s.profile_title, "Project name",
-                "Display name", c, move |root| &mut write(root).profile_title).disabled(busy), c).min_w(158.).grow(1.))
-            .child(editor_field("Repository icon (optional)", input_field("project-profile-icon", &s.profile_icon, "Repository icon",
-                "Automatic, or a path such as public/icon.png", c, move |root| &mut write(root).profile_icon).disabled(busy), c).min_w(158.).grow(1.)))
+    let name = field_row("Project name", "", input_field("project-profile-title", &s.profile_title, "Project name",
+        "Display name", c, move |root| &mut write(root).profile_title).py(7.).min_h(32.).disabled(busy), c);
+    let icon = field_row("Repository icon", "Optional path in the repository.", input_field("project-profile-icon", &s.profile_icon,
+        "Repository icon", "Automatic", c, move |root| &mut write(root).profile_icon).py(7.).min_h(32.).disabled(busy), c);
+    let review = col().w_full().gap(10.)
         .children(review_needed.then(|| {
             let mut review = col().key("project-identity-conflict").w_full().gap(4.).role("status")
                 .child(txt("The host changed a field you’re editing.", LABEL, c.text).w_full().wrap());
@@ -423,9 +455,9 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
             }
             review
         }))
-        .child(editor_footer(if review_needed { "Keep your edits or reset to the host values." }
-            else if missing_name { "Enter a project name." } else if changed { "Unsaved identity changes" }
-            else { "Changes apply to this project." },
+        .child(footer_row(if review_needed { "Keep your edits or use the host’s." }
+            else if missing_name { "Enter a project name." } else if changed { "Unsaved changes" }
+            else { "Applies to this project." },
             editor_actions()
                 .child(secondary_button("project-profile-reset".into(), if review_needed { "Use host changes" } else { "Reset" },
                     false, busy || !changed, c, {
@@ -453,35 +485,37 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
         pull = pull.child(segment(format!("project-pull-{name}"), name, p.pull == value, busy, c,
             move |root| write(root).project_preferences(id.clone(), Some(serde_json::json!({"kind":"pull","value":value})))));
     }
-    let mut actions = col().w_full().gap(10.);
+    let mut actions = Vec::new();
     for action in &p.actions {
         let id = p.project_id.clone();
         let aid = action.id.clone();
-        actions = actions.child(row().w_full().items_center().gap(8.)
+        actions.push(list_row(row().w_full().items_center().gap(8.)
             .child(col().grow(1.).min_w(0.).child(txt(&action.name,LABEL,c.text).wrap_anywhere())
                 .child(txt(&action.command,META.mono(),c.secondary).wrap_anywhere()))
-            .child(secondary_button(format!("remove-action-{aid}"), "Remove action", false, busy, c,
-                move |root| write(root).project_preferences(id.clone(), Some(serde_json::json!({"kind":"removeAction","id":aid}))))));
+            .child(secondary_button(format!("remove-action-{aid}"), "Remove", false, busy, c,
+                move |root| write(root).project_preferences(id.clone(), Some(serde_json::json!({"kind":"removeAction","id":aid}))))
+                .label(format!("Remove action {}", action.name)))));
     }
     let add = p.project_id.clone();
     let inherit = p.project_id.clone();
-    actions = actions.child(editor_field("Action name", input_field("project-action-name", &s.action_name, "Action name",
-        "Run tests", c, move |root| &mut write(root).action_name).disabled(busy), c))
-        .child(editor_field("Command", input_field("project-action-command", &s.action_command, "Action command",
-            "npm test", c, move |root| &mut write(root).action_command).disabled(busy), c))
-        .child(row().w_full().flex_wrap().gap(6.)
-            .child(secondary_button("project-action-add".into(),"Add action",false,busy || s.action_name.text.trim().is_empty() || s.action_command.text.trim().is_empty(),c,
-                move |root| { let s = write(root); s.project_preferences(add.clone(), Some(serde_json::json!({"kind":"addAction","name":s.action_name.text,"command":s.action_command.text}))); }))
-            .child(secondary_button("project-actions-inherit".into(),"Use host actions",false,busy,c,move |root| write(root).project_preferences(inherit.clone(),Some(serde_json::json!({"kind":"inheritActions"}))))));
-    col().key("project-preferences-editor").w_full().gap(40.)
-        .child(settings_section("Identity", None, None, settings_list([list_row(identity)], c), c))
+    actions.push(list_row(row().w_full().flex_wrap().gap(8.).items_center()
+        .child(row().w(150.).grow(1.).min_w(110.).child(input_field("project-action-name", &s.action_name, "Action name",
+            "Action name", c, move |root| &mut write(root).action_name).py(7.).min_h(32.).disabled(busy)))
+        .child(row().w(190.).grow(2.).min_w(178.).child(input_field("project-action-command", &s.action_command, "Action command",
+            "Command, such as npm test", c, move |root| &mut write(root).action_command).py(7.).min_h(32.).disabled(busy)))
+        .child(secondary_button("project-action-add".into(),"Add action",false,busy || s.action_name.text.trim().is_empty() || s.action_command.text.trim().is_empty(),c,
+            move |root| { let s = write(root); s.project_preferences(add.clone(), Some(serde_json::json!({"kind":"addAction","name":s.action_name.text,"command":s.action_command.text}))); }))));
+    let inherit = secondary_button("project-actions-inherit".into(),"Use host actions",false,busy,c,
+        move |root| write(root).project_preferences(inherit.clone(),Some(serde_json::json!({"kind":"inheritActions"}))));
+    col().key("project-preferences-editor").w_full().gap(super::ui::SECTION_GAP)
+        .child(settings_section("Identity", None, None, settings_list([list_row(name), list_row(icon), list_row(review)], c), c))
         .child(settings_section("Worker defaults", None, None, settings_list([
             list_row(row().w_full().flex_wrap().items_center().gap(8.)
                 .child(txt("Default checkout", LABEL, c.text).grow(1.).min_w(150.).wrap()).child(checkout)),
             list_row(row().w_full().flex_wrap().items_center().gap(8.)
                 .child(txt("Auto-pull default branch", LABEL, c.text).grow(1.).min_w(150.).wrap()).child(pull)),
         ], c), c))
-        .child(settings_section("Project actions", None, None, settings_list([list_row(actions)], c), c))
+        .child(settings_section("Project actions", None, Some(inherit), settings_list(actions, c), c))
 }
 
 pub(super) fn remove_dialog<S: 'static>(s: &DesktopSurfacesState, insp: &super::models::ProjectInspection,
@@ -555,7 +589,7 @@ pub fn settings_personas_body<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     mut body: El,
-    narrow: bool,
+    _narrow: bool,
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
     let busy = s.personas_load.is_pending() || s.mutation.is_pending();
@@ -567,58 +601,69 @@ pub fn settings_personas_body<S: 'static>(
         ));
     }
 
-    let editing = s.persona_edit_previous_id.clone();
     let custom: Vec<_> = s
         .personas_data
         .iter()
         .flat_map(|snapshot| snapshot.personas.iter())
         .filter(|p| !p.project_bot.unwrap_or(false))
         .collect();
-    let form_open = s.persona_form_open || editing.is_some();
     let count = custom.len();
 
-    let mut actions = row().gap(8.).items_center().child(super::ui::refresh_button(
-            "personas-refresh", "Refresh personas", busy, c,
-            move |root: &mut S| write(root).request_personas_load(),
-        ));
-    if !form_open {
-        actions = actions.child(primary_button("persona-new", "New persona", !can_write || busy, c,
+    let actions = row().gap(8.).items_center()
+        .child(super::ui::refresh_button("personas-refresh", "Refresh personas", busy, c,
+            move |root: &mut S| write(root).request_personas_load()))
+        .child(primary_button("persona-new", "New persona", !can_write || busy, c,
             move |root: &mut S| {
                 let state = write(root);
                 state.reset_persona_form();
                 state.persona_form_open = true;
             }));
-    }
     body = body.child(page_toolbar(&count_note(count, "persona", "personas",
         "Call them by name in chat."), actions, c));
 
-    let form = form_open.then(|| persona_form(s, write, c, narrow, busy, can_write));
-    if editing.is_none() && let Some(form) = form.clone() {
-        body = body.child(form);
-    }
-
     if s.personas_data.is_some() {
         if !custom.is_empty() {
-            let list = custom.into_iter().filter_map(|persona| {
-                if editing.as_deref() == Some(persona.id.as_str()) {
-                    Some(el().w_full().padding(8.).child(form.clone()?))
-                } else {
-                    Some(persona_card(s, write, persona, c, narrow, busy, can_write))
-                }
-            });
+            let list = custom.into_iter().map(|persona| persona_card(s, write, persona, c, busy, can_write));
             body = body.child(settings_list(list, c).key("personas-list"));
-        } else if !form_open {
+        } else {
             body = body.child(empty_list("No personas yet",
                 "Create a persona for repeat work like inbox triage or preparing a project brief.", c));
         }
     } else if busy {
-        body = body.child(txt("Loading personas…", BODY, c.secondary).role("status"));
-    } else if !form_open {
+        body = body.child(empty_list("Loading personas…", "Reading them from this host.", c));
+    } else {
         body = body.child(empty_list("Personas aren’t available",
             "Refresh to check for personas on this host.", c));
     }
 
     body
+}
+
+/// The persona being written, or the one about to be deleted.
+pub(super) fn personas_sheet<S: 'static>(
+    s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool,
+) -> Option<Sheet> {
+    let can_write = s.client.scopes().can_write_settings;
+    let busy = s.personas_load.is_pending() || s.mutation.is_pending();
+    let back = s.persona_edit_previous_id.as_ref().map_or("persona-new".into(), |id| format!("persona-edit-{id}"));
+    if s.persona_form_open || s.persona_edit_previous_id.is_some() {
+        return Some(Sheet::new(persona_form(s, write, c, narrow, busy, can_write), "persona-name-input", back));
+    }
+    let id = s.persona_confirm_delete_id.as_ref()?;
+    let persona = s.personas_data.as_ref()?.personas.iter().find(|persona| &persona.id == id)?;
+    let key = format!("persona-delete-confirm-{id}");
+    let go = id.clone();
+    Some(Sheet::confirm(&key, confirm_bar(
+        &key,
+        super::ui::ConfirmText {
+            prompt: &format!("Delete persona \"{}\"? This cannot be undone.", persona.name),
+            confirm_label: "Delete",
+            cancel_label: "Cancel",
+        },
+        true, busy, c,
+        move |root: &mut S| write(root).persona_confirm_delete_id = None,
+        move |root: &mut S| write(root).confirm_delete_persona(go.clone()),
+    ), format!("persona-delete-{id}")))
 }
 
 fn persona_form<S: 'static>(
@@ -635,9 +680,9 @@ fn persona_form<S: 'static>(
     let valid_slug = !slug.is_empty() && slug.len() <= 40 && slug.as_bytes()[0].is_ascii_alphanumeric()
         && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let complete = !s.persona_name.text.trim().is_empty() && valid_slug;
-    let slug_note = if slug.is_empty() { "Use letters, numbers, or dashes. Leave off the slash.".to_owned() }
+    let slug_note = if slug.is_empty() { "Letters, numbers or dashes, no slash.".to_owned() }
         else if valid_slug { format!("Type /{} in chat to use it.", slug.to_ascii_lowercase()) }
-        else { "Start with a letter or number; use up to 40 letters, numbers, or dashes.".to_owned() };
+        else { "Up to 40 letters, numbers or dashes.".to_owned() };
     let name = editor_field("Display name", input_field(
         "persona-name-input", &s.persona_name, "Persona name", "Inbox triage", c,
         move |root: &mut S| &mut write(root).persona_name,
@@ -646,7 +691,7 @@ fn persona_form<S: 'static>(
         "persona-id-input", &s.persona_id, "Slash command", "inbox-triage", c,
         move |root: &mut S| &mut write(root).persona_id,
     ).disabled(blocked), c).child(txt(&slug_note, META, if !slug.is_empty() && !valid_slug { c.error } else { c.secondary })
-        .w_full().wrap().role("status"));
+        .w_full().truncate().help(slug_note.clone()).role("status"));
     let fields = if narrow {
         col().w_full().gap(10.).child(name).child(command)
     } else {
@@ -654,17 +699,16 @@ fn persona_form<S: 'static>(
             .child(name.min_w(168.).grow(1.)).child(command.min_w(168.).grow(1.))
     };
     let saving = busy && s.settings_notice.as_deref() == Some("Saving persona…");
-    settings_sheet(
-        col().key("persona-editor").w_full().padding(14.).gap(12.)
+    col().key("persona-editor").w_full().padding(SHEET_PAD).gap(12.)
             .child(editor_heading(if editing { "Edit persona" } else { "New persona" },
-                "Set how this persona is called in chat and what it’s responsible for.", c).key("persona-editor-title"))
+                "How it’s called in chat, and what it does.", c).key("persona-editor-title"))
             .child(fields)
             .child(editor_field("Description (optional)", input_field("persona-desc-input", &s.persona_description,
                 "Short description", "What should people use this persona for?", c,
                 move |root: &mut S| &mut write(root).persona_description).disabled(blocked), c))
             .child(editor_field("Instructions", multiline_field(
                 "persona-instructions-input", &s.persona_instructions, "Persona instructions",
-                "Describe its role, goals, and how it should respond…", (3, 7), blocked, c,
+                "Describe its role, goals, and how it should respond…", (6, 9), blocked, c,
                 move |root: &mut S| &mut write(root).persona_instructions), c))
             .child(editor_footer(if saving { "Saving to the host…" } else if complete { "Changes apply when you save." }
                 else { "A display name and valid slash command are required." }, editor_actions()
@@ -672,9 +716,7 @@ fn persona_form<S: 'static>(
                     move |root: &mut S| write(root).reset_persona_form()))
                 .child(primary_button("persona-form-save",
                     if saving { "Saving…" } else if editing { "Save changes" } else { "Create persona" },
-                    blocked || !complete, c, move |root: &mut S| write(root).submit_persona_form())), c)),
-        c, SETTINGS_RADIUS,
-    )
+                    blocked || !complete, c, move |root: &mut S| write(root).submit_persona_form())), c))
 }
 
 fn persona_card<S: 'static>(
@@ -682,7 +724,6 @@ fn persona_card<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     persona: &super::models::PersonaEntry,
     c: &ThemeColors,
-    narrow: bool,
     busy: bool,
     can_write: bool,
 ) -> El {
@@ -694,7 +735,7 @@ fn persona_card<S: 'static>(
     let title = row().gap(8.).items_center().min_w(0.)
         .child(txt(&persona.name, LABEL, c.text).max_lines(1).shrink().min_w(0.))
         .child(txt(&format!("/{}", persona.id), META.mono(), c.secondary).max_lines(1));
-    let mut details = col().grow(1.).shrink().min_w(0.).gap(3.).child(title);
+    let mut details = col().grow(1.).shrink().min_w(0.).gap(1.).child(title);
     if !persona.description.trim().is_empty() {
         details = details.child(txt(&persona.description, META, c.secondary).w_full().wrap().max_lines(2));
     }
@@ -708,31 +749,8 @@ fn persona_card<S: 'static>(
             &format!("Delete {}", persona.name), super::ui::IconState { on: confirming, danger: true, disabled: !can_write || busy }, c,
             move |root: &mut S| write(root).persona_confirm_delete_id = Some(pid_del.clone()),
         ));
-    let head = if narrow {
-        col().w_full().gap(10.)
-            .child(row().w_full().gap(12.).items_start().child(mark).child(details))
-            .child(actions)
-    } else {
-        row().w_full().gap(12.).items_center().child(mark).child(details).child(actions)
-    };
-    let mut card = col().key(format!("persona-row-{}", persona.id)).w_full().py(ROW_Y).gap(10.).child(head);
-    if confirming {
-        let pid_go = persona.id.clone();
-        card = card.child(confirm_bar(
-            &format!("persona-delete-confirm-{}", persona.id),
-            super::ui::ConfirmText {
-                    prompt: &format!("Delete persona \"{}\"? This cannot be undone.", persona.name),
-                    confirm_label: "Delete",
-                    cancel_label: "Cancel",
-                },
-            true,
-            busy,
-            c,
-            move |root: &mut S| write(root).persona_confirm_delete_id = None,
-            move |root: &mut S| write(root).confirm_delete_persona(pid_go.clone()),
-        ));
-    }
-    card
+    row().key(format!("persona-row-{}", persona.id)).w_full().px(ROW_X).py(ROW_Y).gap(TILE_GAP).items_center()
+        .child(mark).child(details).child(actions)
 }
 
 // ---------------------------------------------------------------------------
@@ -933,7 +951,7 @@ pub fn settings_routines_body<S: 'static>(
 
     let Some(snapshot) = &s.routines_data else {
         if busy {
-            body = body.child(txt("Loading routines…", BODY, c.secondary).role("status"));
+            body = body.child(empty_list("Loading routines…", "Reading them from this host.", c));
         } else {
             body = body.child(empty_list("Routines aren’t available",
                 "Refresh to try loading routines from this host again.", c));
@@ -1015,7 +1033,7 @@ pub fn settings_routines_body<S: 'static>(
         {
             parts.push(("Continued from previous run".into(), Some(prior.finished_at.clone()), false));
         }
-        let mut details = col().grow(1.).shrink().min_w(0.).gap(5.).child(title);
+        let mut details = col().grow(1.).shrink().min_w(0.).gap(2.).child(title);
         for line in [triggers, parts].into_iter().filter(|line| !line.is_empty()) {
             let mut facts = row().w_full().flex_wrap().gaps(2., 12.).items_center();
             for (part, help, warn) in line {
@@ -1030,9 +1048,9 @@ pub fn settings_routines_body<S: 'static>(
         if let Some((issue, warn)) = routine_issue(routine) {
             details = details.child(txt(issue, META, if warn { c.waiting } else { c.secondary }).w_full().wrap());
         }
-        if !is_editing && !routine.prompt.trim().is_empty() {
+        if !routine.prompt.trim().is_empty() {
             details = details.child(
-                txt(&routine.prompt, META, c.secondary).w_full().wrap().max_lines(2).mt(2.).help(routine.prompt.clone()),
+                txt(&routine.prompt, META, c.secondary).w_full().wrap().max_lines(2).help(routine.prompt.clone()),
             );
         }
 
@@ -1076,33 +1094,42 @@ pub fn settings_routines_body<S: 'static>(
                 move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
             ));
         let head = if narrow {
-            col().w_full().gap(12.).child(details.w_full())
+            col().w_full().gap(8.).child(details.w_full())
                 .child(actions.w_full().flex_wrap().justify_end())
         } else {
             row().w_full().flex_wrap().gap(12.).items_center().justify_end()
                 .child(details.w(300.).min_w(300.)).child(actions)
         };
-        let mut card = col().key(format!("routine-row-{}", routine.id))
-            .w_full().py(ROW_Y).gap(12.).child(head);
+        list.push(col().key(format!("routine-row-{}", routine.id)).w_full().px(ROW_X).py(ROW_Y).child(head));
+    }
+    body.child(settings_list(list, c).key("routines-list"))
+}
 
-        if is_editing {
+/// The routine being edited, set up for a webhook, or about to be deleted.
+pub(super) fn routines_sheet<S: 'static>(
+    s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors,
+) -> Option<Sheet> {
+    let can_edit = s.client.scopes().can_manage_limits;
+    let busy = s.routines_load.is_pending() || s.mutation.is_pending() || s.routine_webhook.pending();
+    for routine in &s.routines_data.as_ref()?.routines {
+        if s.routine_editing_id.as_deref() == Some(routine.id.as_str()) {
             let rid_save = routine.id.clone();
             let edit_button = format!("routine-edit-{}", routine.id);
             let blocked = !can_edit || busy;
             let saving = busy && s.settings_notice.as_deref() == Some("Updating routine…");
             let complete = !s.routine_edit_title.text.trim().is_empty() && !s.routine_edit_prompt.text.trim().is_empty();
             let changed = s.routine_edit_title.text.trim() != routine.title || s.routine_edit_prompt.text.trim() != routine.prompt;
-            card = card.child(settings_sheet(
-                col().key(format!("routine-editor-{}", routine.id)).w_full().padding(12.).gap(10.)
+            return Some(Sheet::new(
+                col().key(format!("routine-editor-{}", routine.id)).w_full().padding(SHEET_PAD).gap(12.)
                     .child(editor_heading("Edit routine",
-                        "Change the prompt or title here. To change the schedule, ask Tot in chat.", c))
+                        "To change the schedule, ask Tot in chat.", c))
                     .child(editor_field("Title", input_field(
                         format!("routine-edit-title-{}", routine.id), &s.routine_edit_title,
                         "Routine title", "Title", c, move |root: &mut S| &mut write(root).routine_edit_title,
                     ).disabled(blocked), c))
                     .child(editor_field("Prompt", multiline_field(
                         format!("routine-edit-prompt-{}", routine.id), &s.routine_edit_prompt,
-                        "Routine prompt", "What should Tot do each time?", (3, 7), blocked, c,
+                        "Routine prompt", "What should Tot do each time?", (6, 10), blocked, c,
                         move |root: &mut S| &mut write(root).routine_edit_prompt,
                     ), c))
                     .child(editor_footer(if saving { "Saving to the host…" } else if !complete { "A title and prompt are required." }
@@ -1119,17 +1146,19 @@ pub fn settings_routines_body<S: 'static>(
                             .child(primary_button(format!("routine-edit-save-{}", routine.id), if saving { "Saving…" } else { "Save changes" },
                                 blocked || !complete || !changed, c,
                                 move |root: &mut S| write(root).save_routine_edit(rid_save.clone())).press_on_return()), c)),
-                c, 9.,
+                format!("routine-edit-title-{}", routine.id), format!("routine-edit-{}", routine.id),
             ));
         }
 
         if let Some(setup) = super::routine_webhook::setup_panel(s, &routine.id, write, c) {
-            card = card.child(setup);
+            return Some(Sheet::new(setup.padding(SHEET_PAD), format!("routine-webhook-close-{}", routine.id),
+                format!("routine-webhook-open-{}", routine.id)));
         }
-        if is_confirming_del {
+        if s.routine_confirm_delete_id.as_deref() == Some(routine.id.as_str()) {
             let rid_go = routine.id.clone();
-            card = card.child(confirm_bar(
-                &format!("routine-delete-confirm-{}", routine.id),
+            let key = format!("routine-delete-confirm-{}", routine.id);
+            return Some(Sheet::confirm(&key, confirm_bar(
+                &key,
                 super::ui::ConfirmText {
                         prompt: &format!("Delete routine \"{}\"? This cannot be undone.", routine.title),
                         confirm_label: "Delete",
@@ -1140,12 +1169,10 @@ pub fn settings_routines_body<S: 'static>(
                 c,
                 move |root: &mut S| write(root).routine_confirm_delete_id = None,
                 move |root: &mut S| write(root).run_routine_action(rid_go.clone(), "delete"),
-            ));
+            ), format!("routine-delete-{}", routine.id)));
         }
-
-        list.push(card);
     }
-    body.child(settings_list(list, c).key("routines-list"))
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,12 +1194,12 @@ pub fn settings_hapstack_body<S: 'static>(
     );
     let mut rows = vec![list_row(row().w_full().gap(16.).items_center()
         .child(col().grow(1.).min_w(0.).gap(2.)
-            .child(row().gap(8.).items_center().flex_wrap()
+            .child(row().gap(8.).items_center()
                 .child(txt("Hapstack skills", LABEL, c.text))
                 .children(s.hapstack.as_ref().and_then(|h| h.version.as_deref())
                     .map(|v| txt(&format!("v{v}"), META.mono(), c.secondary))))
             .child(txt(if s.host_prefs.hapstack {
-                "Tot and project agents use Tot’s own copy. Global installs are left alone."
+                "Tot and project agents use Tot’s own copy."
             } else {
                 "Tot and project agents won’t use Hapstack for new requests."
             }, META, c.secondary).w_full().wrap()))
@@ -1198,12 +1225,8 @@ pub fn settings_hapstack_body<S: 'static>(
                 1 => "Supplied to 1 project worker".to_owned(),
                 n => format!("Supplied to {n} project workers"),
             };
-            rows.push(list_row(col().w_full().gap(2.)
-                .child(txt("Usage", LABEL, c.text))
-                .child(txt(&line, META, c.secondary).w_full().wrap())
-                .children(usage.last_version.as_deref().map(|version| {
-                    txt(&format!("Last used by a worker · v{version}"), META, c.secondary).w_full().wrap()
-                }))));
+            let note = usage.last_version.as_deref().map_or(line.clone(), |version| format!("{line} · Last used v{version}"));
+            rows.push(list_row(preference_row("Usage", &note, el(), false, c)));
         }
     }
     body = body.child(settings_list(rows, c));
@@ -1251,18 +1274,16 @@ pub fn settings_hapstack_body<S: 'static>(
                         txt(&item.description, META, c.secondary).w_full().wrap())))
             }), c)
         };
-        let summary = (!q.is_empty() || matched > 40).then(|| {
-            let summary = if matched > 40 { format!("Showing 40 of {matched}. Narrow the filter to see a specific item.") }
-                else if matched == 1 { "1 match".to_owned() }
-                else { format!("{matched} matches") };
-            txt(&summary, META, c.secondary).w_full().wrap().role("status")
-        });
-        body = body.child(settings_section("In this bundle", None, Some(kind_row),
-            col().w_full().gap(8.).pt(8.)
-                .child(input_field("hapstack-search", &s.hapstack_search, "Filter bundle contents",
+        // Always a line under the heading, so filtering doesn't move the list.
+        let summary = if matched > 40 { format!("Showing 40 of {matched}. Filter to see a specific item.") }
+            else if q.is_empty() { format!("{matched} included") }
+            else if matched == 1 { "1 match".to_owned() }
+            else { format!("{matched} matches") };
+        body = body.child(settings_section("In this bundle", Some(&summary), Some(kind_row),
+            col().w_full().gap(8.)
+                .child(row().w_full().child(input_field("hapstack-search", &s.hapstack_search, "Filter bundle contents",
                     "Filter skills, playbooks, principles…", c,
-                    move |root: &mut S| &mut write(root).hapstack_search))
-                .children(summary)
+                    move |root: &mut S| &mut write(root).hapstack_search).py(7.).min_h(32.)))
                 .child(list.key("hapstack-list")), c));
     }
 

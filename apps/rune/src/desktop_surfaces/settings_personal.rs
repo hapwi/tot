@@ -3,9 +3,9 @@
 use super::DesktopSurfacesState;
 use super::models::{AppearanceTarget, MemoryViewTab, valid_bot_name, valid_owner_name};
 use super::ui::{
-    SETTINGS_BODY as BODY, SETTINGS_LABEL as LABEL, SETTINGS_NOTE as META, state_pill, list_row, danger_button, empty_list, icon_button, IconState, input_field,
-    preference_row, primary_button, secondary_button, segment, segment_track, settings_list,
-    settings_section, toggle_pill, txt,
+    BUTTON_H, IconState, ROW_X, ROW_Y, SETTINGS_BODY as BODY, SETTINGS_LABEL as LABEL, SETTINGS_NOTE as META, SHEET_PAD, Sheet,
+    danger_button, empty_list, icon_button, input_field, list_row, preference_row, primary_button, secondary_button, segment,
+    segment_track, settings_group, settings_list, settings_section, state_pill, toggle_pill, txt,
 };
 use crate::appearance::{AppearanceMode, ThemeColors, bundled_themes};
 use rune::{El, Key, TextEdit, col, el, row, text_input};
@@ -19,28 +19,13 @@ fn font_preview(interface_inter: bool, thread_inter: bool, c: &ThemeColors) -> E
     let style = |inter| {
         rune::Family::Named(if inter { "Inter" } else { "OpenMono, Inter" })
     };
-    let ui = style(interface_inter);
-    let thread = style(thread_inter);
-    use crate::hugeicons::{ARROW_UP, MESSAGE_SQUARE_TEXT};
-    super::ui::settings_sheet(
-        col().key("appearance-font-live-preview").w_full().gap(10.).padding(12.)
-            .child(row().w_full().items_center().gap(8.)
-                .child(rune::icon(&MESSAGE_SQUARE_TEXT, 14.).color(c.secondary))
-                .child(txt("Sample conversation", META.family(ui), c.secondary)
-                    .key("appearance-font-preview").grow(1.).min_w(0.).wrap()))
-            .child(row().w_full().justify_end()
-                .child(txt("Is the build ready?", BODY.family(thread), c.text)
-                    .wrap().px(10.).py(5.).radius(7.).fill(c.pill)))
-            .child(col().w_full().gap(5.).py(2.)
-                    .child(txt("Tot", LABEL.family(ui), c.text))
-                    .child(txt("The next build is ready to review.", BODY.family(thread), c.text)
-                        .key("appearance-thread-font-preview").w_full().wrap()))
-            .child(row().w_full().px(10.).py(6.).gap(8.).radius(8.)
-                .border(1., c.edge_soft).items_center().justify_between()
-                .child(txt("Reply to Tot", BODY.family(thread), c.secondary).grow(1.).min_w(0.).wrap())
-                .child(el().size(24., 24.).center().radius(6.).fill(c.action)
-                    .child(rune::icon(&ARROW_UP, 13.).color(c.on_action)))),
-        c, 9.,
+    super::ui::settings_note(
+        col().key("appearance-font-live-preview").w_full().gap(4.).px(12.).py(9.)
+            .child(txt("Sample conversation", META.family(style(interface_inter)), c.secondary)
+                .key("appearance-font-preview").w_full().wrap())
+            .child(txt("The next build is ready to review.", BODY.family(style(thread_inter)), c.text)
+                .key("appearance-thread-font-preview").w_full().wrap()),
+        c,
     )
 }
 
@@ -54,7 +39,7 @@ fn fonts<S: 'static>(
     let interface = s.appearance.uses_inter();
     let thread = s.appearance.thread_uses_inter();
     let families = [
-        ("appearance-font", "Interface font", "Menus, buttons, and labels around conversations.", interface, false),
+        ("appearance-font", "Interface font", "Menus, buttons and labels.", interface, false),
         ("appearance-thread-font", "Thread font", "Messages and the reply box.", thread, true),
     ];
     let rows = families.map(|(key, title, note, inter, is_thread)| {
@@ -87,26 +72,13 @@ fn fonts<S: 'static>(
         settings_list(rows.into_iter().chain([list_row(font_preview(interface, thread, c))]), c), c)
 }
 
-/// A small window in a theme's own colors.
-fn palette_preview(colors: &crate::appearance::AppThemeColors, h: f32) -> El {
-    row().grow(1.).w(0.).min_w(0.).h(h).gap(5.).padding(5.).fill(colors.canvas)
-        .child(col().w(h * 0.22).h_full().gap(4.).padding(4.).radius(4.).fill(colors.sidebar)
-            .child(el().h(2.).w_full().radius(1.).fill(colors.sidebar_foreground.alpha(0.45)))
-            .child(el().h(5.).w_full().radius(2.).fill(colors.sidebar_row_selected)))
-        .child(col().grow(1.).h_full().gap(4.).padding(5.).radius(4.).fill(colors.surface).justify_between()
-            .child(el().w_frac(0.7).h(2.).radius(1.).fill(colors.text.alpha(0.44)))
-            .child(row().w_full().justify_between().items_center()
-                .child(el().grow(1.).w(0.).min_w(0.).max_w(h * 0.3).h(2.).radius(1.).fill(colors.text.alpha(0.24)))
-                .child(el().size(8., 8.).radius(3.).fill(colors.message_action))))
-}
-
-/// The frame around a pictured choice, ringed in the accent once chosen.
-fn picture(content: El, selected: bool, c: &ThemeColors) -> El {
-    el().w_full().padding(3.).radius(12.).continuous_corners()
-        .border(2., if selected { super::ui::readable_accent(c) } else { rune::Color::TRANSPARENT })
-        .child(content.w_full().radius(9.).clip_rounded(9.).continuous_corners()
-            .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.)).radius(9.).continuous_corners()
-                .border(1., super::ui::hairline(c)).a11y_hidden()))
+/// A theme's light and dark colors, side by side.
+fn theme_swatch(theme: &crate::appearance::BundledTheme, c: &ThemeColors) -> El {
+    let half = |colors: &crate::appearance::AppThemeColors| row().w(26.).h_full().gap(3.).center().fill(colors.surface)
+        .child(el().size(8., 14.).radius(2.5).fill(colors.sidebar_row_selected))
+        .child(el().size(8., 14.).radius(2.5).fill(colors.message_action));
+    row().size(54., 30.).padding(1.).radius(8.).clip_rounded(8.).continuous_corners().a11y_hidden()
+        .border(1., super::ui::hairline(c)).child(half(&theme.light)).child(half(&theme.dark))
 }
 
 pub fn settings_appearance_body<S: 'static>(
@@ -119,26 +91,12 @@ pub fn settings_appearance_body<S: 'static>(
     let can_write_host = s.client.scopes().can_write_settings;
     let effective = s.appearance.effective();
 
-    let light = &crate::appearance::theme_by_id(&effective.palettes.light).light;
-    let dark = &crate::appearance::theme_by_id(&effective.palettes.dark).dark;
-    let height = if narrow { 60. } else { 92. };
     let modes = AppearanceMode::ALL.into_iter().fold(
-        row().key("appearance-mode").w_full().gap(if narrow { 8. } else { 16. }).role("radiogroup").label("Color mode"),
-        |modes, mode| {
-            let on = effective.mode == mode;
-            let window = match mode {
-                AppearanceMode::Light => row().child(palette_preview(light, height)),
-                AppearanceMode::Dark => row().child(palette_preview(dark, height)),
-                AppearanceMode::System => row().child(palette_preview(light, height)).child(palette_preview(dark, height)),
-            };
-            modes.child(super::ui::neutral_focus(col(), c).key(format!("appearance-mode-{}", mode.as_wire()))
-                .grow(1.).w(0.).min_w(0.).gap(6.).items_center().radius(12.)
-                .role("radio").label(format!("{} mode", mode.label())).checked(on)
-                .focusable(true).press_on_return().cursor(rune::Cursor::Pointer).hover_group()
-                .child(picture(window, on, c))
-                .child(txt(mode.label(), if on { LABEL } else { BODY }, if on { c.text } else { c.secondary }).group_color(c.text))
-                .on_press(move |root: &mut S| write(root).apply_appearance_change(Some(mode), None, None)))
-        },
+        segment_track("appearance-mode", c).label("Color mode"),
+        |modes, mode| modes.child(segment(
+            format!("appearance-mode-{}", mode.as_wire()), mode.label(), effective.mode == mode, false, c,
+            move |root: &mut S| write(root).apply_appearance_change(Some(mode), None, None),
+        ).label(format!("{} mode", mode.label())).press_on_return()),
     );
     let has_override = s.appearance.has_device_override();
     let device = s.appearance_target == AppearanceTarget::Device || has_override;
@@ -160,22 +118,22 @@ pub fn settings_appearance_body<S: 'static>(
         "settings-motion-toggle", "Animate the Tot orb", s.host_prefs.motion, !can_write_host, c,
         move |root: &mut S| write(root).toggle_motion(),
     );
-    body = body.child(modes).child(settings_list([
+    body = body.child(settings_list([
+        list_row(preference_row("Color mode", "", modes, narrow, c)),
         list_row(preference_row("Theme sync", if can_write_host {
-            "Choose where to apply the theme and color mode."
+            "Where theme changes apply."
         } else {
             "This connection can only change the theme on this device."
         }, target, narrow, c)),
         list_row(preference_row("Animate the Tot orb", "Follows your system’s reduced motion setting.", motion, false, c)),
     ], c));
 
-    let mut gallery = row().w_full().flex_wrap().gaps(24., 16.).pt(10.);
-    for theme in bundled_themes() {
+    let themes = bundled_themes().iter().map(|theme| {
         let light_selected = effective.palettes.light == theme.id;
         let dark_selected = effective.palettes.dark == theme.id;
         let both_selected = light_selected && dark_selected;
         let mut choices = segment_track(format!("theme-palettes-{}", theme.id), c)
-            .label(format!("Use {} for", theme.label)).w_full();
+            .label(format!("Use {} for", theme.label));
         for (wire, label, selected) in [
             ("both", "Both", both_selected),
             ("light", "Light", light_selected && !both_selected),
@@ -191,16 +149,15 @@ pub fn settings_appearance_body<S: 'static>(
                 },
             ).label(format!("{}: {}", theme.label, match wire {
                 "both" => "light and dark mode", "light" => "light mode", _ => "dark mode",
-            })).px(6.).grow(1.));
+            })).px(9.));
         }
-        let used = light_selected || dark_selected;
-        gallery = gallery.child(col().key(format!("theme-row-{}", theme.id)).w(196.).min_w(196.).grow(1.).gap(8.)
-            .child(picture(row().child(palette_preview(&theme.light, 58.)).child(palette_preview(&theme.dark, 58.)), used, c))
-            .child(txt(&theme.label, LABEL, c.text).key("theme-name").w_full().px(4.).wrap())
-            .child(choices));
-    }
-    body = body.child(settings_section("Themes", Some("Choose a theme for each mode or use one for both."),
-        None, gallery, c));
+        row().key(format!("theme-row-{}", theme.id)).w_full().px(ROW_X).py(8.).gap(super::ui::TILE_GAP).items_center()
+            .child(theme_swatch(theme, c))
+            .child(txt(&theme.label, LABEL, c.text).key("theme-name").grow(1.).min_w(0.).wrap())
+            .child(choices)
+    });
+    body = body.child(settings_section("Themes", Some("One theme for both modes, or a different one for each."),
+        None, settings_list(themes, c), c));
 
     #[cfg(not(target_os = "ios"))]
     {
@@ -251,18 +208,20 @@ fn dictation_preference<S: 'static>(
     c: &ThemeColors,
     narrow: bool,
 ) -> El {
-    let (status, detail) = if state.directory.is_none() {
+    let (status, detail) = if let Some(error) = download.error.as_deref().filter(|_| !download.active()) {
+        ("Download failed".to_owned(), error)
+    } else if state.directory.is_none() {
         ("Unavailable".to_owned(), "Tot couldn’t open the local speech model folder.")
     } else if download.active() {
-        (format!("Downloading · {}%", download.percent), "You can keep using Tot while the model downloads.")
+        (format!("Downloading · {}%", download.percent), "You can keep using Tot meanwhile.")
     } else if state.repair {
         ("Needs repair".to_owned(), "Parakeet couldn’t open. Repair downloads a new 731 MB copy.")
     } else if state.installed {
-        ("Ready on this device".to_owned(), "Parakeet Unified English runs on your device.")
+        ("Ready on this device".to_owned(), "Parakeet Unified English.")
     } else if state.legacy {
-        ("Whisper is installed".to_owned(), "Download Parakeet for live English dictation (731 MB).")
+        ("Whisper is installed".to_owned(), "Parakeet adds live English dictation, 731 MB.")
     } else {
-        ("Not installed".to_owned(), "Download Parakeet for live English dictation on your device (731 MB).")
+        ("Not installed".to_owned(), "Parakeet for live English dictation, 731 MB.")
     };
     let action = (!state.installed || state.repair || download.active()).then(|| secondary_button(
         "settings-dictation-download".into(),
@@ -274,19 +233,15 @@ fn dictation_preference<S: 'static>(
         },
     ));
     let trailing = row().gap(8.).items_center().flex_wrap()
-        .child(state_pill(&status, c.pill, if state.repair || state.directory.is_none() { c.error } else { c.secondary }))
+        .child(state_pill(&status, c.pill, if state.repair || state.directory.is_none() || download.error.is_some() { c.error } else { c.secondary }))
         .children(action);
-    let model = col().w_full().gap(8.)
-        .child(preference_row("Speech model", detail, trailing, narrow, c))
-        .children(download.error.as_ref().map(|error| {
-            txt(error, META, c.error).role("status").w_full().wrap()
-        }));
+    let model = preference_row("Speech model", detail, trailing, narrow, c);
 
     settings_list([
         list_row(model),
         list_row(preference_row(
             "Record audio for models",
-            "Upload the recording as a draft attachment for models that accept audio.",
+            "Attach recordings for models that accept audio.",
             toggle_pill("settings-record-audio", "Record audio for models", record_audio,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
@@ -325,12 +280,14 @@ fn draft_hint(text: &str, invalid: bool, c: &ThemeColors) -> El {
         .role("status").w_full().wrap()
 }
 
+/// What a draft still needs, beside Cancel and Save. It is there before there's anything to
+/// save, so the first keystroke moves nothing.
 fn draft_footer(note: El, cancel: Option<El>, save: El) -> El {
-    row().w_full().flex_wrap().gap(8.).items_center().justify_end()
-        .child(note)
-        .child(row().flex_wrap().gap(8.).items_center().justify_end()
-            .children(cancel)
-            .child(save))
+    row().w_full().gap(10.).items_center()
+        // Two lines tall, so a longer note doesn't push it down either.
+        .child(col().grow(1.).w(0.).min_w(0.).min_h(2. * META.line_px()).justify_center().child(note))
+        .children(cancel)
+        .child(save)
 }
 
 #[derive(Clone, Copy)]
@@ -364,18 +321,22 @@ impl IdentityField {
     }
 }
 
-/// A name under its label, saved on its own. Save and Cancel appear once there is something to save.
-fn identity_field<S: 'static>(
-    field: IdentityField, s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors,
+/// Room for Cancel and Save beside a name, kept whether or not there is something to save.
+const NAME_ACTIONS: f32 = 128.;
+
+/// A name and its field. Cancel, Save and what's wrong each have a place of their own, so the
+/// row and those after it stay where they are while it's edited and saved.
+fn identity_row<S: 'static>(
+    field: IdentityField, s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, stacked: bool,
 ) -> El {
-    let (key, save_key, cancel_key, title, edit, saved, limit, valid, busy) = match field {
+    let (key, save_key, cancel_key, title, about, edit, saved, limit, valid, busy) = match field {
         IdentityField::Owner => (
-            "settings-owner-name", "settings-save-owner-name", "settings-cancel-owner-name", "Your name",
+            "settings-owner-name", "settings-save-owner-name", "settings-cancel-owner-name", "Your name", "How Tot addresses you.",
             &s.owner_name_edit, s.owner_name_saved.as_deref().unwrap_or(""), 80,
             valid_owner_name(&s.owner_name_edit.text), s.owner_save.is_pending(),
         ),
         IdentityField::Assistant => (
-            "settings-nickname", "settings-save-nickname", "settings-cancel-nickname", "Assistant name",
+            "settings-nickname", "settings-save-nickname", "settings-cancel-nickname", "Assistant name", "What you call Tot.",
             &s.nickname_edit, s.host_prefs.nickname.as_str(), 32,
             valid_bot_name(&s.nickname_edit.text), s.prefs_writing,
         ),
@@ -385,7 +346,7 @@ fn identity_field<S: 'static>(
     let active = can_write && !busy;
     let ready = active && dirty && valid;
     let input = input_field(key, edit, title, title, c, move |root: &mut S| field.edit(write(root)))
-        .py(12.).min_h(42.).disabled(!active)
+        .py(7.).min_h(32.).disabled(!active)
         .on_submit(move |root: &mut S, _| { if ready { field.save(write(root)); } })
         .on_key_preview(move |root: &mut S, ev, _| {
             if active && dirty && ev.key == Key::Escape {
@@ -395,52 +356,32 @@ fn identity_field<S: 'static>(
             false
         });
     let input = if dirty && !valid { input.border(1., c.error.alpha(0.65)) } else { input };
-    let control = col().w_full().gap(6.)
-        .child(txt(title, META, c.secondary).w_full())
-        .child(row().w_full().child(input));
-    if busy && dirty {
-        control.child(draft_hint("Saving…", false, c))
-    } else if active && dirty {
-        let error = format!("Enter 1–{limit} characters on one line.");
-        control.child(draft_footer(
-            draft_hint(if valid { "Not saved" } else { &error }, !valid, c)
-                .w(64.).grow(1.).shrink().min_w(64.),
-            Some(secondary_button(
-                cancel_key.into(), "Cancel", false, false, c, |_: &mut S| {},
-            ).press_on_return().on_press_tx(move |root: &mut S, tx| {
-                field.reset(write(root));
-                tx.focus(key, tx.by_keys());
-            })),
-            primary_button(save_key, "Save", !ready, c, move |root: &mut S| field.save(write(root)))
-                .label(format!("Save {}", title.to_lowercase())).press_on_return(),
-        ))
-    } else {
-        control
+    let error = format!("Enter 1–{limit} characters on one line.");
+    let (note, tone) = if busy && dirty { ("Saving…", c.secondary) }
+        else if active && dirty && !valid { (error.as_str(), c.error) }
+        else { (about, c.secondary) };
+    let note = txt(note, META, tone).key(format!("{key}-note")).role("status").w_full().truncate().help(note);
+    let mut actions = row().h(BUTTON_H).gap(6.).items_center().justify_end();
+    if active && dirty {
+        actions = actions
+            .child(secondary_button(cancel_key.into(), "Cancel", false, false, c, |_: &mut S| {})
+                .press_on_return().on_press_tx(move |root: &mut S, tx| {
+                    field.reset(write(root));
+                    tx.focus(key, tx.by_keys());
+                }))
+            .child(primary_button(save_key, "Save", !ready, c, move |root: &mut S| field.save(write(root)))
+                .label(format!("Save {}", title.to_lowercase())).press_on_return());
     }
-}
-
-const ORB_SIZE: f32 = 84.;
-/// How far the orb's picture runs past its circle, so the clip draws a clean edge on any display.
-const ORB_BLEED: f32 = 4.;
-pub(crate) const ORB_PICTURE: f32 = ORB_SIZE + 2. * ORB_BLEED;
-
-/// Who is talking: Tot's own orb beside the two names.
-fn identity<S: 'static>(
-    s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState,
-    orb: Option<El>, narrow: bool, c: &ThemeColors,
-) -> El {
-    let names = [IdentityField::Assistant, IdentityField::Owner]
-        .map(|field| el().grow(1.).w(0.).min_w(0.).child(identity_field(field, s, write, c)));
-    let names = if narrow { row().w_full().gap(12.) } else { row().grow(1.).min_w(0.).gap(16.) }
-        .items_start().children(names);
-    let orb = orb.map(|orb| el().key("settings-orb").role("img").label("Tot")
-        .size(ORB_SIZE, ORB_SIZE).radius(ORB_SIZE / 2.).clip_rounded(ORB_SIZE / 2.)
-        .child(orb.absolute(-ORB_BLEED, -ORB_BLEED)));
-    if narrow {
-        col().w_full().gap(20.).items_center().children(orb).child(names)
+    let title = txt(title, LABEL, c.text).w_full();
+    if stacked {
+        col().w_full().gap(5.)
+            .child(row().w_full().gap(8.).items_center().child(title.grow(1.).w(0.).min_w(0.)).child(actions))
+            .child(row().w_full().child(input)).child(note)
     } else {
-        row().w_full().gap(28.).items_center().children(orb).child(names)
-    }.key("settings-identity").role("group").label("Names")
+        row().w_full().gap(12.).items_center()
+            .child(col().grow(1.).w(0.).min_w(0.).gap(1.).child(title).child(note))
+            .child(actions.w(NAME_ACTIONS)).child(row().w(220.).child(input))
+    }
 }
 
 pub fn settings_general_body<S: 'static>(
@@ -449,7 +390,7 @@ pub fn settings_general_body<S: 'static>(
     c: &ThemeColors,
     mut body: El,
     narrow: bool,
-    orb: Option<El>,
+    stacked: bool,
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
 
@@ -460,7 +401,8 @@ pub fn settings_general_body<S: 'static>(
         ));
     }
 
-    body = body.child(identity(s, write, orb, narrow, c));
+    body = body.child(settings_section("Names", None, None, settings_list(
+        [IdentityField::Assistant, IdentityField::Owner].map(|field| list_row(identity_row(field, s, write, c, stacked))), c), c));
 
     let toggle_row = |title: &str, desc: &str, key: &'static str, checked: bool,
                       on_press: fn(&mut DesktopSurfacesState)| {
@@ -473,11 +415,11 @@ pub fn settings_general_body<S: 'static>(
     };
     body = body.child(settings_section("Replies", None, None, settings_list([
         toggle_row(
-            "Detailed replies", "Include more background and explain decisions.",
+            "Detailed replies", "More background, with decisions explained.",
             "settings-detailed-replies", s.host_prefs.detailed_replies, DesktopSurfacesState::toggle_detailed_replies,
         ),
         toggle_row(
-            "Progress updates", "Show updates while Tot works.",
+            "Progress updates", "Short updates while Tot works.",
             "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
         ),
         toggle_row(
@@ -490,46 +432,43 @@ pub fn settings_general_body<S: 'static>(
     let valid = instructions_len <= 6000;
     let dirty = s.instructions_edit.text != s.host_prefs.custom_instructions;
     let ready = can_write && !s.prefs_writing && dirty && valid;
-    let instruction_box = super::ui::field_box(
-        super::ui::neutral_focus(text_input(&s.instructions_edit, BODY), c)
-            .key("settings-instructions").w_full().min_h(118.).px(14.).py(12.).color(c.text)
-            .label("Custom instructions").disabled(!can_write || s.prefs_writing)
-            .placeholder("Lead with the result, then explain the tradeoffs.", c.muted)
-            .on_edit(move |root: &mut S| &mut write(root).instructions_edit)
-            .on_key_preview(move |root: &mut S, ev, _| {
-                if ready && ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) {
-                    write(root).save_instructions_edit();
-                    return true;
-                }
-                false
-            }),
-        c, super::ui::SETTINGS_RADIUS,
-    );
-    let instruction_box = if valid { instruction_box } else { instruction_box.border(1., c.error.alpha(0.65)) };
+    let field = text_input(&s.instructions_edit, BODY).no_focus_ring()
+        .key("settings-instructions").w_full().px(ROW_X).py(ROW_Y).color(c.text)
+        .label("Custom instructions").disabled(!can_write || s.prefs_writing)
+        .placeholder("Lead with the result, then explain the tradeoffs.", c.muted)
+        .on_edit(move |root: &mut S| &mut write(root).instructions_edit)
+        .on_key_preview(move |root: &mut S, ev, _| {
+            if ready && ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) {
+                write(root).save_instructions_edit();
+                return true;
+            }
+            false
+        });
     let count = match instructions_len {
         0..=6000 => format!("{instructions_len} / 6,000 characters"),
         6001 => "Remove 1 character to save.".into(),
         over => format!("Remove {} characters to save.", over - 6000),
     };
-    let mut editor = col().w_full().gap(10.).pt(8.).child(instruction_box);
-    if s.prefs_writing && dirty {
-        editor = editor.child(draft_hint("Saving…", false, c));
-    } else if can_write && dirty {
-        editor = editor.child(draft_footer(
-            draft_hint(&count, !valid, c).w(150.).grow(1.).shrink().min_w(0.),
+    let saving = s.prefs_writing && dirty;
+    let editable = can_write && dirty && !s.prefs_writing;
+    let editor = settings_group(col()
+        // As tall as it gets from the start: longer instructions scroll inside it.
+        .child(super::ui::text_box(field, BODY, 6, 6))
+        .child(draft_footer(
+            draft_hint(if saving { "Saving…" } else { &count }, !valid, c),
             Some(secondary_button(
-                "settings-cancel-instructions".into(), "Cancel", false, false, c, |_: &mut S| {},
+                "settings-cancel-instructions".into(), "Cancel", false, !editable, c, |_: &mut S| {},
             ).press_on_return().on_press_tx(move |root: &mut S, tx| {
                 let s = write(root);
                 s.instructions_edit = TextEdit::new(&s.host_prefs.custom_instructions);
                 tx.focus("settings-instructions", tx.by_keys());
             })),
             primary_button(
-                "settings-save-instructions", "Save instructions",
-                !ready, c, move |root: &mut S| write(root).save_instructions_edit(),
-            ).press_on_return(),
-        ));
-    }
+                "settings-save-instructions", "Save", !ready, c, move |root: &mut S| write(root).save_instructions_edit(),
+            ).label("Save instructions").press_on_return(),
+        ).px(ROW_X).py(8.).border_sides([1., 0., 0., 0.], super::ui::row_line(c))), c)
+        .focus_within_ring(1., -1., c.secondary.alpha(0.6)).focus_ring_radius(super::ui::SETTINGS_RADIUS);
+    let editor = if valid { editor } else { editor.border(1., c.error.alpha(0.65)) };
     body = body.child(settings_section(
         "Custom instructions", Some("Used in every conversation."), None, editor, c,
     ));
@@ -558,37 +497,31 @@ fn memory_editor<S: 'static>(
     let (note, invalid) = if saving { ("Saving to your host…", false) }
         else if proposed.is_empty() { ("Enter a memory before saving.", true) }
         else if changed { ("Unsaved changes", false) }
-        else { ("Edit what Tot remembers. Changes apply to future chats.", false) };
+        else { ("Applies to future chats.", false) };
     let submit = entry.clone();
     let shortcut_submit = entry.clone();
     let trigger = format!("memory-edit-{id}");
-    let escape_trigger = trigger.clone();
-    let input = super::ui::field_box(
+    let input = super::ui::field_box(super::ui::text_box(
         super::ui::neutral_focus(text_input(&s.memory_edit_draft, BODY), c)
             .key(format!("memory-edit-input-{id}")).label("Memory text")
-            .w_full().min_h(80.).px(10.).py(8.).color(c.text)
+            .w_full().px(10.).py(8.).color(c.text)
             .disabled(!writable).placeholder("What should Tot remember?", c.muted)
             .on_edit(move |root: &mut S| &mut write(root).memory_edit_draft)
-            .on_key_preview(move |root: &mut S, ev, tx| {
-                if !saving && ev.key == Key::Escape {
-                    write(root).cancel_memory_edit();
-                    tx.focus(escape_trigger.clone(), tx.by_keys());
-                    return true;
-                }
+            .on_key_preview(move |root: &mut S, ev, _| {
                 if ready && ev.key == Key::Enter && (ev.mods.ctrl || ev.mods.cmd) {
                     write(root).save_memory_edit(shortcut_submit.clone());
                     return true;
                 }
                 false
-            }),
+            }), BODY, 5, 9).w_full(),
         c, 8.,
     );
     let input = if invalid { input.border(1., c.error.alpha(0.65)) } else { input };
-    col().w_full().gap(8.)
-        .child(txt("Edit memory", LABEL, c.text))
+    col().w_full().padding(SHEET_PAD).gap(12.)
+        .child(txt("Edit memory", super::ui::SETTINGS_HEADING, c.text).role("heading").level(2))
         .child(input)
         .child(draft_footer(
-            draft_hint(note, invalid, c).w(180.).grow(1.),
+            draft_hint(note, invalid, c),
             Some(secondary_button(
                 format!("memory-edit-cancel-{id}"), "Cancel", false, saving, c, |_: &mut S| {},
             ).press_on_return().on_press_tx(move |root: &mut S, tx| {
@@ -607,21 +540,12 @@ fn memory_forget_prompt<S: 'static>(
     disabled: bool, c: &ThemeColors,
 ) -> El {
     let trigger = format!("memory-forget-{id}");
-    let escape_trigger = trigger.clone();
     let selected = entry.clone();
-    super::ui::settings_sheet(
-        col().key(format!("memory-forget-{id}-box")).w_full().padding(10.).gap(6.)
-            .on_key_preview(move |root: &mut S, ev, tx| {
-                if ev.key != Key::Escape { return false; }
-                write(root).memory_confirm_forget_id = None;
-                tx.focus(escape_trigger.clone(), tx.by_keys());
-                true
-            })
-            .child(row().gap(7.).items_center()
-                .child(rune::icon(&crate::hugeicons::DELETE, 15.).color(c.error))
-                .child(txt("Forget this memory permanently?", LABEL, c.text).w_full().wrap()))
+    col().key(format!("memory-forget-{id}-box")).w_full().padding(SHEET_PAD).gap(8.)
+            .child(txt("Forget this memory permanently?", super::ui::SETTINGS_HEADING, c.text).w_full().wrap())
+            .child(txt(&entry.value, BODY, c.text).w_full().wrap().max_lines(3))
             .child(txt("Tot will stop using it. To set it aside without deleting it, use Archive when available.", META, c.secondary).w_full().wrap())
-            .child(row().w_full().flex_wrap().gap(8.).justify_end()
+            .child(row().w_full().flex_wrap().gap(8.).pt(6.).justify_end()
                 .child(secondary_button(
                     format!("memory-forget-{id}-cancel"), "Keep memory", false, false, c, |_: &mut S| {},
                 ).press_on_return().on_press_tx(move |root: &mut S, tx| {
@@ -631,9 +555,25 @@ fn memory_forget_prompt<S: 'static>(
                 .child(danger_button(
                     format!("memory-forget-{id}-confirm"), "Forget permanently", disabled, c,
                     move |root: &mut S| write(root).run_memory_mutation(selected.clone(), "forget", None),
-                ).press_on_return())),
-        c, 8.,
-    ).border(1., c.error.alpha(0.40))
+                ).press_on_return()))
+}
+
+/// The memory being edited, or the one about to be forgotten.
+pub(super) fn memory_sheet<S: 'static>(
+    s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors,
+) -> Option<Sheet> {
+    let entries = &s.memory_data.as_ref()?.entries;
+    let find = |id: &Option<String>| entries.iter().find(|entry| Some(entry.stable_id()) == *id);
+    if let Some(entry) = find(&s.memory_editing_id) {
+        let id = entry.stable_id();
+        return Some(Sheet::new(memory_editor(entry, &id, s, write, c),
+            format!("memory-edit-input-{id}"), format!("memory-edit-{id}")));
+    }
+    let entry = find(&s.memory_confirm_forget_id)?;
+    let id = entry.stable_id();
+    let locked = !s.client.scopes().can_write_settings || s.memory_load.is_pending() || s.mutation.is_pending();
+    Some(Sheet::new(memory_forget_prompt(entry, &id, write, locked, c),
+        format!("memory-forget-{id}-cancel"), format!("memory-forget-{id}")))
 }
 
 /// Host words such as `commitment` read as labels.
@@ -682,24 +622,26 @@ pub fn settings_memory_body<S: 'static>(
     }
     let search_dirty = s.memory_search.text.trim() != s.memory_query_applied;
     let can_search = !busy && search_dirty;
-    let mut filters = col().w_full().gap(10.)
-        .child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-            .child(views)
-            .child(super::ui::refresh_button(
-                "memory-refresh", "Refresh memory", busy, c,
-                move |root: &mut S| write(root).request_memory_load(),
-            )))
-        .child(row().w_full().gap(8.).items_center()
-            .child(input_field(
-                "memory-search", &s.memory_search, "Search memories", "Search memories", c,
-                move |root: &mut S| &mut write(root).memory_search,
-            ).on_submit(move |root: &mut S, _| {
-                if can_search { write(root).apply_memory_search(); }
-            }))
-            .children(search_dirty.then(|| secondary_button(
-                "memory-search-go".into(), "Search", false, !can_search, c,
-                move |root: &mut S| write(root).apply_memory_search(),
-            ).press_on_return())));
+    let refresh = super::ui::refresh_button(
+        "memory-refresh", "Refresh memory", busy, c,
+        move |root: &mut S| write(root).request_memory_load(),
+    );
+    let search = row().w_full().gap(6.).items_center()
+        .child(row().grow(1.).w(0.).min_w(0.).child(input_field(
+            "memory-search", &s.memory_search, "Search memories", "Any word", c,
+            move |root: &mut S| &mut write(root).memory_search,
+        ).py(7.).min_h(32.).on_submit(move |root: &mut S, _| {
+            if can_search { write(root).apply_memory_search(); }
+        })))
+        // Always here, so typing never narrows the field.
+        .child(secondary_button(
+            "memory-search-go".into(), "Search", false, !can_search, c,
+            move |root: &mut S| write(root).apply_memory_search(),
+        ).press_on_return());
+    let mut filters = vec![
+        list_row(super::ui::field_row("Search", "", search, c)),
+        list_row(super::ui::choice_row("Show", "", views, c)),
+    ];
     if !s.memory_scopes.is_empty() {
         let mut scopes = segment_track("memory-scope", c).label("Topic").flex_wrap().child(segment(
             "memory-scope-all".into(), "All topics", s.memory_scope.is_empty(), false, c,
@@ -712,36 +654,35 @@ pub fn settings_memory_body<S: 'static>(
                 move |root: &mut S| write(root).set_memory_scope(id.clone()),
             ).max_w(250.));
         }
-        filters = filters.child(scopes);
+        filters.push(list_row(super::ui::choice_row("Topic", "", scopes, c)));
     }
-    if !s.memory_query_applied.is_empty() {
-        filters = filters.child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-            .child(txt(&format!("Results for “{}”", s.memory_query_applied), META, c.secondary).grow(1.).min_w(0.).wrap())
-            .child(secondary_button(
-                "memory-search-clear".into(), "Clear search", false, busy, c, |_: &mut S| {},
-            ).press_on_return().on_press_tx(move |root: &mut S, tx| {
-                let s = write(root);
-                s.memory_search = TextEdit::new("");
-                s.apply_memory_search();
-                tx.focus("memory-search", tx.by_keys());
-            })));
-    }
-    body = body.child(filters.mb(super::ui::TOOLBAR_LIFT / 2.));
+    let clear = (!s.memory_query_applied.is_empty()).then(|| secondary_button(
+        "memory-search-clear".into(), "Clear search", false, busy, c, |_: &mut S| {},
+    ).press_on_return().on_press_tx(move |root: &mut S, tx| {
+        let s = write(root);
+        s.memory_search = TextEdit::new("");
+        s.apply_memory_search();
+        tx.focus("memory-search", tx.by_keys());
+    }));
+    body = body.child(settings_section("Find memories", None, Some(refresh), settings_list(filters, c), c));
 
     if let Some(page_data) = &s.memory_data {
+        let results = format!("Results for “{}”", s.memory_query_applied);
         let detail = match s.memory_view {
+            _ if !s.memory_query_applied.is_empty() => &results,
             MemoryViewTab::Current => "Context Tot can use in later conversations.",
-            MemoryViewTab::Review => "Suggested changes and memories Tot wants you to check.",
-            MemoryViewTab::History => "Past notes and memories you’ve archived.",
+            MemoryViewTab::Review => "Suggested changes and memories to check.",
+            MemoryViewTab::History => "Past notes and archived memories.",
         };
         let count = match page_data.total {
             Some(1) => "1 memory".to_owned(),
             Some(total) => format!("{total} memories"),
             None => format!("{} shown", page_data.entries.len()),
         };
-        let caption = row().w_full().gap(8.).items_center().flex_wrap()
-            .child(txt(detail, META, c.secondary).grow(1.).min_w(150.).wrap())
-            .child(txt(&count, META, c.secondary).role("status"));
+        let caption = row().w_full().min_h(BUTTON_H).gap(10.).items_center()
+            .child(txt(detail, META, c.secondary).grow(1.).min_w(0.).wrap())
+            .child(txt(&count, META, c.secondary).role("status"))
+            .children(clear);
         if page_data.entries.is_empty() {
             let (heading, note) = if busy {
                 ("Loading memories…", "Your results will appear here.")
@@ -754,15 +695,12 @@ pub fn settings_memory_body<S: 'static>(
                     MemoryViewTab::History => ("No history yet", "Archived memories and past notes will appear here."),
                 }
             };
-            body = body.child(col().w_full().gap(8.).child(caption).child(empty_list(heading, note, c)));
+            body = body.child(col().w_full().gap(4.).child(caption).child(empty_list(heading, note, c)));
         } else {
             let locked = !can_write || busy;
             let mut list = Vec::new();
             for entry in &page_data.entries {
                 let stable_id = entry.stable_id();
-                let is_editing = s.memory_editing_id.as_deref() == Some(stable_id.as_str());
-                let is_confirming_forget =
-                    s.memory_confirm_forget_id.as_deref() == Some(stable_id.as_str());
                 let proposal = entry.status == "proposal";
                 let inactive = matches!(
                     entry.status.as_str(),
@@ -770,11 +708,11 @@ pub fn settings_memory_body<S: 'static>(
                 );
 
                 let mut item = col().key(format!("memory-entry-{stable_id}")).w_full()
-                    .py(super::ui::ROW_Y).gap(8.);
+                    .px(ROW_X).py(ROW_Y).gap(8.);
 
                 if proposal {
                     if let Some(curr) = &entry.current_value {
-                        item = item.child(super::ui::settings_sheet(
+                        item = item.child(super::ui::settings_note(
                             col()
                                 .w_full()
                                 .padding(8.)
@@ -782,15 +720,9 @@ pub fn settings_memory_body<S: 'static>(
                                 .child(txt("Currently remembered", META, c.muted))
                                 .child(txt(curr, BODY, c.text).w_full().wrap()),
                             c,
-                            8.,
                         ));
                     }
                     item = item.child(txt("Suggested change", META, c.muted));
-                }
-
-                if is_editing {
-                    list.push(item.child(memory_editor(entry, &stable_id, s, write, c)));
-                    continue;
                 }
 
                 let mut facts: Vec<String> = entry.category.iter().map(|word| sentence_case(word)).collect();
@@ -815,9 +747,7 @@ pub fn settings_memory_body<S: 'static>(
                 };
                 let forget = || ask_to_forget_memory(stable_id.clone(), write, locked, c);
                 let mut actions = row().flex_wrap().gap(4.).items_center();
-                if is_confirming_forget {
-                    // The confirmation below replaces the row's actions.
-                } else if proposal {
+                if proposal {
                     actions = actions.gap(6.)
                         .child(mutate("accept", "Use suggestion", "accept"))
                         .child(mutate("dismiss", "Keep current", "dismiss"));
@@ -848,12 +778,9 @@ pub fn settings_memory_body<S: 'static>(
                 }
                 item = item.child(row().w_full().flex_wrap().gap(10.).items_center().justify_end()
                     .child(copy).child(actions));
-                if is_confirming_forget {
-                    item = item.child(memory_forget_prompt(entry, &stable_id, write, locked, c));
-                }
                 list.push(item);
             }
-            body = body.child(col().w_full().gap(8.).child(caption).child(settings_list(list, c)));
+            body = body.child(col().w_full().gap(4.).child(caption).child(settings_list(list, c)));
         }
         // Older hosts only supply a continuation flag, including for pages emptied by redaction.
         let page = s.memory_page;
@@ -878,7 +805,7 @@ pub fn settings_memory_body<S: 'static>(
                 )));
         }
     } else if busy {
-        body = body.child(txt("Loading memories…", BODY, c.secondary));
+        body = body.child(empty_list("Loading memories…", "Your results will appear here.", c));
     }
 
     body
