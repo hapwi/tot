@@ -32,6 +32,9 @@ fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.m
         let _ = eval_app_grant(h,24)?
         let sid = stored_json(h.host,"chat-current-session")?.as_str() ?? ""
         let env = connected_environment(h.host)?
+        let direct = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
+        assert direct.contains("\"deferLoading\":false") && direct.contains("app_tfixture_echo") && !direct.contains("app_search")
+        let _ = eval_app_grant(h,33)?
         let native = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
         assert native.contains("\"type\":\"namespace\"") && native.contains("\"deferLoading\":true") && native.contains("app_find_slot") && !native.contains("app_search")
         assert app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true)?.contains("app_search")

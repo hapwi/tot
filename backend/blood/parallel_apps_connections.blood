@@ -919,7 +919,20 @@ fn app_session_key(host: Tx, env_id: str, thread_id: str, provider_instance_id: 
     first(host, "SELECT json_array(?1,?2,?3)", [env_id.clone(), thread_id.clone(), provider_instance_id.clone()], "[]")?
 }
 
+// Keep ordinary names readable and cheap to generate. Reserve a separate
+// prefix for direct names and retain the old hashed mapping for resumes.
 priv fn app_tool_exposed_name(conn_id: str, raw_name: str) -> str {
+    let clean_id = std.text.replace(conn_id, "-", "")
+    if raw_name!="" && clean_id.len()+raw_name.len()<=58 {
+        let simple = for b in std.bytes.of_str(raw_name) {
+            if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) { break false }
+        } else { true }
+        if simple { return "app_t${clean_id}_${raw_name}" }
+    }
+    app_hashed_name(conn_id,raw_name)
+}
+
+priv fn app_hashed_name(conn_id: str, raw_name: str) -> str {
     let clean_id = std.text.replace(conn_id, "-", "")
     let sanitized = std.bytes.Bytes.new()
     for b in std.bytes.of_str(raw_name) {
@@ -1708,13 +1721,19 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
         }
     }
     if advertise && out.len()>0 {
-        if native && (out.len()>16 || bytes>4096) {
+        let result_schema = r#"{"type":"object","properties":{"messages":{"type":"array","items":{"type":"string"}},"structuredContent":{},"isError":{"type":"boolean"}}}"#
+        if native && (out.len()>32 || bytes>8192) {
             return first(host,r#"SELECT json_array(json_object(
                 'type','namespace','name','tot_apps','description','Connected app tools granted to this conversation.',
                 'tools',json_group_array(json_set(value,'$.type','function','$.deferLoading',json('true'),
-                    '$.outputSchema',json('{"type":"object","properties":{"messages":{"type":"array","items":{"type":"string"}},"structuredContent":{},"isError":{"type":"boolean"}}}')))),
+                    '$.outputSchema',json(?4)))),
                 json(?2),json(?3)) FROM json_each(?1)"#,
-                ["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM],"[]")?
+                ["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM,result_schema],"[]")?
+        }
+        if native {
+            return first(host,r#"SELECT json_insert(json_group_array(json_set(value,'$.deferLoading',json('false'),
+                '$.outputSchema',json(?4))),
+                '$[#]',json(?2),'$[#]',json(?3)) FROM json_each(?1)"#,["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM,result_schema],"[]")?
         }
         out.push(APP_SLOT.clone())
         out.push(APP_SUM.clone())
@@ -1738,12 +1757,14 @@ fn app_connection_call_tool(mut apps: AppSessions, db: u64, env_id: str, thread_
         let granted = first(host, "SELECT 1 FROM json_each(?1,'$.grants') WHERE value=?2 LIMIT 1", [rec.clone(), key.clone()], "")? == "1"
         if !granted { continue }
         let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", rec, "")?
-        if !exposed_tool_name.starts_with("app_${std.text.replace(conn_id,"-","")}_") { continue }
+        let clean_id = std.text.replace(conn_id,"-","")
+        let legacy = exposed_tool_name.starts_with("app_${clean_id}_")
+        if !legacy && !exposed_tool_name.starts_with("app_t${clean_id}_") { continue }
         let tstmt = statement(host, "SELECT coalesce(value->>'$.name','') FROM json_each(?,'$.tools')", [rec.clone()])?
         defer { let _ = SQLite.finish(tstmt) }
         while next_row(tstmt)? {
             let tname = column(tstmt, 0)?
-            if app_tool_exposed_name(conn_id, tname) == exposed_tool_name {
+            if (if legacy { app_hashed_name(conn_id,tname) } else { app_tool_exposed_name(conn_id,tname) }) == exposed_tool_name {
                 matched_rec = rec.clone()
                 matched_tool = tname
                 break

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tot can check shared calendar openings and totals across duplicate records locally. Codex loads larger connected-app tool catalogs on demand.
+- Tot can check shared calendar openings and totals across duplicate records locally. Codex can call tools immediately in compact connected-app catalogs of up to 32 tools and loads larger catalogs on demand.
 - Connected apps reuse sessions during a reply and return results while streams stay open. Tot calls tools directly in small catalogs, searches larger catalogs on demand, and shows Codex the returned messages alongside structured data.
 - Text follow-ups sent while Tot starts a reply now reach that reply in order as soon as the provider supports steering.
 - Tot chat retries messages automatically when another host update briefly blocks delivery. If the host stays busy, Tot tells you to retry the message.
