@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Large chat histories load without holding up connection checks for linked computers.
 - Upgrades preserve completed conversations without replaying old requests and allow more time for large histories to open.
 
 - Fixed upgrades for large conversation histories and older databases that use incremental vacuum. Older attachments are preserved, including private copies when a project delivery cannot be verified. Update backups now handle databases larger than 1 GiB.

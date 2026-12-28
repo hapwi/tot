@@ -56,7 +56,7 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     // An accepted handoff can change the page before Tot writes another
     // message. Include the execution snapshot in the state cache key.
     // Only Hapstack status depends on the clock. Capture the second before rendering.
-    // BEGIN IMMEDIATE keeps the main database stable across lookup and fill.
+    // The outer transaction keeps the main database stable across lookup and fill.
     let cache = req.route_id()==45 && before=="" && query_arg(req,"trackMessageId","")==""
     let stamp = ""
     let snapshot = thread.clone()
@@ -81,11 +81,17 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     ), shown AS (SELECT w.*,
         (SELECT value FROM settings WHERE key='message-source:'||w.id) AS source,
         (SELECT value FROM settings WHERE key='message-thread-images:'||w.id) AS thread_images,
+        (SELECT value FROM settings WHERE key='message-photos:'||w.id) AS photo_ids,
         CASE WHEN w.role='user' THEN (SELECT value FROM settings WHERE key='message-reply-target:'||w.id) END AS reply_target
         FROM window w ORDER BY created_at DESC,pos DESC LIMIT CAST(?3 AS INTEGER)),
     previews AS (
-        SELECT message_id,json_group_array(json(preview) ORDER BY position) AS items
-        FROM tot_main_photos GROUP BY message_id
+        SELECT m.id AS message_id,json_group_array(json(a.preview) ORDER BY i.key) AS items
+        FROM shown m JOIN tot_photo_archive a ON a.message_id=m.id
+        JOIN json_each(m.photo_ids) i ON i.type='text' AND i.value=a.id
+        WHERE m.role='user' AND (SELECT value FROM settings WHERE key='photo:'||a.id)=a.source
+          AND NOT EXISTS (SELECT 1 FROM tot_project_photo_receipts r WHERE r.id=a.id)
+          AND NOT EXISTS (SELECT 1 FROM settings WHERE key='persona-photo-intake:'||m.id)
+        GROUP BY m.id
     )
     SELECT json_object('messages',json_group_array(json_object('id',id,'role',role,'text',text,
         'reply_to_message_id',reply_target->>'messageId','reply_to',json(reply_target),

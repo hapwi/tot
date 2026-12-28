@@ -46,6 +46,26 @@ fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fail
         [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?,if reselect { "yes" } else { "no" }],"")?
 }
 
+fn settled_chat_page(db: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> Option<http.Response>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    // A settled transcript needs no writer lock. Check ownership,
+    // pending work and page contents in the same read snapshot.
+    transaction(db,false,|mut host: Tx| -> Option<http.Response> {
+        if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return .Some(rejected) }
+        let raw = chat_owner(host,host)?
+        if raw=="" { return .None }
+        let session = std.json.decode<std.json.Value>(raw)?
+        let sid = attr(session,"id")
+        let thread = attr(session,"threadId")
+        if attr(session,"state")!="idle" || marked(host,"chat-pending-selection:$sid")? ||
+            setting(host,"chat-unfinished:$sid","[]")? != "[]" { return .None }
+        let cursor = setting(host,"chat-projected:$sid","0")?
+        if first(host,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND ordinal>CAST(? AS INTEGER) LIMIT 1",
+            [thread.clone(),cursor],"")?!="" { return .None }
+        .Some(chat_page(host,host,req,thread)?)
+    })?
+}
+
 fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let write = req.route_id() == 35 || req.route_id() == 106 || req.route_id()==386

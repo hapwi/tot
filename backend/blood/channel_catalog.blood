@@ -48,10 +48,9 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
         'projectIdentity',json_object('folder',nullif(?5,''),'repository',repo),
         'model',json(CASE WHEN choice IS NOT NULL THEN choice->'selection'
             ELSE (SELECT value->'projectBotModel' FROM settings WHERE key='preferences') END),
-        'pinned',json(CASE WHEN EXISTS(SELECT 1 FROM settings s,json_each(s.value) i
-          WHERE s.key='project-pins:'||?4 AND i.value=project) THEN 'true' ELSE 'false' END),
+        'pinned',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(?6) i WHERE i.value=project) THEN 'true' ELSE 'false' END),
         'lastActivityAtMs',max(coalesce(?3->>'lastActivityAtMs',0),coalesce((SELECT CAST(round(unixepoch(i.value,'subsec')*1000) AS INTEGER)
-          FROM settings s,json_each(s.value) i WHERE s.key='project-message-recency:'||?4 AND i.key=project),0)),
+          FROM json_each(?7) i WHERE i.key=project),0)),
         'threadId',thread,'latestReplyId',reply,'activeRunId',?3->>'activeRunId','startedAt',?3->>'startedAt',
         'working',json(coalesce(?3->'working','false')),'starting',json(coalesce(?3->'starting','false')),
         'queued',json(coalesce(?3->'queued','false')),
@@ -60,15 +59,16 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
           'unread',json(CASE WHEN reply IS NOT NULL AND NOT EXISTS(SELECT 1 FROM settings
             WHERE key='persona-read:'||?4||':'||thread AND value=json_quote(reply)) THEN 'true' ELSE 'false' END),
           'working',json(?3->'working'),'executing',json(?3->'working'))) END)) FROM channel"#,
-        [record.clone(),bot.clone(),activity.clone(),env.clone(),folder.clone()],"")?
+        [record.clone(),bot.clone(),activity.clone(),env.clone(),folder.clone(),
+         setting(host,"project-pins:$env","[]")?,setting(host,"project-message-recency:$env","{}")?],"")?
 }
 
 fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let entries: Vec<std.json.Value> = Vec.new()
     if env != "" {
-        let rows = statement(host,r#"SELECT p.value FROM settings s,json_each(s.value,'$.projects') p
-            WHERE s.key='discovery' AND s.value->>'environmentId'=?1 AND p.value->>'id'!=?2
-              AND p.value->>'id'!='tot-chat-project:'||?1"#,[env.clone(),WORKSPACE])?
+        let rows = statement(host,r#"SELECT p.value FROM json_each(?3,'$.projects') p
+            WHERE ?3->>'environmentId'=?1 AND p.value->>'id'!=?2
+              AND p.value->>'id'!='tot-chat-project:'||?1"#,[env.clone(),WORKSPACE,setting(host,"discovery","{}")?])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? {
             let raw = column(rows,0)?
@@ -95,11 +95,11 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool) -> h
     let inventory = channel_workers(host,tx,env,entries,root)?
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',(SELECT m.id FROM messages m LEFT JOIN settings s ON s.key='message-source:'||m.id
-          WHERE m.role='assistant' AND coalesce(s.value->>'streaming',0)=0
+        '$.latestReplyId',(SELECT m.id FROM messages m
+          WHERE m.role='assistant' AND coalesce((SELECT value FROM settings WHERE key='message-source:'||m.id)->>'streaming',0)=0
             AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
-                SELECT 1 FROM messages item JOIN settings src ON src.key='message-source:'||item.id
-                WHERE item.work_id=m.work_id AND item.text=m.text AND src.value->>'itemId' IS NOT NULL))
+                SELECT 1 FROM messages item
+                WHERE item.work_id=m.work_id AND item.text=m.text AND (SELECT value FROM settings WHERE key='message-source:'||item.id)->>'itemId' IS NOT NULL))
           ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4),'$.groups',json(?5))"#,
         ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?)],"")?

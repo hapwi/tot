@@ -30,11 +30,21 @@ priv fn phone_http(peer: PhonePeer, path: str, post: bool, status: u16) -> Phone
     let request = "$method $path HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\nX-Tot-Request: 1\r\nX-T3-Orchestration-Protocol: 2\r\nCookie: ${peer.cookie}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
     opencode_send_all(fd,std.bytes.of_str(request),deadline)?
     let buf = std.bytes.Bytes.new()
-    while find_header_end(buf.view_of()).is_none() {
-        assert buf.len()<32768 && phone_read(fd,mut buf,deadline)?
+    // Queued routes can send Early Hints before the final response,
+    // including in the same socket read.
+    let start = 0u64
+    let end = 0u64
+    let headers = ""
+    loop {
+        let .Some(offset) = find_header_end(buf.view_range(start,buf.len())) else {
+            assert buf.len()<32768 && phone_read(fd,mut buf,deadline)?
+            continue
+        }
+        end = start+offset
+        headers = std.text.from_utf8_slice(buf.view_range(start,end))?
+        if !headers.starts_with("HTTP/1.1 103 ") { break }
+        start = end+4
     }
-    let end = find_header_end(buf.view_of()) ?? 0u64
-    let headers = std.text.from_utf8_slice(buf.view_range(0,end))?
     assert headers.starts_with("HTTP/1.1 $status ")
     let length = -1i64
     for line in headers.split("\r\n") {

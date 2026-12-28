@@ -587,6 +587,12 @@ layer Host(db: u64, usage_ready: bool, port: u16, move executable: str, move cla
                 let result = context_usage_http(db,execution,req,endpoint,instance,now,codex_home)?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
+            if req.route_id()==36 || req.route_id()==45 {
+                let page = settled_chat_page(db,req,endpoint,instance,now)?
+                if page is .Some(result) {
+                    return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+                }
+            }
             if (req.route_id() >= 35 && req.route_id() <= 40) || req.route_id() == 45 || req.route_id() == 106 || req.route_id()==386 {
                 let result = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
