@@ -11,7 +11,9 @@ priv const RESULT_RECHECK_MS: i64 = 5000
 
 // Fast read-only probe so the chat worker loop acquires zero write locks while idle.
 fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
-    if first(tx,r#"SELECT 1 FROM tot_worker_results w
+    // Avoid joining historical runs when every worker already has a receipt.
+    if first(tx,"SELECT 1 FROM tot_worker_results WHERE message_id IS NULL LIMIT 1",[],"")? != "" &&
+       first(tx,r#"SELECT 1 FROM tot_worker_results w
         LEFT JOIN tot_worker_continuations c ON c.worker_run=w.worker_run
         JOIN orchestration_v2_projection_runs r ON r.run_id=coalesce(c.run_id,w.worker_run)
         WHERE w.message_id IS NULL AND r.status IN ('completed','failed') LIMIT 1"#,[],"")? != "" {

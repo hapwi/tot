@@ -28,6 +28,10 @@ test "direct worker results require the original human main chat turn" {
         save_run_owner(tx,"env","worker","result",binding)?
         run_sql(tx,"INSERT INTO tot_worker_results VALUES('result','tot-chat:session','epoch',NULL)",[])?
         let chat = std.json.decode<std.json.Value>(r#"{"id":"session","epoch":"epoch","threadId":"tot-chat:session","environmentId":"env"}"#)?
+        assert background_work_pending(tx,tx)?
+        run_sql(tx,"UPDATE tot_worker_results SET message_id='human'",[])?
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
+        run_sql(tx,"UPDATE tot_worker_results SET message_id=NULL",[])?
         let events = worker_events(tx,tx,chat,"[]")?
         assert scalar(tx,"SELECT 1 WHERE ?1->>'$[0].workId'='human' AND ?1->>'$[0].runId'='result'",events,"")? == "1"
         run_sql(tx,"UPDATE tot_worker_results SET epoch='old'",[])?

@@ -159,8 +159,9 @@ priv fn missed(schedule: std.json.Value, scheduled: str, now: i64) -> bool {
 
 priv fn guided_prompt(host: Tx, routine: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let prompt = attr(routine,"prompt")
-    let raw = first(host,r#"SELECT p.value FROM settings s,json_each(s.value) p WHERE s.key='tot-specialists'
-        AND EXISTS(SELECT 1 FROM json_each(p.value,'$.routineIds') WHERE value=?) LIMIT 1"#,[attr(routine,"id")],"")?
+    let raw = first(host,r#"SELECT p.value FROM json_each(?) p
+        WHERE EXISTS(SELECT 1 FROM json_each(p.value,'$.routineIds') WHERE value=?) LIMIT 1"#,
+        [setting(host,"tot-specialists","[]")?,attr(routine,"id")],"")?
     if raw != "" {
         let role = std.json.decode<std.json.Value>(raw)?
         let id = std.json.encode(attr(role,"id"))

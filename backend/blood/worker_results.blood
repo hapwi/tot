@@ -50,6 +50,9 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
 fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let env = attr(session,"environmentId")
+    // Other background work can wake chat even with no reports to collect.
+    if first(tx,"SELECT 1 FROM tot_worker_results WHERE chat_thread=? AND epoch=? AND message_id IS NULL LIMIT 1",
+        [attr(session,"threadId"),attr(session,"epoch")],"")? == "" { return "[]" }
     let rows = statement(tx,r#"SELECT coalesce(c.binding,d.binding),r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
         t.title,coalesce((SELECT substr(i.payload_json->>'text',1,8001)
           FROM orchestration_v2_projection_turn_items i WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id

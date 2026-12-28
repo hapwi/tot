@@ -250,16 +250,20 @@ fn ordered_candidate(host: Tx, tx: Tx, session: std.json.Value) -> str
     let epoch = attr(session,"epoch")
     if marked(host,"chat-pending-selection:$sid")? ||
        chat_automation_paused(host,sid)? { return "" }
-    let source = first(host,r#"SELECT w.id FROM work w JOIN settings s ON s.key='work-source:'||w.id
+    let work = scalar(host,"SELECT ?->>'$.source.workId'",plan,"")?
+    if work=="" { return "" }
+    let origin = setting(host,"work-source:$work","")?
+    if origin=="" { return "" }
+    let source = first(host,r#"SELECT w.id FROM work w
         WHERE w.id=?1->>'$.source.workId' AND w.status='completed' AND w.thread_id=?2
           AND length(trim(?1->>'$.source.evidence'))>0 AND instr(w.request,?1->>'$.source.evidence')>0
-          AND json_remove(?1->'source','$.workId','$.evidence')=json(s.value)
-          AND s.value->>'backend'='tot-t3' AND s.value->>'threadId'=?2 AND s.value->>'sessionId'=?3
-          AND s.value->>'epoch'=?4 AND s.value->>'environmentId'=?5
+          AND json_remove(?1->'source','$.workId','$.evidence')=json(?6)
+          AND ?6->>'backend'='tot-t3' AND ?6->>'threadId'=?2 AND ?6->>'sessionId'=?3
+          AND ?6->>'epoch'=?4 AND ?6->>'environmentId'=?5
           AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('stop:'||w.id,'stopped-run:'||w.run_id))
           AND NOT EXISTS(SELECT 1 FROM work WHERE request!='' AND status IN
              ('queued','sending','running','waiting','recovering'))"#,
-        [plan.clone(),thread.clone(),sid.clone(),epoch.clone(),env.clone()],"")?
+        [plan.clone(),thread.clone(),sid.clone(),epoch.clone(),env.clone(),origin],"")?
     if source=="" || first(tx,r#"SELECT 1 FROM tot_chat_inputs d
         JOIN orchestration_v2_projection_messages m USING(thread_id,message_id,run_id)
         JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)

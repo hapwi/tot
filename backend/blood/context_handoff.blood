@@ -56,34 +56,17 @@ struct HandoffDeliveryUpdate {
 // ambiguous/pending context handoff delivery.
 priv fn reusable_target_provider_thread(tx: Tx, q: ReusableThreadQuery, catalog: str) -> str
     needs { SQLite } fails { DbError } {
-    first(tx, r#"SELECT json_object('id', p.provider_thread_id, 'payload', json(p.payload_json),
-            'nativeId', p.payload_json->>'$.nativeThreadRef.nativeId',
-            'lastOrdinal', coalesce((
-                SELECT max(r.ordinal) FROM orchestration_v2_projection_runs r
-                JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=r.thread_id
-                  AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
-                WHERE r.thread_id=p.thread_id AND r.provider_thread_id=p.provider_thread_id
-                  AND r.status IN ('completed','interrupted')
-                  AND a.provider_thread_id=p.provider_thread_id
-                  AND a.status=r.status
-                  AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
-                  AND (EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes sc
-                        WHERE sc.thread_id=r.thread_id AND sc.run_id=r.run_id AND sc.payload_json->>'cwd'=?4)
-                    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoints c
-                        JOIN orchestration_events e ON e.aggregate_kind='thread' AND e.stream_id=c.thread_id
-                          AND e.event_type='checkpoint-scope.created' AND e.payload_json->>'id'=c.scope_id
-                        WHERE c.thread_id=r.thread_id AND c.run_id=r.run_id
-                          AND c.checkpoint_id=r.payload_json->>'checkpointId'
-                          AND e.payload_json->>'runId'=r.run_id AND e.payload_json->>'cwd'=?4))
-            ), 0))
+    // Check newest candidates first. Resolve attempts by their primary key
+    // instead of joining the entire run and event history twice.
+    let candidates = statement(tx, r#"SELECT p.provider_thread_id,p.payload_json,p.payload_json->>'$.nativeThreadRef.nativeId'
         FROM orchestration_v2_projection_provider_threads p
         WHERE p.thread_id=?1 AND p.provider_instance_id=?2 AND p.driver=?3
           AND p.owner_node_id IS NULL AND p.status='idle'
           AND p.provider_session_id IS NOT NULL
           AND p.payload_json->>'$.nativeThreadRef.driver'=?3
           AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
-          AND (?5='' OR EXISTS (SELECT 1 FROM tot_codex_toolsets s WHERE s.provider_thread_id=p.provider_thread_id
-                AND s.native_id=p.payload_json->>'$.nativeThreadRef.nativeId' AND s.catalog=?5))
+          AND (?4='' OR EXISTS (SELECT 1 FROM tot_codex_toolsets s WHERE s.provider_thread_id=p.provider_thread_id
+                AND s.native_id=p.payload_json->>'$.nativeThreadRef.nativeId' AND s.catalog=?4))
           AND length(coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''))>0
           AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_context_handoffs h
@@ -91,26 +74,32 @@ priv fn reusable_target_provider_thread(tx: Tx, q: ReusableThreadQuery, catalog:
                 AND h.payload_json->>'$.delivery.nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
                 AND h.payload_json->>'$.delivery.status'='pending'
           )
-          AND EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_runs r
-              JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=r.thread_id
-                AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
-              WHERE r.thread_id=p.thread_id AND r.provider_thread_id=p.provider_thread_id
-                AND r.status IN ('completed','interrupted')
-                AND a.provider_thread_id=p.provider_thread_id
-                AND a.status=r.status
-                AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
-                AND (EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes sc
-                      WHERE sc.thread_id=r.thread_id AND sc.run_id=r.run_id AND sc.payload_json->>'cwd'=?4)
-                  OR EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoints c
-                      JOIN orchestration_events e ON e.aggregate_kind='thread' AND e.stream_id=c.thread_id
-                        AND e.event_type='checkpoint-scope.created' AND e.payload_json->>'id'=c.scope_id
-                      WHERE c.thread_id=r.thread_id AND c.run_id=r.run_id
-                        AND c.checkpoint_id=r.payload_json->>'checkpointId'
-                        AND e.payload_json->>'runId'=r.run_id AND e.payload_json->>'cwd'=?4))
-          )
-        ORDER BY p.updated_at DESC, p.rowid DESC LIMIT 1"#,
-        [q.thread.clone(), q.instance.clone(), q.driver.clone(), q.cwd.clone(), catalog.clone()], "")?
+        ORDER BY p.updated_at DESC, p.rowid DESC"#,
+        [q.thread.clone(), q.instance.clone(), q.driver.clone(), catalog.clone()])?
+    defer { let _ = SQLite.finish(candidates) }
+    while next_row(candidates)? {
+        let id = column(candidates,0)?
+        let native_id = column(candidates,2)?
+        let ordinal = first(tx,r#"SELECT r.ordinal FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id=?1 AND r.provider_thread_id=?2 AND r.status IN ('completed','interrupted')
+              AND EXISTS(SELECT 1 FROM orchestration_v2_projection_run_attempts a
+                WHERE a.attempt_id=r.payload_json->>'activeAttemptId' AND a.thread_id=r.thread_id
+                  AND a.run_id=r.run_id AND a.provider_thread_id=?2 AND a.status=r.status
+                  AND a.payload_json->>'nativeThreadId'=?3)
+              AND (EXISTS(SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes sc
+                     WHERE sc.thread_id=r.thread_id AND sc.run_id=r.run_id AND sc.payload_json->>'cwd'=?4)
+                OR EXISTS(SELECT 1 FROM orchestration_v2_projection_checkpoints c
+                     WHERE c.checkpoint_id=r.payload_json->>'checkpointId' AND c.thread_id=r.thread_id AND c.run_id=r.run_id
+                       AND EXISTS(SELECT 1 FROM orchestration_events e
+                         WHERE e.aggregate_kind='thread' AND e.stream_id=c.thread_id AND e.event_type='checkpoint-scope.created'
+                           AND e.payload_json->>'id'=c.scope_id AND e.payload_json->>'runId'=c.run_id AND e.payload_json->>'cwd'=?4)))
+            ORDER BY r.ordinal DESC LIMIT 1"#,[q.thread.clone(),id.clone(),native_id.clone(),q.cwd.clone()],"")?
+        if ordinal!="" {
+            return first(tx,"SELECT json_object('id',?,'payload',json(?),'nativeId',?,'lastOrdinal',CAST(? AS INTEGER))",
+                [id,column(candidates,1)?,native_id,ordinal],"")?
+        }
+    }
+    ""
 }
 
 priv fn truncate_utf8_bytes(text: str, max_bytes: i64) -> str {
