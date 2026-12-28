@@ -7,8 +7,11 @@ priv fn history_boundary(token: str) -> str fails { std.Malformed } {
 // The last instruction sent to a lead can be a steer. The return belongs to
 // Tot's first answer for the report, even if the request is on an older page.
 priv fn chat_exchanges(host: Tx, tx: Tx, move page: str) -> str needs { SQLite } fails { DbError } {
-    let keys = scalar(host,r#"SELECT json_group_array(json_object('id',m.id,'work',w.id,'thread',w.thread_id,'sent',m.role='user'))
-        FROM json_each(?1,'$.messages') item JOIN messages m ON m.id=item.value->>'id' JOIN work w ON w.id=m.work_id
+    let keys = scalar(host,r#"WITH page AS (
+        SELECT value->>'id' id,value->>'work_id' work_id FROM json_each(?1,'$.messages'))
+        SELECT json_group_array(json_object('id',m.id,'work',w.id,'thread',w.thread_id,'sent',m.role='user'))
+        FROM page item JOIN messages m ON m.id=item.id AND m.work_id=item.work_id
+        JOIN work w ON w.id=m.work_id
         WHERE w.thread_id GLOB 'tot-chat:*' AND ((m.role='user' AND m.id=w.id) OR
             (m.role='assistant' AND w.id GLOB 'worker:*' AND NOT EXISTS(
                 SELECT 1 FROM messages prev WHERE prev.work_id=w.id AND prev.role='assistant'
@@ -34,6 +37,44 @@ priv fn chat_exchanges(host: Tx, tx: Tx, move page: str) -> str needs { SQLite }
     first(host,r#"SELECT json_set(?1,'$.messages',json_group_array(json(
         CASE WHEN b.key IS NULL THEN m.value ELSE json_set(m.value,'$.projectHandoffs',json(b.value)) END) ORDER BY m.key))
         FROM json_each(?1,'$.messages') m LEFT JOIN json_each(?2) b ON b.key=m.value->>'id'"#,[page,exchanges],"")?
+}
+
+// Check duplicates and delivery state only for a bounded slice. Continue
+// past hidden results using the last examined (timestamp, rowid), even when
+// the entire slice is hidden. The caller holds a single read snapshot.
+fn chat_positions(host: Tx, before: str, count: i64, replies: bool) -> str needs { SQLite } fails { DbError } {
+    let positions: Vec<i64> = Vec.new()
+    let cursor = before.clone()
+    while positions.len()<count.to_u64() {
+        let rows = statement(host,r#"WITH recent AS (
+        SELECT rowid AS pos,id,role,created_at,work_id,text FROM messages
+        WHERE (?1='null' OR (created_at,rowid)<(?1->>0,?1->>1))
+        ORDER BY created_at DESC,rowid DESC LIMIT 128
+    )
+    SELECT m.pos,json_array(m.created_at,m.pos),
+      CASE WHEN ?2='true' AND (m.role!='assistant' OR
+          coalesce((SELECT value FROM settings WHERE key='message-source:'||m.id)->>'streaming',0)!=0) THEN '0'
+        WHEN m.id=m.work_id||':result' AND EXISTS(
+            SELECT 1 FROM messages item WHERE item.work_id=m.work_id
+            AND item.text=m.text
+            AND (SELECT value FROM settings WHERE key='message-source:'||item.id)->>'itemId' IS NOT NULL) THEN '0'
+        ELSE '1' END visible
+    FROM recent m ORDER BY m.created_at DESC,m.pos DESC"#,[cursor.clone(),"$replies"])?
+        defer { let _ = SQLite.finish(rows) }
+        let scanned = 0u64
+        while next_row(rows)? {
+            scanned+=1
+            cursor = column(rows,1)?
+            if column(rows,2)?!="1" { continue }
+            let raw = column(rows,0)?
+            let parsed: Option<i64> = try std.text.parse_i64(raw)
+            let .Some(pos) = parsed else { fail DbError { code: 19 } }
+            positions.push(pos)
+            if positions.len()==count.to_u64() { break }
+        }
+        if scanned<128 { break }
+    }
+    std.json.encode(positions)
 }
 
 fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
@@ -70,20 +111,16 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
         if hit!="" { return http.Response.text(200,move hit).with_content_type("application/json") }
         stamp = first(host,"SELECT unixepoch() WHERE EXISTS (SELECT 1 FROM settings WHERE key='hapstack-effective' AND value!='null')",[],"")?
     }
-    let count = limit+1
+    let positions = chat_positions(host,boundary,limit+1,false)?
     let page = first(host,r#"WITH window AS (
         SELECT m.rowid AS pos,m.* FROM messages m
-        WHERE (?1='null' OR (m.created_at,m.rowid)<(?1->>0,?1->>1))
-        AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
-            SELECT 1 FROM messages item
-            WHERE item.work_id=m.work_id AND item.text=m.text AND (SELECT value FROM settings WHERE key='message-source:'||item.id)->>'itemId' IS NOT NULL))
-        ORDER BY m.created_at DESC,m.rowid DESC LIMIT CAST(?2 AS INTEGER)
+        WHERE m.rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))
     ), shown AS (SELECT w.*,
         (SELECT value FROM settings WHERE key='message-source:'||w.id) AS source,
         (SELECT value FROM settings WHERE key='message-thread-images:'||w.id) AS thread_images,
         (SELECT value FROM settings WHERE key='message-photos:'||w.id) AS photo_ids,
         CASE WHEN w.role='user' THEN (SELECT value FROM settings WHERE key='message-reply-target:'||w.id) END AS reply_target
-        FROM window w ORDER BY created_at DESC,pos DESC LIMIT CAST(?3 AS INTEGER)),
+        FROM window w ORDER BY created_at DESC,pos DESC LIMIT CAST(?2 AS INTEGER)),
     previews AS (
         SELECT m.id AS message_id,json_group_array(json(a.preview) ORDER BY i.key) AS items
         FROM shown m JOIN tot_photo_archive a ON a.message_id=m.id
@@ -106,7 +143,7 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
                 FROM json_each(shown.thread_images,'$.attachments') a),'[]'),
             (SELECT items FROM previews WHERE message_id=shown.id),'[]')),'artifacts',json_array()) ORDER BY created_at,pos),
         'hasOlder',json(CASE WHEN (SELECT count(*) FROM window)>count(*) THEN 'true' ELSE 'false' END),
-        'cursor',NULL) FROM shown"#,[boundary,"$count","$limit"],"")?
+        'cursor',NULL) FROM shown"#,[positions,"$limit"],"")?
     let next = scalar(host,r#"SELECT json_array(?1->>'$.messages[0].created_at',?1->>'$.messages[0].position')
         WHERE ?1->>'hasOlder'=1"#,page,"")?
     if next != "" {
@@ -115,15 +152,14 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     let id = query_arg(req,"trackMessageId","")
     if thread != "" && intake_id(id) {
         page = first(host,r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM work WHERE id=?2 AND thread_id=?3 AND message_id=?2)
-            THEN json_set(?1,'$.trackedSend',json((SELECT CASE WHEN w.status='recovering' AND input.value->>'phase'='uncertain'
+            THEN json_set(?1,'$.trackedSend',json((SELECT CASE WHEN w.status='recovering' AND (SELECT value FROM settings WHERE key='provider-input:'||w.id)->>'phase'='uncertain'
                 THEN json_object('id',?2,'working',json('false'),'phase','unconfirmed')
                 WHEN w.status IN ('running','sending')
-                AND coalesce(r.value->>'queueHeld',0)=0 AND coalesce(stop.value,'null') IN ('null','false','0') THEN json_object('id',?2,'working',json('true'),
-                'phase',CASE r.value->>'status' WHEN 'running' THEN 'working' WHEN 'queued' THEN 'queued' ELSE 'starting' END)
-                ELSE json_object('id',?2,'working',json('false')) END FROM work w
-                LEFT JOIN settings r ON r.key='chat-run:'||substr(w.coordinator_id,8)||':'||w.run_id
-                LEFT JOIN settings input ON input.key='provider-input:'||w.id
-                LEFT JOIN settings stop ON stop.key='stop:'||w.id WHERE w.id=?2))) ELSE ?1 END"#,
+                AND coalesce(w.run->>'queueHeld',0)=0 AND coalesce((SELECT value FROM settings WHERE key='stop:'||w.id),'null') IN ('null','false','0') THEN json_object('id',?2,'working',json('true'),
+                'phase',CASE w.run->>'status' WHEN 'running' THEN 'working' WHEN 'queued' THEN 'queued' ELSE 'starting' END)
+                ELSE json_object('id',?2,'working',json('false')) END FROM (
+                    SELECT id,status,(SELECT value FROM settings WHERE key='chat-run:'||substr(w.coordinator_id,8)||':'||w.run_id) run
+                    FROM work w WHERE id=?2) w))) ELSE ?1 END"#,
             [page,id,thread.clone()],"")?
     }
     if thread!="" { page=chat_exchanges(host,tx,move page)? }

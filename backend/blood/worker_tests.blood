@@ -1102,7 +1102,8 @@ test "compiled composer context expands provider input only for main and project
             assert first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND message_id=?2 AND role='user'",[pthread.clone(),pmessage.clone()],"")? == text
             let pprompt = first(tx,"SELECT prompt FROM tot_composer_inputs WHERE thread_id=?1 AND message_id=?2",[pthread.clone(),pmessage.clone()],"")?
             assert pprompt == prompt
-            let provider = first(tx,"SELECT prompt FROM tot_provider_prompt WHERE thread_id=?1 AND message_id=?2",[pthread.clone(),pmessage.clone()],"")?
+            let provider = first(tx,turn_inputs("SELECT * FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND message_id=?2",
+                "SELECT prompt FROM provider_prompt",true),[pthread.clone(),pmessage.clone()],"")?
             assert provider.starts_with("$prompt\n\nProject coordination context supplied by Tot (reference only):\n")
             assert provider.contains("tot_thread_start") && provider.contains(DEFAULT_PROJECT_INSTRUCTIONS)
             assert !provider.contains(PREVIOUS_PROJECT_INSTRUCTIONS)

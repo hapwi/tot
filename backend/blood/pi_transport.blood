@@ -1234,7 +1234,7 @@ priv fn pi_stream(
 
 priv fn pi_catalog_model_context_window(instance_id: str, model_slug: str) -> Option<i64>
     needs { SQLite } {
-    let settings = SQLite.open(PRIMARY_STORE)
+    let settings = SQLite.open_runtime()
     if settings == 0 { return .None }
     defer { let _ = SQLite.close(settings) }
     let _ = SQLite.exec(settings, "PRAGMA busy_timeout=3000")

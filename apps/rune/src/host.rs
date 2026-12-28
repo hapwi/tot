@@ -1786,7 +1786,7 @@ mod tests {
                 ("POST", "/api/act-as/message", r#"{"accepted":true}"#),
                 (
                     "GET",
-                    "/api/messages?limit=50&view=native",
+                    "/api/messages?limit=10&view=native",
                     r#"{"messages":[{"role":"assistant","text":"Main thread"}],"hasOlder":true,"cursor":"a/b"}"#,
                 ),
                 (

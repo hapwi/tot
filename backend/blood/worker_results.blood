@@ -25,7 +25,9 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     let now_ms = window_now(host)?
     reconcile_local_wakes(host,tx,session,now)?
     retire_local_wakes(host,tx,session,now)?
-    sync_run_usage(host,tx,"")?
+    // The unified host reconciles historical usage at startup and records
+    // completed turns on their worker. Only detached stores need a full pull.
+    if host.db!=tx.db { sync_run_usage(host,tx,"")? }
     let _ = relay_answers(host,tx,true)?
     if run_groups(host,tx)? { return true }
     settle_told_tasks(host,now)?

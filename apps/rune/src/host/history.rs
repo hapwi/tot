@@ -155,10 +155,11 @@ impl Host {
             crate::worker_history::history_runtime().ok_or_else(|| "Could not start the history reader.".to_owned())?
                 .block_on(self.read_thread(id, project, before, environment, message_id, false))?
         } else {
+            let limit = if before.is_none() { "10" } else { "50" };
             let request = self
                 .client
                 .get(self.origin.join("/api/messages").unwrap())
-                .query(&[("limit", "50"), ("view", "native")]);
+                .query(&[("limit", limit), ("view", "native")]);
             let request = request.query(&[("trackMessageId", message_id)]);
             let request = match before {
                 None => request,

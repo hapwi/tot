@@ -319,7 +319,9 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
     let omitted_count: u64 = 0
     let parts: Vec<str> = Vec.new()
     let sel_msgs = "[]"
-    let omitted_ids = "[]"
+    // Thousands of older items may not fit. Encode their identities once
+    // instead of parsing and rewriting a growing JSON array for each item.
+    let omitted_ids: Vec<str> = []
     i = 0
     while i < items.len() {
         if selected[i] {
@@ -329,7 +331,7 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
             sel_msgs = first(tx, "SELECT json_insert(?1,'$[#]',json(?2))", [sel_msgs, item_j], "[]")?
         } else {
             omitted_count += 1
-            omitted_ids = first(tx, "SELECT json_insert(?1,'$[#]',?2)", [omitted_ids, items[i].item_id.clone()], "[]")?
+            omitted_ids.push(items[i].item_id.clone())
         }
         i += 1
     }
@@ -355,7 +357,7 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
         [handoff_id.clone(), transfer_id.clone(), thread.clone(), next_run_id.clone(),
          from_pt_ids.clone(), target_pt_id.clone(), "$from_ord", "$to_ord",
          strategy.clone(), summary_text.clone(), sel_msgs, coverage,
-         "$omitted_count", omitted_ids, now.clone()], "")?
+         "$omitted_count", std.json.encode(omitted_ids), now.clone()], "")?
 
     let transfer_json = first(tx, r#"SELECT json_object(
         'id',?1,'type','provider_handoff','sourceThreadId',?2,'targetThreadId',?2,
@@ -421,11 +423,10 @@ fn emit_handoff_turn_item(tx: Tx, cmd: std.json.Value, prep: HandoffPrep, run_id
 fn update_handoff_delivery(tx: Tx, u: HandoffDeliveryUpdate)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if u.native_thread == "" || (u.status != "pending" && u.status != "inline") { return }
-    let raw = first(tx, r#"SELECT h.payload_json FROM orchestration_v2_projection_runs r
-        JOIN orchestration_v2_projection_context_handoffs h
-          ON h.context_handoff_id=r.payload_json->>'contextHandoffId'
-         AND h.thread_id=r.thread_id AND h.target_run_id=r.run_id
-        WHERE r.thread_id=?1 AND r.run_id=?2"#, [u.thread.clone(), u.run_id.clone()], "")?
+    let raw = first(tx, r#"SELECT h.payload_json FROM orchestration_v2_projection_context_handoffs h
+        WHERE h.thread_id=?1 AND h.target_run_id=?2 AND h.context_handoff_id=(
+          SELECT payload_json->>'contextHandoffId' FROM orchestration_v2_projection_runs
+          WHERE thread_id=?1 AND run_id=?2)"#, [u.thread.clone(), u.run_id.clone()], "")?
     if raw == "" { return }
     let provider = first(tx, "SELECT provider_instance_id FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND run_id=?2",
         [u.thread.clone(), u.run_id.clone()], "")?

@@ -1,0 +1,127 @@
+namespace tot
+
+test "settings lookups retain outer joins, filters and exact computed keys" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)",[])?
+        run_sql(tx,"INSERT INTO settings VALUES('prefix:a','A'),('prefix:b','B'),('selected','A'),('prefix:','empty')",[])?
+        let rows = first(tx,r#"SELECT json_group_array(json_array(r.key,s.value,c.value) ORDER BY r.key)
+            FROM json_each(?1) r
+            LEFT JOIN settings s ON s.key='prefix:'||(r.value->>'id') AND s.value!='B'
+            JOIN settings c ON c.key='selected'"#,[r#"[{"id":"a"},{"id":"b"},{"id":"missing"},{},{"id":""}]"#],"")?
+        assert rows==r#"[[0,"A","A"],[1,null,"A"],[2,null,"A"],[3,null,"A"],[4,"empty","A"]]"#
+        assert first(tx,r#"SELECT s.value FROM settings c JOIN settings s ON s.key='prefix:'||c.key
+            WHERE c.key='b'"#,[],"missing")?=="missing"
+    }
+}
+
+test "history cursor passes hidden results and streaming replies across a full slice" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO messages VALUES
+            ('older','p','assistant','first',NULL,'a'),('reply','p','assistant','same','w','b'),
+            ('w:result','p','assistant','same','w','b'),('partial','p','assistant','new',NULL,'c')"#,[])?
+        save_setting(tx,"message-source:reply",r#"{"itemId":"m"}"#)?
+        save_setting(tx,"message-source:partial",r#"{"streaming":true}"#)?
+        for i in 0..128 {
+            run_sql(tx,"INSERT INTO messages VALUES(?,'p','user','msg',NULL,'d')",["user-$i"])?
+        }
+        assert chat_positions(tx,"null",1,true)?=="[2]"
+        assert chat_positions(tx,r#"["d",5]"#,4,false)?=="[4,2,1]"
+        assert chat_positions(tx,r#"["b",2]"#,2,false)?=="[1]"
+    }
+}
+
+test "restart ignores only fully linked finished children and message-backed questions" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        assert !legacy_work_pending(tx)?
+        run_sql(tx,"CREATE TABLE orchestration_v2_projection_subagents(thread_id,run_id,child_thread_id,origin,status)",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_subagents VALUES('parent','r','child','app_owned','running')",[])?
+        assert legacy_work_pending(tx)?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('child','p','title','codex','approval-required','default',
+            NULL,'now','now',NULL,NULL,'{"lineage":{"parentThreadId":"parent","relationshipToParent":"subagent"}}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+            ('r','parent',1,'codex','codex','p','completed','now','done','{}'),
+            ('c','child',1,'codex','codex','p','running','now',NULL,'{}')"#,[])?
+        assert legacy_work_pending(tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at='done' WHERE run_id='c'",[])?
+        assert !legacy_work_pending(tx)?
+        run_sql(tx,"CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id,provider_turn_id,node_id,runtime_request_id,kind,status,payload_json)",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runtime_requests VALUES('parent','turn','n','ask','user_input',
+            'pending','{"responseCapability":{"type":"message"}}')"#,[])?
+        assert legacy_work_pending(tx)?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_turns VALUES('turn','parent','p','root','a',1,'completed','now','done','{}')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_run_attempts VALUES('a','parent','r',1,'root','codex','codex','p','turn','completed','{}')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_nodes VALUES('n','parent','r',NULL,'root','request','waiting','p','turn','ask',NULL,'now',NULL,'{}')",[])?
+        assert !legacy_work_pending(tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_nodes SET runtime_request_id='other'",[])?
+        assert legacy_work_pending(tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_nodes SET runtime_request_id='ask'",[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runtime_requests SET payload_json='{"responseCapability":{"type":"live"}}'"#,[])?
+        assert legacy_work_pending(tx)?
+        assert first(tx,"SELECT status FROM orchestration_v2_projection_runtime_requests",[],"")?=="pending"
+    }
+}
+
+test "recovery checks stopped siblings only within their current owner" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,activity,created_at,updated_at)
+            VALUES('sibling','app','chat','request','','completed','[]','now','now')"#,[])?
+        save_setting(tx,"request-association:sibling",r#""root""#)?
+        save_setting(tx,"workers:sibling",r#"[{"runId":"r","status":"completed"}]"#)?
+        assert !held(tx,"root")?
+        save_setting(tx,"stopped-run:r","true")?
+        assert held(tx,"root")?
+        save_setting(tx,"request-owner:sibling",r#"{"ownerRequestId":"other"}"#)?
+        assert !held(tx,"root")?
+        assert held(tx,"other")?
+        save_setting(tx,"work-goal:sibling",r#""root""#)?
+        assert held(tx,"root")?
+        assert !held(tx,"other")?
+        save_setting(tx,"stopped-run:r","false")?
+        assert !held(tx,"root")?
+        run_sql(tx,"UPDATE work SET status='cancelled' WHERE id='sibling'",[])?
+        assert held(tx,"root")?
+    }
+}
+
+test "idle polls leave blocked and cancelled requests alone until work is actionable" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(tx,"chat-current-session",r#""s""#)?
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,activity,created_at,updated_at)
+            VALUES('w','p','chat','request','','awaiting_request_review','[]','now','now')"#,[])?
+        save_setting(tx,"workers:w",r#"[{"runId":"r","status":"completed"}]"#)?
+        save_setting(tx,"chat-retained-request:w",r#"{"workId":"w","sessionId":"s","retained":true,"status":"blocked"}"#)?
+        assert !background_work_pending(tx,tx)?
+        save_setting(tx,"chat-retained-request:w",r#"{"workId":"w","sessionId":"s","retained":true,"status":"pending"}"#)?
+        assert background_work_pending(tx,tx)?
+        run_sql(tx,"UPDATE work SET status='cancelled' WHERE id='w'",[])?
+        assert !background_work_pending(tx,tx)?
+        save_setting(tx,"task-user-acceptance:w",r#"{"scopeBasis":"receipt"}"#)?
+        assert background_work_pending(tx,tx)?
+    }
+}

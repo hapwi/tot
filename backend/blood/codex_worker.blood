@@ -125,7 +125,7 @@ fn fail_local_start_with_usage(tx: Tx, effect: str, message: str, lost: bool, tu
     let provider = attr(record,"providerInstanceId")
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",thread,"")?)?
     let attempt = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?1->>'activeAttemptId'",run,"")?
-    let node = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id=?1->>'rootNodeId'",run,"")?
+    let node = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id=?",scalar(tx,"SELECT ?->>'rootNodeId'",run,"")?,"")?
     let turn = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1->>'providerTurnId'",attempt,"")?
     let binding = first(tx,r#"SELECT json_set(payload_json,'$.status',CASE WHEN payload_json->>'nativeThreadRef' IS NULL
         THEN 'not_loaded' ELSE 'idle' END,'$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads
@@ -228,7 +228,8 @@ fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str
             worker_loop(fallbacks,environment,lane,host_home,path_env,base_env,polls)?
         }
     } catch {
-        _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a storage or runtime failure.")
+        DbError { code } => std.sys.Stdio.eprintln("Tot $lane worker stopped (SQLite $code)."),
+        _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a runtime failure.")
     }
 }
 
@@ -310,7 +311,7 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
 fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
     polls: std.sync.Channel<u8>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
-    let db = SQLite.open(PRIMARY_STORE)
+    let db = SQLite.open_runtime()
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
     check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
@@ -334,6 +335,7 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
             std.sys.IoError { .. } => "Provider process I/O failed.",
             std.Malformed { .. } => "Provider returned invalid UTF-8.",
             std.json.Bad { .. } => "Provider returned invalid JSON.",
+            DbError { code: 18 } => "The local store exceeded its query limit while handling this turn.",
             DbError { code: 19 } => "Provider state conflicts with the recorded turn.",
             other => fail other
         }

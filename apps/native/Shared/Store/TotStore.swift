@@ -1543,11 +1543,13 @@ final class TotStore {
         }
     }
 
+    private static let recentMessageCount = 10
+
     func refresh(resetHistory: Bool = false, forFlightDrawer: Bool = false) async throws {
         guard let api = forFlightDrawer ? phoneFlightStateAPI : api else { return }
         let query = api.record.fullControl ? "&native=1" : ""
         let restoringUpdateID = restoringHostUpdate ? hostUpdateTracker.current?.id : nil
-        let payload = try await api.getData("/api/state?messages=150" + query)
+        let payload = try await api.getData("/api/state?messages=\(Self.recentMessageCount)" + query)
         let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
         guard (forFlightDrawer ? phoneFlightStateAPI : self.api) === api,
@@ -1961,7 +1963,7 @@ final class TotStore {
     private func saveConversationSnapshot(immediately: Bool = false) {
         guard let payload = snapshotPayload, let connection else { return }
         let instance = connection.instanceId
-        let recent = Array(messages.lazy.filter { $0.localEcho != true }.suffix(150))
+        let recent = Array(messages.lazy.filter { $0.localEcho != true }.suffix(Self.recentMessageCount))
         let saved = Set(recent.map(\.id))
         let order = knownOrder.filter(saved.contains)
         let ids = Set(recent.compactMap { $0.personaReply?.id ?? $0.userPresentation.recipient?.id })

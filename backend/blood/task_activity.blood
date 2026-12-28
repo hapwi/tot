@@ -90,10 +90,9 @@ fn task_change_current(host: Tx, source_work_id: str, task_id: str) -> str
 }
 
 fn task_change_activity(host: Tx, task_id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
-    let rows = prepare(host, r#"SELECT w.id FROM settings s
-        CROSS JOIN work w ON w.id=substr(s.key,13)
-        WHERE s.key GLOB 'task-change:*' AND s.value NOT IN ('','null')
-        ORDER BY w.rowid"#)?
+    let rows = prepare(host, r#"WITH changes AS (
+        SELECT substr(key,13) id FROM settings WHERE key>='task-change:' AND key<'task-change;' AND value NOT IN ('','null')
+    ) SELECT w.id FROM changes c JOIN work w ON w.id=c.id ORDER BY w.rowid"#)?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let wid = column(rows, 0)?
@@ -168,7 +167,7 @@ priv fn task_project(host: Tx, task_id: str) -> str needs { SQLite } fails { DbE
     first(host, task_work_sql(r#", ids(pid) AS (
         SELECT ?2->>'projectId' WHERE ?2->>'projectId' IS NOT NULL AND ?2->>'projectId'!=''
         UNION
-        SELECT j.value->>'projectId' FROM owned w JOIN settings s ON s.key='workers:'||w.id, json_each(s.value) j
+        SELECT j.value->>'projectId' FROM owned w, json_each(w.assignments) j
         WHERE j.value->>'projectId' IS NOT NULL AND j.value->>'projectId'!=''
     ) SELECT CASE WHEN count(DISTINCT pid)=1 THEN min(pid) ELSE '' END FROM ids"#),
         [task_id.clone(), goal], "")?
@@ -204,12 +203,10 @@ fn task_target(host: Tx, task_id: str) -> TaskTarget needs { SQLite } fails { Db
     }
     let scope = task_scope(host, task_id)?
     let meta = first(host, task_work_sql(r#",
-        row_data AS (SELECT json_array(w.id,coalesce(json(ws.value),json('null')),coalesce(json(st.value),json('null'))) entry,
-            w.position,
-            CASE WHEN st.value IS NOT NULL AND st.value NOT IN ('null','false','0','""') THEN 1 ELSE 0 END stopped
-            FROM owned w
-            LEFT JOIN settings ws ON ws.key='workers:'||w.id
-            LEFT JOIN settings st ON st.key='stop:'||w.id),
+        controls AS (SELECT w.*,(SELECT value FROM settings WHERE key='stop:'||w.id) stop FROM owned w),
+        row_data AS (SELECT json_array(id,coalesce(json(assignments),json('null')),coalesce(json(stop),json('null'))) entry,
+            position,CASE WHEN stop IS NOT NULL AND stop NOT IN ('null','false','0','""') THEN 1 ELSE 0 END stopped
+            FROM controls),
         gates AS (SELECT i.value item,i.key pos FROM settings p,json_each(p.value,'$.items') i
             WHERE p.key='ordered-work' AND i.value->>'workId' IS NOT NULL
               AND i.value->>'workId' IN (SELECT id FROM owned))
@@ -607,4 +604,4 @@ fn task_activity_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.
     update_task_activity(host, plan.message, plan.run, args)?
 }
 
-priv fn task_work_sql(query: str) -> str { "$TASK_WORK$query" }
+priv fn task_work_sql(query: str) -> str { "$TASK_CANDIDATES$TASK_WORK$query" }

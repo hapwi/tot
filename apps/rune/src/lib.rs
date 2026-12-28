@@ -677,7 +677,7 @@ impl State {
     // Project timelines contain tool events as well as chat. Fill the first screenful of
     // conversation in the background, without delaying the first response from the host.
     fn prefetch_history(&mut self) {
-        if !matches!(self.page, Page::Worker { .. })
+        if !matches!(self.page, Page::Main | Page::Worker { .. })
             && self.transcript_opening.is_none()
             && self.history_prefetch_remaining > 0
             && self.older.is_some()

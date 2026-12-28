@@ -347,7 +347,7 @@ fn record_provider_turn_usage(host: Tx, binding: RunUsageBinding, turn_json: str
 // Sync terminal local Codex provider turns for this environment into host
 // run-usage:* settings. Never alters external environments, imported/external
 // threads, or existing unrelated run-usage receipts.
-fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails { DbError, std.json.Bad } {
+fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="") needs { SQLite } fails { DbError, std.json.Bad } {
     let env = first(tx, "SELECT id FROM tot_environment", [], "")?
     if env == "" || connected_environment(host)? != env ||
        attr(stored_json(host, "chat-t3-runtime")?, "environmentId") != env {
@@ -373,13 +373,13 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails {
         JOIN orchestration_v2_projection_threads t
           ON t.thread_id = v.thread_id
         JOIN owned o ON o.thread_id=t.thread_id AND o.project_id=t.project_id
-        WHERE (?2 = '' OR v.thread_id = ?2)
+        WHERE (?2 = '' OR v.thread_id = ?2) AND (?3='' OR a.run_id IN (SELECT value FROM json_each(nullif(?3,''))))
           AND v.status IN ('completed', 'failed', 'interrupted', 'cancelled')
           AND v.run_attempt_id IS NOT NULL
           AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'grok', 'pi', 'antigravity')
           AND p.owner_node_id IS NULL
           AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'
-        ORDER BY v.completed_at, v.rowid"#, [env.clone(), thread_filter.clone()])?
+        ORDER BY v.completed_at, v.rowid"#, [env.clone(), thread_filter.clone(), runs.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let binding = RunUsageBinding {

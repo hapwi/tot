@@ -174,7 +174,7 @@ fn answer_open(tx: Tx, thread: str, message: str) -> bool needs { SQLite } fails
 
 fn relay_answers(host: Tx, tx: Tx, write: bool) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     let keys: Vec<str> = Vec.new()
-    let rows = statement(host,"SELECT key FROM settings WHERE key GLOB 'persona-relay:*' AND value!='null' ORDER BY key LIMIT 100",[])?
+    let rows = statement(host,"SELECT key FROM settings WHERE key>='persona-relay:' AND key<'persona-relay;' AND value!='null' ORDER BY key LIMIT 100",[])?
     try { while next_row(rows)? { keys.push(column(rows,0)?) } } catch { DbError { code } => { let _ = SQLite.finish(rows); fail DbError { code } } }
     let _ = SQLite.finish(rows)
     let changed = false

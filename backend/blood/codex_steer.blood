@@ -24,13 +24,13 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
     if active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return "[]" }
     if !driver_supports_active_steering(execution_thread_driver(tx,thread,"")?) { return "[]" }
     if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return "[]" }
-    first(tx,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
+    let messages = "SELECT * FROM orchestration_v2_projection_messages WHERE message_id IN (SELECT message_id FROM tot_codex_queue WHERE thread_id=?1)"
+    first(tx,turn_inputs(messages,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
-        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
-        JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
+        JOIN checked_messages m USING(thread_id,run_id,message_id)
         JOIN orchestration_v2_projection_threads t ON t.thread_id=l.thread_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=?2
-        JOIN orchestration_v2_projection_messages u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
+        JOIN (SELECT * FROM orchestration_v2_projection_messages WHERE run_id=?2) u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
           AND u.message_id=r.payload_json->>'userMessageId'
         WHERE l.thread_id=?1 AND q.status='queued' AND q.provider_thread_id=r.provider_thread_id
           AND q.provider_instance_id=r.provider_instance_id AND r.provider_thread_id=t.active_provider_thread_id
@@ -39,7 +39,7 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
           AND q.payload_json->>'sourcePlanRef' IS NULL AND q.payload_json->>'workspacePreparation' IS NULL
           AND q.payload_json->>'steerWhenReady' IS NULL AND m.message_id=q.payload_json->>'userMessageId'
           AND m.role='user' AND m.payload_json->>'createdBy'='user' AND json_array_length(m.payload_json,'$.attachments')=0
-          AND ctx_ok.ok AND m.payload_json->>'notification' IS NULL
+          AND m.context_ok AND m.payload_json->>'notification' IS NULL
           AND m.payload_json->>'delegatedCompletion' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
           AND m.payload_json->>'senderThreadId' IS NULL AND length(trim(m.payload_json->>'text'))>0
           AND trim(m.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
@@ -47,7 +47,7 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
             AND (type='run_interrupt_request' OR (type='compaction' AND status='running')))
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
-            AND status='queued' AND payload_json->>'queueHeld'=1)"#,[thread.clone(),active.clone()],"[]")?
+            AND status='queued' AND payload_json->>'queueHeld'=1)"#),[thread.clone(),active.clone()],"[]")?
 }
 
 fn promote_steer(tx: Tx, cmd: std.json.Value, queued: str, active: str, provider: str, now: str) -> i64
@@ -175,11 +175,12 @@ priv fn claim_steer_row(tx: Tx, plan: CodexStart, started: CodexStarted) -> Opti
           ORDER BY i.ordinal LIMIT 1) RETURNING effect_id"#,
         [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),started.native_thread.clone(),started.native_turn.clone(),started.provider_turn.clone()],"")?
     if effect == "" { return .None }
-    let rows = statement(tx,r#"SELECT m.message_id, input.prompt
-        FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_messages m
+    let messages = "SELECT * FROM orchestration_v2_projection_messages WHERE run_id=?2"
+    let rows = statement(tx,turn_inputs(messages,r#"SELECT m.message_id, input.prompt
+        FROM orchestration_v2_effect_outbox e JOIN checked_messages m
           ON m.thread_id=e.thread_id AND m.message_id=e.payload_json->>'messageId' AND m.run_id=e.lease_owner
-        JOIN tot_provider_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
-        WHERE e.effect_id=?1 AND m.role='user'"#,[effect.clone()])?
+        JOIN provider_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
+        WHERE e.effect_id=?1 AND m.role='user'"#,true),[effect.clone(),plan.run.clone()])?
     defer { let _ = SQLite.finish(rows) }
     if !next_row(rows)? { fail DbError { code: 19 } }
     .Some(SteerClaim {

@@ -30,7 +30,7 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
         [env.clone()],"")? != "" {
         return true
     }
-    if first(host,r#"SELECT 1 FROM settings WHERE key GLOB 'chat-request-review:*'
+    if first(host,r#"SELECT 1 FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
         AND (value->>'phase'='dispatching'
           OR (value->>'phase'='pending' AND coalesce(CAST(value->>'retryAt' AS INTEGER),0)<=CAST(?1 AS INTEGER))) LIMIT 1"#,
         ["$now_ms"],"")? != "" {
@@ -46,12 +46,19 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
     if sid != "" {
         let chat = stored_json(host,"chat-session:$sid")?
         if attr(chat,"environmentId")==env && remote_notification(host,chat,now_ms)?!="" && main_chat_idle(host,tx,chat)? { return true }
-        if first(host,r#"SELECT 1 FROM settings s JOIN work w ON w.id=s.value->>'workId'
-            WHERE s.key GLOB 'chat-retained-request:*' AND s.value->>'sessionId'=?1
-              AND s.value->>'retained'=1 AND s.value->>'status' IN ('pending','blocked')
-              AND (w.status='awaiting_request_review'
-                OR EXISTS(SELECT 1 FROM settings t WHERE t.key IN ('task-dismissal:'||w.id,'task-user-acceptance:'||w.id))
-                OR EXISTS(SELECT 1 FROM settings k WHERE k.key='workers:'||w.id AND json_array_length(k.value)>0))
+        // A blocked request only becomes actionable again on a user
+        // decision. Stopped workers cannot deliver a result by polling.
+        if first(host,r#"WITH pending AS (
+            SELECT value->>'workId' id,value->>'status' state FROM settings
+            WHERE key>='chat-retained-request:' AND key<'chat-retained-request;' AND value->>'sessionId'=?1
+              AND value->>'retained'=1 AND value->>'status' IN ('pending','blocked'))
+            SELECT 1 FROM pending p JOIN work w ON w.id=p.id
+            LEFT JOIN settings d ON d.key='task-dismissal:'||w.id
+            LEFT JOIN settings a ON a.key='task-user-acceptance:'||w.id
+            LEFT JOIN settings k ON k.key='workers:'||w.id
+            WHERE d.key IS NOT NULL OR a.key IS NOT NULL OR (p.state='pending' AND (
+                w.status='awaiting_request_review' OR (w.status NOT IN ('interrupted','cancelled','rolled_back')
+                  AND json_array_length(k.value)>0)))
             LIMIT 1"#,[sid],"")? != "" {
             return true
         }

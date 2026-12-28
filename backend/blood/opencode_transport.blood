@@ -913,7 +913,7 @@ priv fn opencode_record_live_tokens(tx: Tx, plan: CodexStart, started: CodexStar
 }
 
 priv fn opencode_lookup_context_window(instance_id: str, model_slug: str) -> Option<i64> needs { SQLite } {
-    let settings = SQLite.open(PRIMARY_STORE)
+    let settings = SQLite.open_runtime()
     if settings == 0 { return .None }
     defer { let _ = SQLite.close(settings) }
     let raw = try {

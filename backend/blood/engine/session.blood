@@ -20,7 +20,7 @@ pub fn temporary(db: u64, create: bool) -> u64 needs { std.sys.Fs, std.sys.Clock
 
 // File admission and schema validation can briefly contend with another
 // worker opening or checkpointing the same WAL, before busy_timeout applies.
-pub fn connect(path: str, mode: u32, wait: bool) -> (i32,u64)
+pub fn connect(path: str, mode: u32, wait: bool, local: bool=false) -> (i32,u64)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let db = 0u64
     if path==":memory:" {
@@ -30,7 +30,9 @@ pub fn connect(path: str, mode: u32, wait: bool) -> (i32,u64)
         let .Ok(key) = try std.crypto.SipKey.random() else { return (ABI_IO,0) }
         let deadline = std.sys.Clock.now()+3000000000
         loop {
-            let opened = if mode==ABI_READER { try Database.open_with_key(path,key) } else { try Database.open_writer_with_key(path,"",key) }
+            let opened = if mode==ABI_READER { try Database.open_with_key(path,key) }
+                else if local { try Database.open_writer_trusted_with_key(path,"",key) }
+                else { try Database.open_writer_with_key(path,"",key) }
             match move opened {
                 .Ok(c) => {
                     let rc = publish_db(move c,mut db)

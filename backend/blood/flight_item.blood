@@ -64,20 +64,20 @@ priv fn flight_reason(title: str, raw: str) -> str fails { DbError } {
 // Only a unique, open, linked HTTPS destination may replace a worker link.
 priv fn flight_url(host: Tx, task: str, env: str, routes: str) -> str needs { SQLite } fails { DbError } {
     if env=="" { return "" }
-    let rows = statement(host,r#"SELECT DISTINCT c.value->>'url' FROM settings s,json_each(s.value) c
-        WHERE s.key='pull-request-cards' AND c.value->>'state'='open' AND EXISTS (
-            SELECT 1 FROM json_each(coalesce(c.value->>'associations',json_array(json_object(
+    let rows = statement(host,r#"SELECT DISTINCT c.value->>'url',l.value->>'threadId'
+        FROM json_each((SELECT value FROM settings WHERE key='pull-request-cards')) c,
+            json_each(coalesce(c.value->>'associations',json_array(json_object(
                 'workId',c.value->>'workId','threadId',c.value->>'linkedThreadId',
                 'environmentId',c.value->>'linkedEnvironmentId')))) l
-            WHERE l.value->>'workId' IN (SELECT value FROM json_each(?1,'$.workIds'))
+            WHERE c.value->>'state'='open' AND l.value->>'workId' IN (SELECT value FROM json_each(?1,'$.workIds'))
               AND l.value->>'environmentId'=?2 AND length(l.value->>'threadId')>0
               AND (coalesce(l.value->>'projectId','')='' OR l.value->>'projectId' IN
-                  (SELECT value->>'projectId' FROM json_each(?3)))
-              AND NOT EXISTS(SELECT 1 FROM settings WHERE key='dismissed-worker:'||?2||':'||(l.value->>'threadId')
-                  AND value NOT IN ('null','false','0','""')))"#,[task.clone(),env.clone(),routes.clone()])?
+                  (SELECT value->>'projectId' FROM json_each(?3)))"#,[task.clone(),env.clone(),routes.clone()])?
     defer { let _ = SQLite.finish(rows) }
     let unique = ""
     while next_row(rows)? {
+        let thread = column(rows,1)?
+        if marked(host,"dismissed-worker:$env:$thread")? { continue }
         let raw = column(rows,0)?.trim()
         let .Ok(parsed) = try http.parse_url(raw) else { continue }
         let url = http.url_text(parsed)
@@ -89,6 +89,21 @@ priv fn flight_url(host: Tx, task: str, env: str, routes: str) -> str needs { SQ
     unique
 }
 
+priv fn flight_stopped(host: Tx, rows: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    for item in std.json.decode<Vec<std.json.Value>>(rows)? {
+        let work = attr(item,"id")
+        if marked(host,"stop:$work")? { return true }
+        let runs = statement(host,"SELECT value->>'runId' FROM json_each(?) WHERE value->>'runId' IS NOT NULL",
+            [setting(host,"workers:$work","[]")?])?
+        defer { let _ = SQLite.finish(runs) }
+        while next_row(runs)? {
+            let run = column(runs,0)?
+            if marked(host,"stopped-run:$run")? { return true }
+        }
+    }
+    false
+}
+
 priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: str, env: str, routes: str, reason: str)
     -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let item = std.json.decode<std.json.Value>(context)?
@@ -96,11 +111,7 @@ priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: s
     let status = attr(item,"status")
     let category = attr(item,"category")
     let protected = if env=="" { "Connect to your Tot host to manage attention." }
-    else if scalar(host,r#"SELECT 1 FROM json_each(?1) r,settings s
-        WHERE (s.key='stop:'||(r.value->>'id') OR s.key IN (
-          SELECT 'stopped-run:'||(w.value->>'runId') FROM settings k,json_each(k.value) w
-          WHERE k.key='workers:'||(r.value->>'id')))
-        AND s.value NOT IN ('null','false','0','""') LIMIT 1"#,rows,"")?=="1" {
+    else if flight_stopped(host,rows)? {
         "This work was stopped. Review the stop in its original conversation."
     } else if attr(item,"check")=="yes" || first(host,r#"SELECT 1 FROM json_each(?1) q
         WHERE q.value->>'environmentId'=?2 AND q.value->>'threadId' IN (
@@ -140,14 +151,20 @@ fn flight_item(host: Tx, task: str, pending: str, env: str, routes: str, control
     let state = attr(input,"state")
     if id=="" || attr(input,"dismissedAt")!="" || state=="done" || state=="shipped" || state=="needs-input" { return "" }
     let rows = if controls { task_rows(host,id)? } else { "[]" }
+    let hidden: Vec<str> = []
+    let threads = statement(host,"SELECT value->>'threadId' FROM json_each(?1,'$.threads')",[task.clone()])?
+    defer { let _ = SQLite.finish(threads) }
+    while next_row(threads)? {
+        let thread = column(threads,0)?
+        if marked(host,"dismissed-worker:$env:$thread")? { hidden.push(thread) }
+    }
     let context = first(host,r#"WITH
         plan AS (SELECT value FROM json_each(?2,'$.items') WHERE CASE WHEN coalesce(value->>'workId','')!=''
             THEN value->>'workId' IN (SELECT value FROM json_each(?1,'$.workIds'))
             ELSE ?1->>'id'='ordered:'||(value->>'id') END),
         threads AS (SELECT key,value FROM json_each(?1,'$.threads')),
         visible AS (SELECT * FROM threads t WHERE NOT EXISTS (
-            SELECT 1 FROM settings WHERE key='dismissed-worker:'||?3||':'||(t.value->>'threadId')
-              AND value NOT IN ('null','false','0','""'))),
+            SELECT 1 FROM json_each(?7) WHERE value=t.value->>'threadId')),
         allowed AS (SELECT value->>'projectId' id FROM json_each(?4)),
         evidence(id) AS (SELECT ?1->>'projectId' UNION SELECT j.value FROM plan p,json_each(p.value,'$.projectIds') j
             UNION SELECT value->>'projectId' FROM threads
@@ -173,7 +190,7 @@ fn flight_item(host: Tx, task: str, pending: str, env: str, routes: str, control
           AND NOT EXISTS(SELECT id FROM projects EXCEPT SELECT id FROM allowed)
           AND NOT EXISTS(SELECT 1 FROM threads WHERE ?3='' OR value->>'environmentId' IS NOT ?3)
           AND (NOT EXISTS(SELECT 1 FROM threads) OR EXISTS(SELECT 1 FROM visible))"#,
-        [task.clone(),setting(host,"ordered-work","{}")?,env.clone(),routes.clone(),rows.clone(),"$controls"],"")?
+        [task.clone(),setting(host,"ordered-work","{}")?,env.clone(),routes.clone(),rows.clone(),"$controls",std.json.encode(hidden)],"")?
     if context=="" { return "" }
     let item = std.json.decode<std.json.Value>(context)?
     let reason = flight_reason(attr(input,"title"),attr(input,"reason"))?

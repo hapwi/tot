@@ -49,17 +49,25 @@ fn held(tx: Tx, id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad 
             if !(active_change && column(gates, 1)? == "deferred") { return true }
         }
     }
-    // Build the stop sets once per check. Correlated scans would parse every
-    // worker list again for every work item while the write lock is held.
-    let rows = prepare(tx, r#"SELECT w.id FROM work w WHERE w.status IN ('interrupted','cancelled','rolled_back')
-        OR 'stop:'||w.id IN (SELECT key FROM settings WHERE key GLOB 'stop:*' AND value NOT IN ('null','false','0','""'))
-        OR 'workers:'||w.id IN (SELECT s.key FROM settings s,json_each(s.value) child WHERE s.key GLOB 'workers:*' AND
-          (json_extract(child.value,'$.status') IN ('interrupted','cancelled','rolled_back')
-          OR 'stopped-run:'||json_extract(child.value,'$.runId') IN
-            (SELECT key FROM settings WHERE key GLOB 'stopped-run:*' AND value NOT IN ('null','false','0','""'))))"#)?
+    // Inspect only possible siblings, then check the authoritative ownership
+    // precedence before reading their stop flags or worker assignments.
+    let siblings = "SELECT w.id,w.status FROM candidates c JOIN work w ON w.id=c.id"
+    let rows = statement(tx,"$TASK_CANDIDATES $siblings",[root.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
-        if owner_id(tx, column(rows, 0)?)? == root { return true }
+        let work = column(rows,0)?
+        if owner_id(tx,work)? != root { continue }
+        let status = column(rows,1)?
+        if status=="interrupted" || status=="cancelled" || status=="rolled_back" || marked(tx,"stop:$work")? { return true }
+        let children = statement(tx,r#"SELECT value->>'status',coalesce(value->>'runId','')
+            FROM json_each(?)"#,[setting(tx,"workers:$work","[]")?])?
+        defer { let _ = SQLite.finish(children) }
+        while next_row(children)? {
+            let state = column(children,0)?
+            let run = column(children,1)?
+            if state=="interrupted" || state=="cancelled" || state=="rolled_back" ||
+                (run!="" && marked(tx,"stopped-run:$run")?) { return true }
+        }
     }
     false
 }

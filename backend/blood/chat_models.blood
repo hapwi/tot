@@ -3,14 +3,12 @@ namespace tot
 // A model-only change can wait behind queued turns. An access change must
 // match the current session, the user's saved choice and the ceiling.
 fn chat_access_mode(host: Tx) -> str needs { SQLite } fails { DbError } {
-    first(host,r#"SELECT c.value->>'$' FROM settings c
-        JOIN settings current ON current.key='chat-current-session'
-        JOIN settings session ON session.key='chat-session:'||(current.value->>'$')
-        JOIN settings choice ON choice.key='chat-selection'
-        WHERE c.key='chat-access-ceiling' AND c.value->>'$' IN ('approval-required','auto-accept-edits','auto','full-access')
-          AND session.value->>'id'=current.value->>'$'
-          AND session.value->>'$.selection.runtimeMode'=c.value->>'$'
-          AND choice.value->>'runtimeMode'=c.value->>'$'"#,[],"")?
+    first(host,r#"SELECT ?1->>'$' FROM settings session
+        WHERE session.key='chat-session:'||(?2->>'$') AND ?1->>'$' IN ('approval-required','auto-accept-edits','auto','full-access')
+          AND session.value->>'id'=?2->>'$'
+          AND session.value->>'$.selection.runtimeMode'=?1->>'$'
+          AND ?3->>'runtimeMode'=?1->>'$'"#,
+        [setting(host,"chat-access-ceiling","null")?,setting(host,"chat-current-session","null")?,setting(host,"chat-selection","null")?],"")?
 }
 
 priv fn access_idle(tx: Tx, session: str) -> bool needs { SQLite } fails { DbError } {

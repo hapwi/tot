@@ -176,7 +176,7 @@ fn failed_catalog_still_reads_main_and_the_cached_project() {
             }
             let (status, body) = match first.split_whitespace().nth(1).unwrap() {
                 "/api/act-as" | "/api/act-as?settledProject=project" => ("503 Unavailable", "{}"),
-                "/api/messages?limit=50&view=native" => (
+                "/api/messages?limit=10&view=native" => (
                     "200 OK",
                     r#"{"messages":[{"role":"assistant","text":"Main"}]}"#,
                 ),
@@ -2937,7 +2937,7 @@ fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
             }
             let path = first.split_whitespace().nth(1).unwrap_or("");
             let body = match path {
-                "/api/messages?limit=50&view=native" => json!({
+                "/api/messages?limit=10&view=native" => json!({
                     "messages": [{"id":"m1","role":"assistant","text":"Hello from Tot"}],
                     "hasMore": false
                 })
