@@ -41,13 +41,6 @@ fn editor_footer(note: &str, actions: El, c: &ThemeColors) -> El {
         .child(actions)
 }
 
-/// The same footer inside a page's own group, where the row already draws the line above it.
-fn footer_row(note: &str, actions: El, c: &ThemeColors) -> El {
-    row().w_full().gap(8.).items_center().flex_wrap()
-        .child(txt(note, META, c.secondary).grow(1.).min_w(120.).wrap().role("status"))
-        .child(actions)
-}
-
 fn editor_actions() -> El {
     row().gap(8.).items_center().justify_end().flex_wrap()
 }
@@ -429,6 +422,15 @@ fn project_detail_body<S: 'static>(
         remove_button, false, c))], c), c))
 }
 
+/// A field whose note gives way to the host's value when both changed. Paths keep both ends.
+fn identity_row(title: &str, note: &str, on_host: Option<&str>, field: El, c: &ThemeColors) -> El {
+    let line = match on_host {
+        Some(value) => txt(&format!("On the host: {value}"), META, c.text).help(value),
+        None => txt(note, META, c.secondary),
+    };
+    col().w_full().gap(4.).child(field_row(title, "", field, c)).child(line.w_full().truncate_middle())
+}
+
 fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::ProjectProfile,
     write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, busy: bool) -> El {
     let id = p.project_id.clone();
@@ -436,43 +438,49 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
     let missing_name = s.profile_title.text.trim().is_empty();
     let (title_conflict, icon_conflict) = s.project_identity_conflicts();
     let review_needed = title_conflict || icon_conflict;
-    let name = field_row("Project name", "", input_field("project-profile-title", &s.profile_title, "Project name",
-        "Display name", c, move |root| &mut write(root).profile_title).py(7.).min_h(32.).disabled(busy), c);
-    let icon = field_row("Repository icon", "Optional path in the repository.", input_field("project-profile-icon", &s.profile_icon,
-        "Repository icon", "Automatic", c, move |root| &mut write(root).profile_icon).py(7.).min_h(32.).disabled(busy), c);
-    let review = col().w_full().gap(10.)
-        .children(review_needed.then(|| {
-            let mut review = col().key("project-identity-conflict").w_full().gap(4.).role("status")
-                .child(txt("The host changed a field you’re editing.", LABEL, c.text).w_full().wrap());
-            if title_conflict {
-                review = review.child(txt(&format!("Name on host: {}", p.title), META, c.secondary)
-                    .w_full().wrap_anywhere().max_lines(2).help(&p.title));
-            }
-            if icon_conflict {
-                let host_icon = if p.icon.is_empty() { "Automatic" } else { &p.icon };
-                review = review.child(txt(&format!("Icon on host: {host_icon}"), META, c.secondary)
-                    .w_full().wrap_anywhere().max_lines(2).help(host_icon));
-            }
-            review
-        }))
-        .child(footer_row(if review_needed { "Keep your edits or use the host’s." }
-            else if missing_name { "Enter a project name." } else if changed { "Unsaved changes" }
-            else { "Applies to this project." },
-            editor_actions()
-                .child(secondary_button("project-profile-reset".into(), if review_needed { "Use host changes" } else { "Reset" },
-                    false, busy || !changed, c, {
-                        let (project, revision) = (id.clone(), p.revision.clone());
-                        move |root: &mut S| write(root).resolve_project_identity(&project, &revision, false)
-                    }))
-                .children(review_needed.then(|| {
-                    let (project, revision) = (id.clone(), p.revision.clone());
-                    secondary_button("project-profile-keep-draft".into(), "Keep my edits", false, busy, c,
-                        move |root: &mut S| write(root).resolve_project_identity(&project, &revision, true))
-                }))
-                .child(primary_button("project-profile-save", "Save identity", busy || missing_name || !changed || review_needed, c, move |root| {
-                    let s = write(root);
-                    s.project_preferences(id.clone(), Some(serde_json::json!({"kind":"identity","title":s.profile_title.text,"icon":s.profile_icon.text})));
-                })), c));
+    let host_icon = if p.icon.is_empty() { "Automatic" } else { &p.icon };
+    let name = identity_row("Project name", "Shown wherever Tot lists this project.", title_conflict.then_some(p.title.as_str()),
+        input_field("project-profile-title", &s.profile_title, "Project name",
+            "Display name", c, move |root| &mut write(root).profile_title).py(7.).min_h(32.).disabled(busy), c);
+    let icon = identity_row("Repository icon", "Optional path in the repository.", icon_conflict.then_some(host_icon),
+        input_field("project-profile-icon", &s.profile_icon,
+            "Repository icon", "Automatic", c, move |root| &mut write(root).profile_icon).py(7.).min_h(32.).disabled(busy), c);
+    // Both answers hand the keyboard back to the field they were about.
+    let field = if icon_conflict && !title_conflict { "project-profile-icon" } else { "project-profile-title" };
+    let resolve = |keep: bool| {
+        let (project, revision) = (id.clone(), p.revision.clone());
+        move |root: &mut S, tx: &mut rune::Tx| {
+            write(root).resolve_project_identity(&project, &revision, keep);
+            tx.focus(field, tx.by_keys());
+        }
+    };
+    let reset = secondary_button("project-profile-reset".into(), if review_needed { "Use host’s" } else { "Reset" },
+        false, busy || !changed, c, |_: &mut S| {}).min_w(88.);
+    let reset = if review_needed { reset.label("Use the host’s changes") } else { reset };
+    let reset = if busy || !changed { reset } else { reset.press_on_return().on_press_tx(resolve(false)) };
+    let keep = review_needed.then(|| {
+        let keep = secondary_button("project-profile-keep-draft".into(), "Keep mine", false, busy, c, |_: &mut S| {}).label("Keep my edits");
+        if busy { keep } else { keep.press_on_return().on_press_tx(resolve(true)) }
+    });
+    let save = primary_button("project-profile-save", "Save", busy || missing_name || !changed || review_needed, c, {
+        let id = id.clone();
+        move |root| {
+            let s = write(root);
+            s.project_preferences(id.clone(), Some(serde_json::json!({"kind":"identity","title":s.profile_title.text,"icon":s.profile_icon.text})));
+        }
+    }).label("Save identity");
+    let status = if review_needed { "Changed on the host." } else if missing_name { "Enter a project name." }
+        else if changed { "Unsaved changes" } else { "Applies to this project." };
+    let mut note = txt(status, META, c.secondary).grow(1.).min_w(140.).truncate().role("status");
+    if review_needed {
+        let host: Vec<_> = title_conflict.then(|| format!("Name on host: {}.", p.title)).into_iter()
+            .chain(icon_conflict.then(|| format!("Icon on host: {host_icon}."))).collect();
+        note = note.key("project-identity-conflict").color(c.text)
+            .label(format!("The host changed a field you’re editing. {} Keep your edits or use the host’s.", host.join(" ")));
+    }
+    // Room for all three answers from the start, so a conflict adds no line.
+    let review = row().w_full().gap(8.).items_center().justify_end().flex_wrap().child(note)
+        .child(row().min_w(256.).gap(8.).items_center().justify_end().children(keep).child(reset).child(save));
     let mut checkout = segment_track("project-checkout", c).label("Default checkout");
     for (key, name) in [("inherit","Inherit"), ("local","Checkout"), ("worktree","Worktree")] {
         let id = p.project_id.clone();
