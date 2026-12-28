@@ -1,5 +1,72 @@
 namespace tools
 
+// Retired v0.0.22 bsqlite module removed in v0.0.25. Only removed when its exact
+// verified digest matches, without following symlink components.
+const RETIRED_PACK_SHA256: str = "88aa4561d7db60307031354c9f4d6b3da75ed22cc52a5a800f47454cd4b30b26"
+
+fn is_real_dir(path: str) -> bool needs { std.sys.Host } {
+    (try std.sys.Fs.lstat(path)) is .Ok(st) && st.kind==.Dir
+}
+
+fn ensure_real_dir_chain(base: str, rel_dirs: [str]) needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    match try std.sys.Fs.lstat(base) {
+        .Ok(st) => require(st.kind==.Dir,"Expected a real directory: $base")?,
+        .Err(e) => {
+            if !(e.kind is .NotFound) { fail e }
+            std.sys.Fs.create_dir(base)?
+        }
+    }
+    let cur = base.clone()
+    for part in rel_dirs {
+        cur = "$cur/$part"
+        match try std.sys.Fs.lstat(cur) {
+            .Ok(st) => require(st.kind==.Dir,"Expected a real directory: $cur")?,
+            .Err(e) => {
+                if !(e.kind is .NotFound) { fail e }
+                std.sys.Fs.create_dir(cur)?
+            }
+        }
+    }
+}
+
+fn write_engine_file(cache: str, rel: str, bytes: Vec<u8>) needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    let parts = rel.split("/")
+    require(parts.len()>0,"Invalid bsqlite source path.")?
+    let dirs = parts[0..parts.len()-1]
+    ensure_real_dir_chain(cache,dirs)?
+    let dest = "$cache/$rel"
+    if (try std.sys.Fs.lstat(dest)) is .Ok(st) {
+        require(st.kind==.File,"Expected a regular file: $dest")?
+    }
+    std.sys.Fs.write(dest,bytes)?
+}
+
+fn prune_retired_file(cache: str, rel_dirs: [str], filename: str, expected_sha: str)
+    needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    if !is_real_dir(cache) { return }
+    let cur = cache.clone()
+    let rel = ""
+    for part in rel_dirs {
+        cur = "$cur/$part"
+        rel = if rel=="" { part.clone() } else { "$rel/$part" }
+        if !is_real_dir(cur) { return }
+    }
+    let path = "$cur/$filename"
+    let display = if rel=="" { filename.clone() } else { "$rel/$filename" }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return }
+    if st.kind!=.File { return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,1048576u64)?
+    if sha(bytes.view_of())==expected_sha {
+        std.sys.Fs.remove(path)?
+        return
+    }
+    fail Failure { message: "Modified retired bsqlite input $display. Move or remove it before running scripts/tot deps." }
+}
+
+fn prune_retired_pack(cache: str) needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    prune_retired_file(cache,["tree","bulk"],"pack.blood",RETIRED_PACK_SHA256)?
+}
+
 // Only dependency preparation can fetch. Staging uses the list and digests
 // from the Git archive, never the working tree's choice of sources.
 fn engine_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
@@ -32,23 +99,37 @@ fn engine_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
         missing = true
     }
     require(files.len()>0,"Missing bsqlite sources.")?
-    if !missing { return }
+    if !missing {
+        if fetch { prune_retired_pack(cache)? }
+        return
+    }
 
     // Resolve the upstream package separately to keep its name available for
     // the local workspace package. Only the listed Blood modules are used.
     let dir = scratch()?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let pkg = "$dir/pkg"
+    let cache_dir = "$dir/cache"
+    std.sys.Fs.make_dir_all(pkg)?
+    std.sys.Fs.make_dir_all(cache_dir)?
     let lock = std.sys.Fs.read_text("$cwd/engine/upstream.lock")?
-    std.sys.write_text("$dir/package.blood",r#"Package {
+    std.sys.write_text("$pkg/package.blood",r#"Package {
     name: "sources"
+    toolchain: "0.0.25"
     deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock,.Fs,.Stdio] }]
 }"#)?
-    std.sys.write_text("$dir/package.lock",lock)?
-    let _ = invoke("blood",["pkg","fetch"],dir,true)?
-    require(std.sys.Fs.read_text("$dir/package.lock")?==lock,"bsqlite dependency lock drift.")?
-    let packages = std.sys.Fs.list("$dir/.blood/pkgs")?
-    require(packages.len()==1,"Unexpected bsqlite dependencies.")?
-    let input = "$dir/.blood/pkgs/${packages[0].name}"
+    std.sys.write_text("$pkg/package.lock",lock)?
+    let _ = invoke("env",["BLOOD_CACHE_DIR=$cache_dir","blood","pkg","fetch"],pkg,true)?
+    require(std.sys.Fs.read_text("$pkg/package.lock")?==lock,"bsqlite dependency lock drift.")?
+    let pkgs = "$cache_dir/v1/pkgs"
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(pkgs)? {
+        if entry.kind==.Dir && entry.name!="git" && !entry.name.starts_with(".") {
+            found.push(entry.name.clone())
+        }
+    }
+    require(found.len()==1,"Unexpected bsqlite dependencies.")?
+    let input = "$pkgs/${found[0]}"
     let work = "$dir/src"
     for name in files {
         regular("$input/$name")?
@@ -61,10 +142,52 @@ fn engine_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
         let pair = line.split("  ")
         require(sha(std.sys.Fs.read("$work/${pair[1]}")?.view_of())==pair[0],"bsqlite checksum mismatch for ${pair[1]}.")?
     }
-    std.sys.Fs.make_dir_all(cache)?
     for name in files {
-        let dest = "$cache/$name"
-        std.sys.Fs.make_dir_all(std.path.parent(dest) ?? ".")?
-        std.sys.Fs.write(dest,std.sys.Fs.read("$work/$name")?)?
+        write_engine_file(cache,name,std.sys.Fs.read("$work/$name")?)?
+    }
+    prune_retired_pack(cache)?
+}
+
+test "retired pack pruning verifies digest, preserves unrelated files, and never follows symlinks" {
+    provide { std.sys.Host } {
+        let root = scratch()?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let cache = "$root/src"
+        let outside = "$root/outside"
+        std.sys.Fs.make_dir_all("$cache/tree/bulk")?
+        std.sys.Fs.make_dir_all("$cache/empty-dir")?
+        std.sys.Fs.make_dir_all(outside)?
+        let retired_bytes = std.bytes.of_str("// v0.0.22 pack.blood fixture\n")
+        let retired_sha = sha(retired_bytes.view_of())
+        std.sys.Fs.write("$cache/tree/bulk/pack.blood",retired_bytes)?
+        std.sys.write_text("$cache/notes.txt","keep")?
+
+        // Removes verified retired file only; preserves unrelated files and empty dirs.
+        prune_retired_file(cache,["tree","bulk"],"pack.blood",retired_sha)?
+        assert !std.sys.Fs.exists("$cache/tree/bulk/pack.blood")?
+        assert std.sys.Fs.exists("$cache/tree/bulk")?
+        assert std.sys.Fs.exists("$cache/empty-dir")?
+        assert std.sys.Fs.read_text("$cache/notes.txt")?=="keep"
+
+        // Preserves and rejects a modified retired file.
+        std.sys.write_text("$cache/tree/bulk/pack.blood","// user edit")?
+        assert try { prune_retired_file(cache,["tree","bulk"],"pack.blood",retired_sha)?; false } catch { Failure { message } => message.contains("Modified retired bsqlite input tree/bulk/pack.blood"), _ => ? }
+        assert std.sys.Fs.read_text("$cache/tree/bulk/pack.blood")?=="// user edit"
+        std.sys.Fs.remove("$cache/tree/bulk/pack.blood")?
+
+        // Never follows or deletes a symlinked file or symlinked parent dir.
+        std.sys.Fs.write("$outside/pack.blood",retired_bytes)?
+        run("ln",["-s","$outside/pack.blood","$cache/tree/bulk/pack.blood"],root)?
+        prune_retired_file(cache,["tree","bulk"],"pack.blood",retired_sha)?
+        assert (try std.sys.Fs.lstat("$cache/tree/bulk/pack.blood")) is .Ok(st) && st.kind==.Symlink
+        assert std.sys.Fs.exists("$outside/pack.blood")?
+        std.sys.Fs.remove("$cache/tree/bulk/pack.blood")?
+
+        std.sys.Fs.remove("$cache/tree/bulk")?
+        run("ln",["-s",outside.clone(),"$cache/tree/bulk"],root)?
+        prune_retired_file(cache,["tree","bulk"],"pack.blood",retired_sha)?
+        assert std.sys.Fs.exists("$outside/pack.blood")?
+        assert try { write_engine_file(cache,"tree/bulk/new.blood",std.bytes.of_str("x"))?; false } catch { Failure { .. } => true, _ => ? }
+        assert !std.sys.Fs.exists("$outside/new.blood")?
     }
 }
