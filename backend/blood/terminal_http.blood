@@ -1,5 +1,35 @@
 namespace tot
 
+// The supervisor's lease identity never leaves the host. Only a controller
+// gets a public run reference, and it confers no access by itself.
+priv fn terminal_run_ref(generation: str) -> str { digest("terminal-run\0$generation") }
+
+priv fn terminal_inventory(tx: Tx, env: str, control: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = terminal_list(tx,env,"","")?
+    if !control || rows=="[]" { return rows }
+    let versions = std.json.decode<std.json.Value>(scalar(tx,
+        "SELECT json_group_object(terminal,generation) FROM tot_terminals WHERE environment=?",env,"{}")?)?
+    let result: Vec<std.json.Value> = []
+    for row in std.json.decode<Vec<std.json.Value>>(rows)? {
+        let generation = attr(versions,attr(row,"terminalId"))
+        result.push(with_member(row,"runRef",json_text(terminal_run_ref(generation))))
+    }
+    std.json.encode(result)
+}
+
+priv fn terminal_generation(tx: Tx, env: str, thread: str, id: str, reference: str) -> Option<str>
+    needs { SQLite } fails { DbError } {
+    let generation = first(tx,"SELECT generation FROM tot_terminals WHERE environment=? AND thread=? AND terminal=?",
+        [env.clone(),thread.clone(),id.clone()],"")?
+    if generation=="" || terminal_run_ref(generation)!=reference { return .None }
+    .Some(generation)
+}
+
+priv fn terminal_output_tag(env: str, thread: str, id: str, generation: str, state: str) -> str {
+    let hash = digest("terminal-v1\0$env\0$thread\0$id\0$generation\0$state")
+    "W/\"$hash\""
+}
+
 fn terminal_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
     needs { SQLite } fails { DbError, std.json.Bad } {
     let env = channel_environment(host,tx)?
@@ -11,7 +41,16 @@ fn terminal_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
         let thread = field(doc.root(),"threadId")
         let id = field(doc.root(),"terminalId")
         if !valid_id(thread) || !valid_id(id) { return denied(400,"Select an agent terminal.") }
-        if !terminal_stop(tx,env,thread,id)? { return denied(404,"The selected terminal no longer exists.") }
+        let generation = ""
+        if doc.root().get("runRef").is_some() {
+            let ref = field(doc.root(),"runRef")
+            if !valid_id(ref) { return denied(400,"Select a terminal run.") }
+            let .Some(current) = terminal_generation(tx,env,thread,id,ref)? else {
+                return denied(409,"This terminal closed or restarted. Check the current run before stopping it.")
+            }
+            generation = current
+        }
+        if !terminal_stop(tx,env,thread,id,generation)? { return denied(404,"The selected terminal no longer exists.") }
         return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"closed":true}"#)?)
     }
     let params = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
@@ -19,15 +58,24 @@ fn terminal_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
         if !control { return denied(403,"Terminal output requires full control access.") }
         let thread = query_arg(req,"threadId","")
         if !valid_id(thread) || !valid_id(id) { return denied(400,"Select an agent terminal.") }
-        let state = terminal_read(tx,env,thread,id)?
-        if state=="" { return denied(404,"Output for this agent terminal is unavailable.") }
-        return http.Response.json(200,std.json.decode<std.json.Value>(state)?)
+        let generation = ""
+        if http.Form.get_cloned(params,"runRef") is .Some(ref) {
+            let .Some(current) = terminal_generation(tx,env,thread,id,ref)? else {
+                return denied(404,"This terminal closed or restarted. Reopen it to view the current output.")
+            }
+            generation = current
+        }
+        let state = terminal_read(tx,env,thread,id,generation)?
+        if state=="" { return denied(404,"This terminal closed or restarted. Reopen it to view the current output.") }
+        let tag = terminal_output_tag(env,thread,id,generation,state)
+        if req.header("If-None-Match")==.Some(tag.clone()) { return http.Response.empty(304).with_header("ETag",tag) }
+        return http.Response.json(200,std.json.decode<std.json.Value>(state)?).with_header("ETag",tag)
     }
     if query_arg(req,"count","")=="1" {
         let result = scalar(tx,r#"SELECT json_object('runningCount',count(*)) FROM tot_terminals
             WHERE environment=? AND status IN ('running','starting')"#,env,"")?
         return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
     }
-    let rows = terminal_list(tx,env,"","")?
+    let rows = terminal_inventory(tx,env,control)?
     http.Response.json(200,std.json.decode<std.json.Value>("{\"terminals\":$rows,\"canStop\":$control}")?)
 }

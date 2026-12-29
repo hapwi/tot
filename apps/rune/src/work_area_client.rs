@@ -279,7 +279,14 @@ impl WorkAreaClient {
         if !target.is_empty() {
             query.push(("target", target));
         }
-        let url = self.url("/api/workbench/file", &query)?;
+        Ok(self.refresh_json::<FileResponse>("/api/workbench/file", &query, etag, "file preview")?
+            .map(|(mut file, tag)| { file.etag = tag; file }))
+    }
+
+    pub(crate) fn refresh_json<T: DeserializeOwned>(
+        &self, path: &str, query: &[(&str, &str)], etag: Option<&str>, label: &str,
+    ) -> Result<Option<(T, Option<String>)>, String> {
+        let url = self.url(path, query)?;
         let response = self.checked_response(self.client.get(url).header("accept", "application/json"), etag)
             .map_err(|error| error.message)?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
@@ -287,10 +294,8 @@ impl WorkAreaClient {
         }
         let tag = response.headers().get(reqwest::header::ETAG)
             .and_then(|s| s.to_str().ok()).filter(|s| s.len() <= 128).map(str::to_owned);
-        let mut file: FileResponse = response.json()
-            .map_err(|_| "The host returned an unreadable file preview.".to_owned())?;
-        file.etag = tag;
-        Ok(Some(file))
+        let value = response.json().map_err(|_| format!("The host returned an unreadable {label}."))?;
+        Ok(Some((value, tag)))
     }
 
     pub fn content_bytes(

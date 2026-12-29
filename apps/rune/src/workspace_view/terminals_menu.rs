@@ -19,7 +19,25 @@ struct TerminalCount {
     running_count: usize,
 }
 
-type TerminalId = (String, String);
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct TerminalId {
+    thread_id: String,
+    terminal_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_ref: Option<String>,
+}
+
+impl TerminalId {
+    fn key(&self) -> String {
+        let mut key = format!("{}/{}", self.thread_id, self.terminal_id);
+        if let Some(run) = &self.run_ref {
+            key.push('/');
+            key.push_str(run);
+        }
+        key
+    }
+}
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -27,13 +45,15 @@ struct TerminalOutput {
     status: String,
     exit_code: Option<i32>,
     output: String,
+    #[serde(skip)]
+    etag: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Terminal {
-    thread_id: String,
-    terminal_id: String,
+    #[serde(flatten)]
+    id: TerminalId,
     name: String,
     status: String,
     owner: Option<String>,
@@ -45,7 +65,7 @@ impl Terminal {
     }
 
     fn matches(&self, id: &TerminalId) -> bool {
-        self.thread_id == id.0 && self.terminal_id == id.1
+        &self.id == id
     }
 }
 
@@ -73,7 +93,7 @@ pub(crate) struct TerminalsMenu {
     output_checked: Option<Instant>,
     frozen: bool,
     filter: rune::TextEdit,
-    read_output: Latest<(TerminalId, Result<TerminalOutput, String>)>,
+    read_output: Latest<(TerminalId, Result<Option<TerminalOutput>, String>)>,
 }
 
 impl TerminalsMenu {
@@ -107,11 +127,12 @@ impl TerminalsMenu {
             self.read_output.set_waker(wake.clone());
         }
         let client = client.clone();
+        let etag = self.output.as_ref().and_then(|value| value.as_ref().ok()).and_then(|output| output.etag.clone());
         self.read_output.request(id, move |id| {
-            let result = client.get_value(
-                "/api/terminals",
-                &[("threadId", &id.0), ("terminalId", &id.1)],
-            );
+            let mut query = vec![("threadId", id.thread_id.as_str()), ("terminalId", id.terminal_id.as_str())];
+            if let Some(run) = &id.run_ref { query.push(("runRef", run)); }
+            let result = client.refresh_json::<TerminalOutput>("/api/terminals", &query, etag.as_deref(), "terminal response")
+                .map(|response| response.map(|(mut output, tag)| { output.etag = tag; output }));
             (id, result)
         });
     }
@@ -149,16 +170,29 @@ impl TerminalsMenu {
         }
         let client = client.clone();
         self.stop
-            .request(identity, move |(thread_id, terminal_id)| {
+            .request(identity, move |id| {
                 client
                     .post_value::<serde_json::Value>(
                         "/api/terminals/stop",
-                        &serde_json::json!({
-                            "threadId": thread_id, "terminalId": terminal_id
-                        }),
+                        &serde_json::json!(id),
                     )
                     .map(|_| ())
             });
+    }
+
+    fn apply_inventory(&mut self, data: Inventory) -> bool {
+        if self.data.is_none() { self.error = None; }
+        if !data.can_stop || self.selected.as_ref().is_some_and(|id|
+            !data.terminals.iter().any(|row| row.matches(id))) {
+            self.selected = None;
+            self.output = None;
+            self.read_output.cancel();
+            self.frozen = false;
+            self.filter = Default::default();
+        }
+        let changed = self.data.as_ref() != Some(&data);
+        self.data = Some(data);
+        changed
     }
 
     pub fn poll(
@@ -178,21 +212,7 @@ impl TerminalsMenu {
         if let Some(result) = self.read.take() {
             self.badge = None;
             match result {
-                Ok(data) => {
-                    if self.data.is_none() {
-                        self.error = None;
-                    }
-                    if !data.can_stop || self.selected.as_ref().is_some_and(|id|
-                        !data.terminals.iter().any(|row| row.matches(id))) {
-                        self.selected = None;
-                        self.output = None;
-                        self.read_output.cancel();
-                        self.frozen = false;
-                        self.filter = Default::default();
-                    }
-                    changed |= self.data.as_ref() != Some(&data);
-                    self.data = Some(data);
-                }
+                Ok(data) => changed |= self.apply_inventory(data),
                 Err(error) => {
                     changed |= self.data.is_some() || self.error.as_ref() != Some(&error);
                     self.data = None;
@@ -215,6 +235,7 @@ impl TerminalsMenu {
         }
         if let Some((id, result)) = self.read_output.take()
             && !self.frozen && self.selected.as_ref() == Some(&id)
+            && let Some(result) = result.transpose()
         {
             changed |= self.output.as_ref() != Some(&result);
             self.output = Some(result);
@@ -305,7 +326,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
             })
         };
         for terminal in visible() {
-            let id = (terminal.thread_id.clone(), terminal.terminal_id.clone());
+            let id = terminal.id.clone();
             let showing = selected == Some(&id);
             let mut name = col()
                 .grow(1.)
@@ -313,16 +334,16 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                 .min_w(0.)
                 .child(label(&terminal.name, LABEL, c.text).w_full().truncate());
             let action_target = if visible()
-                .any(|other| other.name == terminal.name && other.thread_id != terminal.thread_id)
+                .any(|other| other.name == terminal.name && other.id.thread_id != terminal.id.thread_id)
             {
-                let owner = terminal.owner.as_deref().unwrap_or(&terminal.thread_id);
+                let owner = terminal.owner.as_deref().unwrap_or(&id.thread_id);
                 name = name.child(label(owner, META, c.muted).w_full().truncate());
                 format!("{} ({owner})", terminal.name)
             } else {
                 terminal.name.clone()
             };
             let mut row = row()
-                .key(format!("agent-terminal/{}/{}", id.0, id.1))
+                .key(format!("agent-terminal/{}", id.key()))
                 .w_full()
                 .px(7.)
                 .py(6.)
@@ -335,7 +356,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                 let output_id = id.clone();
                 row = row.child(
                     button(if showing { "Hide" } else { "Output" }, 58., c)
-                        .key(format!("agent-terminal-output/{}/{}", id.0, id.1))
+                        .key(format!("agent-terminal-output/{}", id.key()))
                         .label(format!(
                             "{} output for {action_target}",
                             if showing { "Hide" } else { "Show" }
@@ -361,7 +382,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                         68.,
                         c,
                     )
-                    .key(format!("stop-agent-terminal/{}/{}", id.0, id.1))
+                    .key(format!("stop-agent-terminal/{}", id.key()))
                     .label(format!("Stop {action_target}"))
                     .disabled(menu.busy.is_some())
                     .on_press(move |s: &mut State| {
@@ -452,7 +473,7 @@ fn output_controls(menu: &TerminalsMenu, value: &TerminalOutput, c: &Colors) -> 
 
 fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, filter: &str, c: &Colors) -> El {
     let view = col()
-        .key(format!("agent-terminal-console/{}/{}", id.0, id.1))
+        .key(format!("agent-terminal-console/{}", id.key()))
         .w_full()
         .min_h(76.)
         .radius(7.)
@@ -505,6 +526,29 @@ fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, filt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_restart_invalidates_a_frozen_view_and_its_stop_action() {
+        let row: Terminal = serde_json::from_value(serde_json::json!({
+            "threadId":"owner","terminalId":"dev","name":"Build","runRef":"old","status":"running"
+        })).unwrap();
+        let previous = row.id.clone();
+        let mut next = row;
+        next.id.run_ref = Some("new".into());
+        assert_ne!(previous.key(), next.id.key());
+        assert_eq!(serde_json::json!(previous)["runRef"], "old");
+        let mut menu = TerminalsMenu {
+            selected: Some(previous.clone()), frozen: true,
+            output: Some(Ok(TerminalOutput {
+                status: "running".into(), exit_code: None, output: "old output".into(), etag: Some("etag".into())
+            })),
+            ..Default::default()
+        };
+        assert!(menu.apply_inventory(Inventory { terminals: vec![next], can_stop: true }));
+        assert!(menu.selected.is_none() && menu.output.is_none() && !menu.frozen);
+        menu.request_stop(&WorkAreaClient::unconfigured(), None, previous);
+        assert!(menu.busy.is_none());
+    }
 
     #[test]
     fn agent_terminal_actions_fit_with_long_names() {
@@ -577,7 +621,7 @@ mod tests {
         s.terminals_menu.request_stop(
             s.work_area_state.client(),
             None,
-            ("owner".into(), "server".into()),
+            TerminalId {thread_id: "owner".into(), terminal_id: "server".into(), run_ref: None},
         );
         assert!(s.terminals_menu.busy.is_none());
         let mut ui = Runtime::new(

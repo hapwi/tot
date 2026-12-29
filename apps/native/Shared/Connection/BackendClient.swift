@@ -188,6 +188,24 @@ final class BackendClient {
         return data
     }
 
+    func getIfChanged<T: Decodable & Sendable>(_ type: T.Type, path: String,
+                                                etag: String?) async throws -> (T, String?)? {
+        var req = try request(path)
+        if let etag { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let (data, response) = try await session.data(for: req)
+        let http = response as? HTTPURLResponse
+        let tag = http?.value(forHTTPHeaderField: "ETag")
+        if let etag, http?.statusCode == 304, etag == tag {
+            guard http?.value(forHTTPHeaderField: "X-Tot-Instance") == record.instanceId else {
+                throw TotError.message(Self.wrongInstance)
+            }
+            return nil
+        }
+        try validate(response, data: data)
+        let value = try await Self.decode(type, from: data)
+        return (value, tag.flatMap { $0.utf8.count <= 128 ? $0 : nil })
+    }
+
     @concurrent nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> sending T {
         try JSONDecoder().decode(type, from: data)
     }

@@ -6,12 +6,16 @@ struct DeviceClient {
     token: str = ""
 }
 
-priv fn device_call(client: DeviceClient, path: str, body: str, status: u64) -> std.json.Value
+priv fn device_call(client: DeviceClient, path: str, body: str, status: u64, validate_cache: bool=false, known: str="") -> std.json.Value
     needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let curl = std.sys.command("curl")
     for arg in ["--noproxy","*","--max-time","4","-sS","-H","Origin: ${client.origin}","-H","X-Tot-Request: 1",
-        "-H","Content-Type: application/json","-w","\n%{http_code}\n%header{cache-control}\n%header{x-tot-instance}",
+        "-H","Content-Type: application/json","-w","\n%{http_code}\n%header{cache-control}\n%header{etag}\n%header{x-tot-instance}",
         "${client.origin}$path"] { std.sys.arg(mut curl,arg) }
+    if known!="" {
+        std.sys.arg(mut curl,"-H")
+        std.sys.arg(mut curl,"If-None-Match: $known")
+    }
     if client.token != "" || path == "/pairing/exchange" {
         std.sys.arg(mut curl,"-H")
         std.sys.arg(mut curl,"X-Tot-Instance: ${client.instance}")
@@ -27,12 +31,20 @@ priv fn device_call(client: DeviceClient, path: str, body: str, status: u64) -> 
     let result = std.sys.run_bytes(curl,100000)?
     assert result.status is .Code { code: 0 }
     let fields = result.stdout.to_str()?.split("\n")
-    let end = fields.len() - 3
+    let end = fields.len() - 4
     assert fields[end] == "$status"
     if status >= 400 { return .Null }
     if body == "" {
         assert fields[end+1].contains("no-store")
-        assert fields[end+2] == client.instance
+        assert fields[end+3] == client.instance
+    }
+    if status==304 {
+        assert known!="" && fields[end+2]==known && fields[0]==""
+        return .Null
+    }
+    if validate_cache {
+        assert fields[end+2]!=""
+        let _ = device_call(client,path,"",304,false,fields[end+2])?
     }
     std.json.decode<std.json.Value>(std.text.join(fields.slice(0,end),"\n"))?
 }

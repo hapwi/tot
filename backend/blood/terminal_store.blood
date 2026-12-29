@@ -85,15 +85,17 @@ fn terminal_list(tx: Tx, env: str, thread: str, project: str) -> str needs { SQL
         [env.clone(),thread.clone(),project.clone()],"[]")?
 }
 
-fn terminal_read(tx: Tx, env: str, thread: str, id: str) -> str needs { SQLite } fails { DbError } {
+// Restarts reuse a terminal ID. Match a supplied generation in the same
+// statement as the read or delete, so an old client view cannot target its successor.
+fn terminal_read(tx: Tx, env: str, thread: str, id: str, generation: str="") -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_object('status',status,'exitCode',exit_code,'output',output)
-        FROM tot_terminals WHERE environment=? AND thread=? AND terminal=?"#,
-        [env.clone(),thread.clone(),id.clone()],"")?
+        FROM tot_terminals WHERE environment=?1 AND thread=?2 AND terminal=?3 AND (?4='' OR generation=?4)"#,
+        [env.clone(),thread.clone(),id.clone(),generation.clone()],"")?
 }
 
-fn terminal_stop(tx: Tx, env: str, thread: str, id: str) -> bool needs { SQLite } fails { DbError } {
-    first(tx,"DELETE FROM tot_terminals WHERE environment=? AND thread=? AND terminal=? RETURNING terminal",
-        [env.clone(),thread.clone(),id.clone()],"")? != ""
+fn terminal_stop(tx: Tx, env: str, thread: str, id: str, generation: str="") -> bool needs { SQLite } fails { DbError } {
+    first(tx,"DELETE FROM tot_terminals WHERE environment=?1 AND thread=?2 AND terminal=?3 AND (?4='' OR generation=?4) RETURNING terminal",
+        [env.clone(),thread.clone(),id.clone(),generation.clone()],"")? != ""
 }
 
 // Wait after commit. The owning lane drops its lease only after PTY cleanup.

@@ -10,6 +10,12 @@ if [[ "${1:-}" == "--dictation-wake-lock" ]]; then
   "$out/dictation-wake-lock-checks"
   exit
 fi
+if [[ "${1:-}" == "--terminal-output" ]]; then
+  swiftc -swift-version 6 -parse-as-library -o "$out/terminal-output-checks" \
+    Shared/Domain/AgentTerminal.swift Tests/TerminalOutputChecks.swift
+  "$out/terminal-output-checks"
+  exit
+fi
 if [[ "${1:-}" == "--notification-route" ]]; then
   swiftc -swift-version 6 -parse-as-library -o "$out/notification-route-checks" \
     Shared/Domain/NotificationRoute.swift Tests/NotificationRouteChecks.swift
@@ -42,9 +48,9 @@ elif [[ "${1:-}" == "--conversation-resume" ]]; then
 elif [[ "${1:-}" == "--worker-thread-opening" ]]; then
   checks=(Tests/WorkerThreadOpeningChecks.swift)
 fi
-optimization=()
-if [[ "${2:-}" == "--benchmark" ]]; then optimization=(-O); fi
-swiftc "${optimization[@]}" -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
+optimization=-Onone
+if [[ "${2:-}" == "--benchmark" ]]; then optimization=-O; fi
+swiftc "$optimization" -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/ConversationSocket.swift Shared/Connection/EventStreamParser.swift \
   Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
   Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \
