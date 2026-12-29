@@ -36,7 +36,7 @@ fn conversation_page(tx: Tx, thread: str, cursor: str, move children: Option<str
         SELECT m.message_id id,m.run_id run,m.created_at created,m.updated_at updated,m.role role,m.streaming streaming,
           length(cast(m.payload_json->'text' AS blob)) encoded_size,m.payload_json->>'createdBy' author,m.payload_json->>'creationSource' source,
           (SELECT json_group_array(json_object('id',a.value->>'id','type',a.value->>'type','name',a.value->>'name',
-              'mimeType',a.value->>'mimeType','sizeBytes',a.value->>'sizeBytes'))
+              'mimeType',a.value->>'mimeType','sizeBytes',a.value->>'sizeBytes','htmlRender',json(a.value->'htmlRender')))
             FROM json_each(m.payload_json,'$.attachments') a WHERE a.value->>'type' IN ('image','file')) attachments,m.rowid pos
         FROM orchestration_v2_projection_messages m
         WHERE m.thread_id=?1 AND m.role IN ('user','assistant') AND json_type(m.payload_json,'$.text')='text'

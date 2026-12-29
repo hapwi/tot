@@ -1,0 +1,79 @@
+namespace tot
+
+// Resolve files on the same host as the turn. The primary conversation can
+// use registered projects. Project and worker turns stay in their checkout.
+priv struct VisualSource { html: str, missing: Vec<str> }
+
+priv fn visual_source(args: std.json.Value, roots: [str]) -> Result<VisualSource,str>
+    needs { std.sys.Fs } {
+    let input = attr(args,"path")
+    let html = attr(args,"html")
+    if (html=="")== (input=="") { return .Err("Supply either html or path.") }
+    if input!="" {
+        let extension = std.text.lower(std.path.extension(input) ?? "")
+        let real = std.sys.Fs.resolve(input) ?? ""
+        if (extension!="html" && extension!="htm") || !input.starts_with("/") || !inside_roots(real,roots) {
+            return .Err("Choose an absolute .html path in this workspace.")
+        }
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(real,10485760) else {
+            return .Err("The HTML file must be readable and at most 10 MiB.")
+        }
+        html = bytes.to_str() ?? ""
+    }
+    let body = html.trim()
+    let prefix = std.text.lower(clip(body,64))
+    if (!prefix.starts_with("<!doctype html") && !prefix.starts_with("<html")) || html.contains("\0") {
+        return .Err("Supply a UTF-8 HTML document beginning with <!doctype html> or <html>.")
+    }
+    let .Ok(viewport) = try regex.Matcher.compile(r#"(?i)[0-9]([sld]?v(h|b|max))\b"#,.{}) else { return .Err("Cannot check CSS units.") }
+    if regex.is_match(viewport,html) {
+        return .Err("Use content height instead of viewport-height units in an inline page.")
+    }
+    visual_images(body,roots)
+}
+
+priv fn visual_images(html: str, roots: [str]) -> Result<VisualSource,str> needs { std.sys.Fs } {
+    // Resolve just resource references, never paths in captions or prose.
+    let .Ok(matcher) = try regex.Matcher.compile(
+        r#"(?i)(\b(src|poster|xlink:href|href)\s*=\s*|url\(\s*)(["']?(file://)?/[^"'<>\n\r)]+?\.(png|jpg|jpeg|gif|webp|svg))\b"#,.{})
+        else { return .Err("Cannot check local images.") }
+    let spans = regex.find_all(matcher,html)
+    if spans.len()>64 { return .Err("Use at most 64 local images.") }
+    let missing: Vec<str> = []
+    let out = ""
+    let pos = 0u64
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        let piece = html[span.lo..span.hi]
+        let offset = piece.find("file://") ?? (piece.find("/") ?? 0u64)
+        let start = span.lo+offset
+        let literal = html[start..span.hi]
+        if literal.starts_with("//") { continue }
+        if literal.len()>4096 { return .Err("The image path is too long.") }
+        let path = media_path(literal)
+        if !literal.starts_with("file://") && (std.sys.Fs.exists(literal) ?? false) { path=literal.clone() }
+        let real = std.sys.Fs.resolve(path) ?? ""
+        if path=="" || real=="" { missing.push(literal.clone()); continue }
+        if !inside_roots(real,roots) { return .Err("Local images must be in this workspace.") }
+        if !(std.sys.Fs.exists(real) ?? false) { missing.push(literal.clone()); continue }
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(real,10485760) else {
+            return .Err("Each image must be readable and at most 10 MiB.")
+        }
+        let mime = media_mime(path)
+        if mime=="image/svg+xml" {
+            let svg = bytes.to_str() ?? ""
+            let begin = svg.trim()
+            if !begin.starts_with("<svg") && !(begin.starts_with("<?xml") && begin.contains("<svg")) {
+                return .Err("The file is not an SVG image.")
+            }
+        } else if !image_type(bytes.view_of(),mime) { return .Err("The image content does not match its type.") }
+        out.push(html[pos..start])
+        out.push("data:$mime;base64,")
+        if out.len()+((bytes.len()+2)/3)*4>11534336 { return .Err("Keep the page under 11 MiB including embedded images.") }
+        out.push(std.enc.base64_str(bytes.view_of(),.Standard))
+        pos=span.hi
+    }
+    out.push(html[pos..html.len()])
+    if out.len()>11534336 { return .Err("Keep the page under 11 MiB including embedded images.") }
+    .Ok(VisualSource { html:out,missing })
+}

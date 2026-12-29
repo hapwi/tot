@@ -2875,6 +2875,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let browser_visible = s.browser_route_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
+    browser_changed |= s.browser.retain_visual(&s.page);
     browser_changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     changed |= s.browser.release_composer_focus(tx);
     let address = s.browser.tabs.get(s.browser.active)

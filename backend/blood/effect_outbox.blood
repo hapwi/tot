@@ -5,6 +5,9 @@ CREATE TABLE IF NOT EXISTS tot_photos (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, uploaded INTEGER NOT NULL, meta TEXT NOT NULL, data TEXT NOT NULL,
     thread_id TEXT, message_id TEXT, position INTEGER, UNIQUE(thread_id,message_id,position)
 );
+CREATE TABLE IF NOT EXISTS tot_html_visuals (
+    photo_id TEXT PRIMARY KEY REFERENCES tot_photos(id) ON DELETE CASCADE, html TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_upload_tickets (
     id TEXT PRIMARY KEY, token_hash TEXT UNIQUE, owner TEXT NOT NULL, run_id TEXT NOT NULL, meta TEXT NOT NULL, expires INTEGER NOT NULL
 );

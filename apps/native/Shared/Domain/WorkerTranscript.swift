@@ -83,6 +83,8 @@ enum WorkerTranscript {
         var nextTextOffset: Int?
         var clientRequestId: String?
         var attachments: [Attachment]? = nil
+        var photos: [Photo]? = nil
+        var hasAttachments: Bool { photos?.isEmpty == false || attachments?.isEmpty == false }
         var projectActivityOnly: Bool? = nil
         var timelineAt: String? = nil
         var senderIdentity: MessageSenderIdentity? = nil
@@ -91,6 +93,7 @@ enum WorkerTranscript {
         var questionAnswers: [QuestionAnswer]? = nil
 
         func previews(in worker: WorkerReference) -> [Photo] {
+            if let photos, !photos.isEmpty { return photos }
             guard let itemId else { return [] }
             return (attachments ?? []).compactMap {
                 $0.preview(threadId: worker.threadId, environmentId: worker.environmentId, itemId: itemId)
@@ -99,6 +102,7 @@ enum WorkerTranscript {
         mutating func preserveContent(from previous: Item) {
             clientRequestId = clientRequestId ?? previous.clientRequestId
             questionAnswers = questionAnswers ?? previous.questionAnswers
+            if (photos?.count ?? 0) < (previous.photos?.count ?? 0) { photos = previous.photos }
             if (attachments?.count ?? 0) < (previous.attachments?.count ?? 0) {
                 attachments = previous.attachments
             }
@@ -205,10 +209,12 @@ enum WorkerTranscript {
         func isAcknowledged(by item: Item) -> Bool {
             let files = photos.count(where: \.isFile)
             let saved = item.attachments ?? []
-            let savedFiles = saved.count { $0.type == "file" }
+            let stored = item.photos ?? []
+            let savedFiles = stored.isEmpty ? saved.count { $0.type == "file" } : stored.count(where: \.isFile)
+            let count = stored.isEmpty ? saved.count : stored.count
             return item.isUser && item.clientRequestId == id &&
                 (text.isEmpty || item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) &&
-                savedFiles >= files && saved.count - savedFiles >= photos.count - files
+                savedFiles >= files && count - savedFiles >= photos.count - files
         }
     }
 
@@ -379,7 +385,7 @@ enum WorkerTranscript {
                 rows.append(contentsOf: visuals.map(Row.visual))
                 guard item.projectActivityOnly != true, item.isUser || item.isAssistant else { continue }
                 let message = item.presented(inProjectBot: true)
-                if message.attachments?.isEmpty == false || (visuals.isEmpty &&
+                if message.hasAttachments || (visuals.isEmpty &&
                     (message.nextTextOffset != nil || !(message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) {
                     rows.append(.message(message))
                 }
@@ -438,9 +444,9 @@ enum WorkerTranscript {
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)
                 rows.append(contentsOf: visuals.map(Row.visual))
-                if item.attachments?.isEmpty == false { rows.append(.message(item)) }
+                if item.hasAttachments { rows.append(.message(item)) }
                 boundary = id
-            } else if item.isAssistant, item.attachments?.isEmpty == false {
+            } else if item.isAssistant, item.hasAttachments {
                 flush(closed: true)
                 rows.append(.message(item))
                 boundary = item.id

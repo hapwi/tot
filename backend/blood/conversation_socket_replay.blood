@@ -31,7 +31,7 @@ fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { S
                 'createdAt',?1->>'createdAt','updatedAt',?1->>'updatedAt','startedAt',?1->>'startedAt',
                 'status',?1->>'status','ordinal',?1->>'ordinal','attachments',json((SELECT json_group_array(
                     json_object('id',value->>'id','type',value->>'type','name',value->>'name','mimeType',value->>'mimeType',
-                        'sizeBytes',value->>'sizeBytes')) FROM json_each(?1,'$.attachments') WHERE value->>'type' IN ('image','file'))))
+                        'sizeBytes',value->>'sizeBytes','htmlRender',json(value->'htmlRender'))) FROM json_each(?1,'$.attachments') WHERE value->>'type' IN ('image','file'))))
                 WHERE json_type(?1,'$.text')='text' AND json_type(?1,'$.id')='text'"#,[raw.clone(),thread.clone(),role,text],"")?
         }
         let item = body_or_type

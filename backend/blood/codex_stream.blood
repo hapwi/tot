@@ -228,7 +228,7 @@ fn native_item_node(tx: Tx, plan: CodexStart, run: str, suffix: str, turn: str, 
         ["node:$suffix",run.clone(),status.clone(),turn.clone(),native.clone(),since.clone(),now.clone(),kind.clone(),plan.driver.clone()],"")?
 }
 
-fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, change: AssistantChange, phase: str)
+fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, change: AssistantChange, phase: str, attachments: str="[]")
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if native == "" { fail DbError { code: 20 } }
     let run = active_provider_run(tx,plan,started)?
@@ -265,14 +265,15 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     }
     if record == "" { fail DbError { code: 19 } }
     let body = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'runId',
-        'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json_array(),
+        'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json(?5),
         'text',?3,'streaming',json(CASE WHEN ?2->>'status'='completed' THEN 'false' ELSE 'true' END),
-        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message,record.clone(),full,now.clone()],"")?
+        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message,record.clone(),full,now.clone(),attachments.clone()],"")?
     let item = first(tx,r#"SELECT json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun','$.kind',
         '$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type','assistant_message',
         '$.parentItemId',NULL,'$.ordinal',ordinal,'$.title',NULL,'$.text',?3->>'text','$.messageId',?3->>'id',
         '$.streaming',json(?3->'streaming'),'$.updatedAt',?3->>'updatedAt') FROM orchestration_v2_turn_item_positions
         WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,[record.clone(),item_id,body.clone()],"")?
+    if attachments!="[]" { item=first(tx,"SELECT json_set(?,'$.attachments',json(?))",[item,attachments.clone()],"")? }
     let label = if phase == "" { attr(old,"phase") } else { phase.clone() }
     if label == "commentary" || label == "partial_answer" || label == "final_answer" {
         item = first(tx,"SELECT json_set(?,'$.phase',?)",[item,label],"")?

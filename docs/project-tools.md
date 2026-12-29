@@ -13,6 +13,12 @@ Each conversation has its own history, model and draft. Choose it in project act
 - Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
 - Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
+## Show a private visual
+
+Ask for a chart, diagram or mockup in chat. Tot can check it at widths from 240 to 1,600 pixels, show missing images and console errors, and then add it to the conversation. On desktop, choose **Interact** to use the controls or **Expand** to open a larger view. On iPhone the visual opens inline.
+
+Previews use a private browser profile on the host. The host needs Chromium or Chrome on its path, in the standard Mac application directory, or at an absolute path in `TOT_CHROMIUM`. The page can use inline styles and scripts. Requests to external sites are blocked. Use absolute paths for local images in the workspace. A project or worker can only read its own checkout. The saved visual includes its images and does not need a public URL.
+
 ## Share attachments
 
 Ask Tot to show files here or name the project conversation or assignment that should receive them. A different conversation needs your instruction and must be within the sender’s access. Files sent to a busy conversation queue behind the current response. A retry with the same request ID returns the original delivery.

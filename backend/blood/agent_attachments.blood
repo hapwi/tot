@@ -68,7 +68,7 @@ priv fn deliver_agent_files(tx: Tx, c: WorkspaceCall, thread: str, record: str, 
     if thread==c.plan.thread {
         let native = "tot-files:$key"
         let message = "message:provider:${c.plan.driver}:native-item:${provider_component(native)}"
-        assistant_item(tx,c.plan,c.started,native,text,.Complete,"commentary")?
+        assistant_item(tx,c.plan,c.started,native,text,.Complete,"commentary",meta)?
         claim_photos(tx,ids,thread,message)?
         run_sql(tx,"UPDATE tot_photos SET owner='published' WHERE thread_id=? AND message_id=?",[thread.clone(),message.clone()])?
         if c.role=="m" { sync_chat(tx,tx,std.json.decode<std.json.Value>(c.session)?)? }

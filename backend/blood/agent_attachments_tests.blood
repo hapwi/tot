@@ -75,5 +75,7 @@ priv fn workspace_files_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, s
     let follow = wh_tool(mut h,"Share files","tot_thread_send_attachments",deliver,true)?
     assert attr(follow,"threadId")==worker.thread
     assert attr(wh_settled(h,worker.thread,2)?.at(1)?,"status")=="completed"
+    let .Text(window) = worker_window(h.tx,worker.thread,true,true,"","")?.body else { assert false; return }
+    assert window.contains("notes.txt")
     assert scalar(h.tx,"SELECT attachments->>'$[0].name' FROM tot_photo_sets WHERE thread_id=?",worker.thread,"")?=="notes.txt"
 }

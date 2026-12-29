@@ -4,7 +4,7 @@ struct ToolResult { found: bool, timed_out: bool, code: i32, out: str, error: st
 
 // Runs one program to completion. Stopping Tot or passing the deadline ends it
 // and everything it started.
-fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(str, str)], timeout_ns: u64, limit: u64, log_tail: bool = false) -> ToolResult
+fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(str, str)], timeout_ns: u64, limit: u64, log_tail: bool = false, inherit_env: bool = true) -> ToolResult
     needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
@@ -13,6 +13,7 @@ fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(st
     for arg in args { std.sys.arg(mut cmd,arg) }
     let env: Vec<str> = Vec.new()
     for pair in std.sys.Env.vars() {
+        if !inherit_env { break }
         let replaced = false
         for item in extra { if item.0==pair.0 { replaced = true } }
         if !replaced { env.push("${pair.0}=${pair.1}") }

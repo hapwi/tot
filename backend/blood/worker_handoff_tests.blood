@@ -205,6 +205,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     else if name == "workspace_controls" { workspace_controls(mut h)? }
     else if name == "workspace_create" { workspace_create_case(mut h)? }
     else if name == "workspace_move" { workspace_move_case(mut h)? }
+    else if name == "workspace_visual" { workspace_visual_case(mut h)? }
     else if name == "workspace_files" { workspace_files_case(mut h)? }
     else if name == "workspace_git" { workspace_git_case(mut h)? }
     else if name == "workspace_output" { workspace_output_case(mut h)? }

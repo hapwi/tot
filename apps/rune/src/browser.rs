@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 mod controls;
+mod inline_visual;
 mod device;
 mod device_channel;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -247,6 +248,7 @@ pub struct Browser {
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
+    inline: Option<inline_visual::Active>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     extension_runtime: extension_runtime::Client,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -384,6 +386,7 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
+            inline: None,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             extension_runtime: Default::default(),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -745,7 +748,7 @@ impl Browser {
             changed = true;
         }
         let background = self.tabs.iter().any(|tab| tab.binding.is_some());
-        if (visible || background) && self.engine.is_none() && !self.tabs.is_empty() {
+        if self.engine.is_none() && (self.inline.is_some() || ((visible || background) && !self.tabs.is_empty())) {
             match (capability(), &window, wake) {
                 (Capability::Unsupported(reason), ..) => {
                     changed |= self.error.as_ref() != Some(&reason);
@@ -777,6 +780,7 @@ impl Browser {
         if self.engine.as_ref().and_then(|e| e.chromium.as_ref()).is_some_and(|e| e.starting_extensions()) {
             return changed;
         }
+        changed |= self.mount_visual();
         for tab in &self.tabs {
             if !tab.blank() && !self.opened.contains(&tab.id) {
                 if let Some((_, html)) = &tab.artifact {

@@ -1,0 +1,82 @@
+namespace tot
+
+test "workspace private visuals bind local images and reject paths outside the checkout" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-visual", |dir: str| -> () {
+            let repo = "$dir/demo"
+            std.sys.Fs.make_dir_all(repo)?
+            let roots: Vec<str> = [std.sys.Fs.resolve(repo)?]
+            std.sys.write_text("$repo/icon 1.svg","<svg></svg>")?
+            std.sys.write_text("$dir/other.svg","<svg></svg>")?
+            let body = "<html><span>$repo/icon 1.svg</span><img src=\"$repo/icon%201.svg\"><style>p{background:url($repo/missing.png)}</style></html>"
+            let .Ok(out) = visual_images(body,roots.view_of()) else { assert false; return }
+            assert out.html.contains("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=") && out.html.contains("<span>$repo/icon 1.svg</span>")
+            assert out.missing.len()==1 && out.missing[0]=="$repo/missing.png"
+            assert visual_images("<img src=\"$dir/other.svg\">",roots.view_of()) is .Err
+            let vh = wh_json(r#"{"html":"<html><style>body{height:100dvh}</style></html>"}"#)?
+            assert visual_source(vh,roots.view_of()) is .Err
+            let bad = wh_json(r#"{"html":"<html></html>","path":"/bad.html"}"#)?
+            assert visual_source(bad,roots.view_of()) is .Err
+        })?
+    }
+}
+
+test "workspace private visuals measure a sandboxed page and render a single interactive attachment" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-visual", |dir: str| -> () { wh_case(dir,"workspace_visual")? })?
+    }
+}
+
+priv fn workspace_visual_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let path = "${h.repo}/test.html"
+    std.sys.write_text(path,r#"<!doctype html><html><body><div style="height:288px">Report</div>
+        <script>console.log('measured');console.info(innerWidth);fetch('https://example.invalid/').catch(()=>console.warn('offline'))</script></body></html>"#)?
+    let args = "{\"path\":${std.json.encode(path)},\"width\":390,\"appearance\":\"dark\"}"
+    // The isolated test host inherits only the system binary directories.
+    if resolve_codex_binary_with_path("chromium","","","/usr/bin:/bin")=="" &&
+       resolve_codex_binary_with_path("google-chrome","","","/usr/bin:/bin")=="" &&
+       resolve_codex_binary_with_path("chromium-browser","","","/usr/bin:/bin")=="" &&
+       resolve_codex_binary_with_path("google-chrome-stable","","","/usr/bin:/bin")=="" &&
+       executable_file("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")=="" &&
+       executable_file("/Applications/Chromium.app/Contents/MacOS/Chromium")=="" {
+        let result = wh_tool(mut h,"Check","tot_html_preview",args,false)?
+        assert (result.as_str() ?? "").contains("Chromium")
+        return
+    }
+    let preview = wh_tool(mut h,"Check","tot_html_preview",args,true)?
+    let messages = std.json.encode(member(preview,"consoleMessages"))
+    assert messages.contains("offline") && messages.contains("measured") && messages.contains("390")
+    assert member(preview,"contentHeight").as_i64()==.Some(288i64)
+    assert member(member(preview,"screenshot"),"width").as_i64()==.Some(390i64)
+    assert wh_events(h,"png")?.len()==1 && !std.json.encode(preview).contains("iVBOR")
+    assert first(h.tx,"SELECT count(*) FROM tot_html_visuals",[],"")?=="0"
+    let publish = "{\"path\":${std.json.encode(path)},\"title\":\"Report\",\"height\":288}"
+    wh_idle(h)?
+    let call = "{\"tool\":\"tot_html_render\",\"arguments\":$publish}"
+    let pair = "Show TOOL::{\"tool\":\"tot_html_render\",\"arguments\":$publish,\"then\":[$call]}"
+    let before = wh_events(h,"tool")?.len()
+    let _ = wh_call(h,"message","{\"id\":\"fixture-visual-retry\",\"text\":${std.json.encode(pair)},\"clientBrowser\":\"none\"}",0)?
+    let shown = wh_json(attr(wh_event(h,"tool",before)?,"text"))?
+    let retry = wh_json(attr(wh_event(h,"tool",before+1)?,"text"))?
+    assert shown==retry && first(h.tx,"SELECT count(*) FROM tot_html_visuals",[],"")?=="1"
+    wh_idle(h)?
+    let reference = member(shown,"htmlRender")
+    let id = attr(reference,"attachmentId")
+    assert id!="" && attr(reference,"title")=="Report" && member(reference,"heights").len()==3
+    let html = scalar(h.tx,"SELECT html FROM tot_html_visuals WHERE photo_id=?",id,"")?
+    assert html.contains("Report") && html.contains("connect-src 'none'") && !html.contains("ResizeObserver")
+    assert scalar(h.tx,r#"SELECT p.meta->>'$.htmlRender.attachmentId' FROM tot_photos p
+        JOIN orchestration_v2_projection_messages m USING(thread_id,message_id) WHERE p.id=? AND m.role='assistant'"#,id,"")?==id
+    let thread = scalar(h.tx,"SELECT thread_id FROM tot_photos WHERE id=?",id,"")?
+    assert conversation_attachment(h.tx,thread,id,"image")?!=""
+    assert conversation_page(h.tx,thread,"")?.contains(id)
+    let cmd = std.sys.command("curl")
+    for arg in ["-fsS","--max-time","5","--noproxy","*","-H","X-Tot-Request: 1","-H","Origin: ${h.origin}","${h.origin}/api/artifact?id=$id"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    let page = std.sys.run_bytes(cmd,65536)?
+    assert page.status is .Code { code: 0 } && page.stdout.to_str()?==html
+    let _ = wh_tool(mut h,"No missing images","tot_html_render",
+        r#"{"title":"Missing","html":"<html><img src='/nonexistent/file.jpg'></html>","height":123}"#,false)?
+}

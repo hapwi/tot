@@ -529,26 +529,30 @@ struct MessageAttachments: View {
         if !photos.isEmpty {
             VStack(alignment: trailingImages ? .trailing : .leading, spacing: 8) {
                 ForEach(photos) { photo in
-                    Button { preview = photo } label: {
-                        if compact || photo.isFile {
-                            Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
-                                .truncationMode(.middle)
-                                .padding(.horizontal, 10).frame(minHeight: 44)
-                                .background(theme.card, in: .rect(cornerRadius: 10))
-                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
-                        } else {
-                            AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, linkedImage: linkedImage)
-                                .frame(maxWidth: published ? 320 : 220)
-                                .frame(height: published ? 220 : 180)
-                                .background(theme.muted)
-                                .clipShape(.rect(cornerRadius: 14))
-                                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
-                                .contentShape(.rect(cornerRadius: 14))
+                    if published, !compact, let visual = photo.htmlRender, visual.attachmentId == photo.id {
+                        InlineHTMLVisual(reference: visual, storedArtifact: true)
+                    } else {
+                        Button { preview = photo } label: {
+                            if compact || photo.isFile {
+                                Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, 10).frame(minHeight: 44)
+                                    .background(theme.card, in: .rect(cornerRadius: 10))
+                                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
+                            } else {
+                                AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, linkedImage: linkedImage)
+                                    .frame(maxWidth: published ? 320 : 220)
+                                    .frame(height: published ? 220 : 180)
+                                    .background(theme.muted)
+                                    .clipShape(.rect(cornerRadius: 14))
+                                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
+                                    .contentShape(.rect(cornerRadius: 14))
+                            }
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open \(photo.name)")
+                        .accessibilityIdentifier("tot.attachment.\(photo.id)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(photo.name)")
-                    .accessibilityIdentifier("tot.attachment.\(photo.id)")
                 }
             }
             .frame(maxWidth: .infinity, alignment: trailingImages ? .trailing : .leading)

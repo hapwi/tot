@@ -133,6 +133,11 @@ priv fn run() needs { std.sys.Host }
                             if attr(result,"id") != "tool-$n" { continue }
                             let data = result.get("result")?
                             let output = attr(data.get("contentItems")?.at(0)?,"text")
+                            if data.get("contentItems")?.len()>1 {
+                                let image = data.get("contentItems")?.at(1)?
+                                assert attr(image,"type")=="inputImage" && attr(image,"imageUrl").starts_with("data:image/png;base64,iVBORw0KGgo")
+                                fixture_io.append(log,"{\"event\":\"png\",\"turn\":\"$turn\"}")?
+                            }
                             fixture_io.append(log,"{\"event\":\"tool\",\"turn\":\"$turn\",\"ok\":${data.get("success")?},\"text\":${std.json.encode(output)}}")?
                             if output.starts_with("{") {
                                 if std.json.decode<std.json.Value>(output)? is .Object { keys, values } {

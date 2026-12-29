@@ -154,7 +154,7 @@ struct State {
     tabs: HashMap<TabId, Arc<Tab>>,
     pages: HashMap<TabId, Page>,
     pending: HashMap<u64, (Instant, Reply)>,
-    artifacts: HashMap<u64, String>,
+    artifacts: HashMap<u64, PrivatePage>,
     rx: Receiver<Work>,
     status: EngineStatus,
     last_idle_check: Instant,
@@ -166,6 +166,7 @@ pub(crate) struct Engine {
     state: RefCell<State>,
     runtime: tokio::runtime::Runtime,
     shown: Cell<Option<TabId>>,
+    inline: Cell<Option<TabId>>,
     recording: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
     prompt_deadline: Cell<Option<rune::time::Instant>>,
@@ -251,6 +252,7 @@ impl Engine {
             tx,
             runtime,
             shown: Cell::new(None),
+            inline: Cell::new(None),
             recording: Cell::new(None),
             floating: Cell::new(None),
             prompt_deadline: Default::default(),
@@ -297,13 +299,21 @@ impl Engine {
             return;
         }
         let agent = super::bot_input(id);
+        let visual = html.is_some();
         let native = if let Some(html) = html {
-            let spec = PreviewSpec::Artifact {
-                artifact_id: uuid::Uuid::new_v4().to_string(),
-                path: "index.html".into(),
+            let page = match PrivatePage::new(&html) {
+                Ok(page) => page,
+                Err(_) => {
+                    self.out.post(Event::Notice("Couldn’t prepare a private visual.".into()));
+                    return;
+                }
+            };
+            let spec = PreviewSpec::Local {
+                root: page.0.to_string_lossy().into_owned(),
+                document: "index.html".into(),
             };
             let n = s.host.open_preview_tab("index.html", spec, false);
-            s.artifacts.insert(n, html);
+            s.artifacts.insert(n, page);
             n
         } else {
             s.host.open_tab_with_context(
@@ -318,7 +328,7 @@ impl Engine {
                 agent,
             )
         };
-        if agent
+        if (agent || visual)
             && let Some(old) = self
                 .shown
                 .get()
@@ -463,7 +473,7 @@ impl Engine {
         }), Reply::StoreClick(id, url, Instant::now()));
     }
     fn visible(&self, id: TabId) -> bool {
-        self.shown.get() == Some(id) || self.floating.get() == Some(id)
+        self.shown.get() == Some(id) || self.floating.get() == Some(id) || self.inline.get() == Some(id)
     }
     // Thaw before publishing visibility. The engine drops the Frozen marker
     // when a tab becomes visible, so reversing this order loses the wake.
@@ -531,7 +541,7 @@ impl Engine {
 
     fn visibility(&self, s: &mut State) {
         let mut ids = Vec::new();
-        for id in [self.shown.get(), self.floating.get()]
+        for id in [self.shown.get(), self.floating.get(), self.inline.get()]
             .into_iter()
             .flatten()
         {
@@ -551,6 +561,17 @@ impl Engine {
     pub(super) fn scheme(&self, dark: bool) {
         self.state.borrow().host.set_color_scheme(dark);
     }
+    // This frame belongs to chat. Showing it must not select or replace the
+    // user's active browser tab, including when the work area is open.
+    pub(crate) fn inline_size(&self, id: TabId, width: f32, height: f32) {
+        let mut s = self.state.borrow_mut();
+        let Some(n) = s.tabs.get(&id).map(|tab| tab.native) else { return };
+        if !s.artifacts.contains_key(&n) { return; }
+        let scale = self.parent.as_ref().and_then(|p| p.scale()).unwrap_or(1.).clamp(1., 2.) as f32;
+        s.host.embed_resize(n, width, height, scale);
+        if self.inline.replace(Some(id)) != Some(id) { self.visibility(&mut s); }
+    }
+
     pub(super) fn resize_float(&self, id: TabId, (w, h): (f32, f32), scale: f32) {
         if self.floating.get() == Some(id) {
             self.with_tab(id, |host, n| host.embed_resize(n, w, h, scale));
@@ -577,6 +598,7 @@ impl Engine {
                     s.artifacts.remove(&t.native);
                     s.host.close_tab(t.native);
                 }
+                if self.inline.get() == Some(id) { self.inline.set(None); }
                 if self.shown.get() == Some(id) {
                     self.shown.set(None);
                 }
@@ -1209,39 +1231,6 @@ impl Engine {
             if let Some(t) = tabs.values().find(|t| t.native == n) {
                 self.out.post(Event::CloseTab { id: t.id });
             }
-        }
-        for req in host.drain_preview_fetches() {
-            let responder = host.preview_responder().for_generation(req.engine_gen);
-            let id = req.req_id;
-            let Some(html) = artifacts
-                .get(&req.tab_id)
-                .filter(|_| req.path.trim_start_matches('/') == "index.html")
-            else {
-                responder.send_head(id, false, 404, String::new(), None, None);
-                continue;
-            };
-            let data = html.clone();
-            self.runtime.spawn_blocking(move || {
-                if !responder.send_head(
-                    id,
-                    true,
-                    200,
-                    "text/html".into(),
-                    Some(data.len() as u64),
-                    None,
-                ) {
-                    return;
-                }
-                let alive = std::sync::atomic::AtomicBool::new(true);
-                if req.method != "HEAD" {
-                    for chunk in data.as_bytes().chunks(32768) {
-                        if !responder.send_chunk(id, chunk.len(), STANDARD.encode(chunk), &alive) {
-                            return;
-                        }
-                    }
-                }
-                responder.send_end(id, true);
-            });
         }
         while let Some(req) = host.pop_download_save_request() {
             if !tabs
@@ -1904,4 +1893,85 @@ fn cef_managed_smoke() {
     "#, Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Scaled input");
     crate::browser::scaled_page_input(super::Engine { events, imp: None, chromium: Some(e) }, id);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the verified desktop Chromium engine"]
+fn cef_chat_visual_interaction() {
+    let root = std::path::PathBuf::from(std::env::var_os("TOT_BROWSER_TEST_ROOT").unwrap());
+    let dirs = || rune::dirs::AppDirs::rooted(root.clone(), "tot.visual");
+    prefetch_in(dirs());
+    let (send, _events) = mpsc::channel();
+    let e = Engine::new(None, Outbox { send, wake: Arc::new(|| {}) }, dirs()).unwrap();
+    let mut viewer = rune::Runtime::new((), |_, _| rune::el(), (420., 288.), rune::Env::new(true, 1.));
+    viewer.frame(0.);
+    e.connect_frames(Some(60.), || viewer.surface_waker());
+    let id = super::next_tab_id();
+    let artifact = crate::work_area_project::state::ProjectArtifact::new("Private chart".to_owned(),
+        r#"<button style="width:100px;height:64px" onclick="parent.postMessage('chosen','*')">Choose</button><script>onload=()=>requestAnimationFrame(()=>requestAnimationFrame(()=>parent.postMessage('ready','*')))</script>"#);
+    // Only the test shell receives this event, outside the opaque child.
+    let shell = artifact.html.replace("<iframe title=",
+        "<script>document.title='Shell';onmessage=e=>{if(e.data==='chosen')document.title='Selected';if(e.data==='ready')document.title='Ready'}</script><iframe title=");
+    e.send(Cmd::OpenArtifact { id, html: shell });
+    e.inline_size(id, 420., 288.);
+    let until = |title: &str| {
+        let start = Instant::now();
+        loop {
+            e.poll();
+            let state = e.state.borrow();
+            if state.pages.get(&id).is_some_and(|p| p.title == title && !p.loading) { break; }
+            assert!(start.elapsed() < Duration::from_secs(7), "waiting for {title}, {:?}, {:?}",
+                state.status, state.host.tabs().iter().map(|p| (&p.url, &p.title, &p.load_error, &p.refusal)).collect::<Vec<_>>());
+            drop(state);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until("Ready");
+    let page = e.state.borrow().artifacts.values().next().unwrap().0.clone();
+    let start = Instant::now();
+    while !e.surface(id).unwrap().latest().is_some_and(|frame| frame.size == [420, 288]) {
+        e.poll();
+        assert!(start.elapsed() < Duration::from_secs(7), "frame size {:?}", e.surface(id).unwrap().latest().map(|p| p.size));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    viewer.frame(1.);
+    assert_eq!(e.shown.get(), None);
+    assert!(e.visible(id) && e.surface(id).is_some());
+    e.input(id, Input::Focus);
+    e.input(id, Input::Move { x:32., y:28., mods:rune::Mods::default(), leave:false });
+    for up in [false, true] {
+        e.input(id, Input::Button { x: 32., y: 28., button: rune::PointerButton::Primary, up, clicks: 1,
+            mods: rune::Mods::default() });
+    }
+    until("Selected");
+    e.send(Cmd::Close { id });
+    assert!(!e.visible(id) && e.surface(id).is_none());
+    assert!(e.state.borrow().artifacts.is_empty());
+    assert!(!page.exists());
+}
+
+// A local preview grant is confined to one owner-only directory with one
+// document. Pass a relative name to the engine and keep the root out of
+// navigation history, address events and agent tabs.
+struct PrivatePage(std::path::PathBuf);
+
+impl PrivatePage {
+    fn new(html: &str) -> std::io::Result<Self> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = std::env::temp_dir().canonicalize()?.join(format!("tot-visual-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let page = Self(dir);
+        fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(page.0.join("index.html"))?.write_all(html.as_bytes())?;
+        Ok(page)
+    }
+}
+
+impl Drop for PrivatePage {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join("index.html"));
+        let _ = fs::remove_dir(&self.0);
+    }
 }

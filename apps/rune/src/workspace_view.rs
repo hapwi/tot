@@ -22,6 +22,7 @@ use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, i
 #[cfg(not(target_os = "ios"))]
 pub(crate) mod composer_dictation;
 mod composer_files;
+mod visual_card;
 mod composer_chrome;
 pub(crate) mod document_preview;
 pub(crate) mod composer_commands;

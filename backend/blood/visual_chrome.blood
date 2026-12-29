@@ -1,0 +1,103 @@
+namespace tot
+
+// Both clients embed the document in an opaque frame. Keep a policy inside
+// the document as well, since fetching it as bytes loses HTTP headers.
+priv const VISUAL_HEAD: str = r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'; connect-src 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--background:#fff;--foreground:#202124;--muted:#f0f2f5;--muted-foreground:#656970;--border:#d9dce0;--primary:#2563eb;--font-sans:system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--background:#1b1c1d;--foreground:#f2f3f4;--muted:#303234;--muted-foreground:#b2b5ba;--border:#494b50;--primary:#93b7ff}}
+html,body{margin:0;font-family:var(--font-sans);background:var(--background);color:var(--foreground)}img,video,svg{max-width:100%}
+</style>"#
+
+priv const VISUAL_PROBE: str = r#"<script>
+(()=>{
+  const messages=[],post=parent.postMessage.bind(parent),encode=JSON.stringify;
+  function log(level,items) {
+    if(messages.length>=32)return;
+    try{messages.push({level,text:items.map(x=>typeof x==='string'?x:encode(x)).join(' ').slice(0,500)})}catch{}
+  }
+  for(const [method,level] of Object.entries({log:'log',info:'info',warn:'warning',error:'error'}))
+    console[method]=(...args)=>log(level,args);
+  addEventListener('error',e=>log('error',[e.message||'Resource failed to load']),true);
+  addEventListener('unhandledrejection',e=>log('error',[String(e.reason)]));
+  addEventListener('securitypolicyviolation',e=>log('warning',['Blocked resource',e.violatedDirective]));
+  function measure(){
+    if(!document.body)return;
+    const box=document.body.getBoundingClientRect();
+    const height=Math.ceil(Math.max(1,box.bottom+(parseFloat(getComputedStyle(document.body).marginBottom)||0),
+      document.body.scrollHeight,document.documentElement.scrollHeight));
+    post({height,messages},'*');
+  }
+  addEventListener('load',()=>{measure();document.fonts.ready.then(measure);setTimeout(measure,450)});
+  new ResizeObserver(measure).observe(document.documentElement);
+})();
+</script>"#
+
+// Only the outer document is serialized. Drop the script after constructing
+// the blob so neither the input nor local images enter the tool transcript.
+priv const VISUAL_SHELL: str = r#"<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src blob:; base-uri 'none'; form-action 'none'">
+<style>*{margin:0;border:0}iframe{display:block}#report{display:none}</style><body><output id="report"></output>
+<script>
+(()=>{
+  const binary=atob('DOCUMENT'),bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  const url=URL.createObjectURL(new Blob([bytes],{type:'text/html;charset=UTF-8'}));
+  const frames=[],report=document.getElementById('report'),widths=WIDTHS,heights=[];
+  let consoleMessages=[];
+  addEventListener('message',event=>{
+    const i=frames.findIndex(f=>f.contentWindow===event.source),d=event.data;
+    if(i<0||!Number.isSafeInteger(d?.height)||d.height<=0||!Array.isArray(d.messages))return;
+    heights[i]=[widths[i],Math.min(d.height,100000)];
+    if(i===0)consoleMessages=d.messages.slice(0,32).filter(m=>m&&typeof m.text==='string'&&
+      ['log','info','warning','error'].includes(m.level)).map(m=>({text:m.text.slice(0,500),level:m.level}));
+    if(heights[0])report.textContent=encodeURIComponent(JSON.stringify({contentHeight:heights[0][1],consoleMessages,heights:heights.filter(Boolean)}));
+  });
+  for(const width of widths){
+    const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts');
+    f.width=String(width);f.height='HEIGHT';frames.push(f);f.src=url;document.body.append(f);
+  }
+  document.currentScript.remove();
+})();
+</script>"#
+
+priv fn visual_browser() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = std.sys.Env.var("TOT_CHROMIUM") ?? ""
+    if path!="" { return executable_file(path) }
+    for name in ["chromium","google-chrome-stable","chromium-browser","google-chrome",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/Applications/Chromium.app/Contents/MacOS/Chromium"] {
+        let found = resolve_codex_binary(name,"","")
+        if found!="" { return found }
+    }
+    ""
+}
+
+priv fn visual_pass(dir: str, binary: str, source: str, width: i64, height: i64, dark: bool, sizes: bool) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let measure = height==0
+    let frame = if measure { 1i64 } else { height }
+    let outer = if measure { 160i64 } else { height }
+    let widths = if measure && sizes { "[$width,390,520]" } else { "[$width]" }
+    let page = VISUAL_SHELL.replace("WIDTHS",widths).replace("HEIGHT","$frame").replace("DOCUMENT",source)
+    if (try std.sys.write_text("$dir/frame.html",page)) is .Err { return "" }
+    let args: Vec<str> = ["--headless","--no-first-run","--no-default-browser-check","--disable-extensions","--disable-component-update",
+        "--disable-background-networking","--disable-sync","--disable-dev-shm-usage","--disable-gpu","--disable-breakpad",
+        "--proxy-server=http://127.0.0.1:1","--proxy-bypass-list=<-loopback>","--host-resolver-rules=MAP * ~NOTFOUND",
+        "--disable-features=Translate,MediaRouter","--disable-quic","--force-device-scale-factor=1","--hide-scrollbars",
+        "--window-size=$width,$outer","--virtual-time-budget=650","--user-data-dir=$dir/profile"]
+    if dark { args.push("--force-dark-mode") }
+    if measure { args.push("--dump-dom") } else { args.push("--screenshot=$dir/page.png") }
+    args.push("file://${percent_encode(dir).replace("%2F","/")}/frame.html")
+    let env: Vec<(str,str)> = [("PATH","/usr/local/bin:/usr/bin:/bin"),("HOME",dir.clone()),("XDG_CONFIG_HOME",dir.clone()),
+        ("XDG_CACHE_HOME",dir.clone()),("TMPDIR",dir.clone()),("LANG","en_US.UTF-8")]
+    let result = run_tool(binary,args.view_of(),dir,.None,env.view_of(),10000000000,524288,false,false)
+    if result.code!=0 || result.timed_out { return "" }
+    if !measure { return "ok" }
+    let .Ok(report) = try std.text.split_once(result.out,"<output id=\"report\">") else { return "" }
+    let .Ok(payload) = try std.text.split_once(report.after,"</output>") else { return "" }
+    let info = ""
+    if (try std.enc.push_percent_decode(mut info,payload.before)) is .Err { return "" }
+    info
+}

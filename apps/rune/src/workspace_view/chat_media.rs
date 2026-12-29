@@ -50,7 +50,7 @@ pub(crate) struct Media {
     pub(super) pdf_window: Latest<(String, bool, Result<String, String>)>,
     thumbnail: Latest<(Attachment, Result<Image, String>)>,
     pending_thumbnail: Option<Attachment>,
-    html: Latest<(Page, Result<crate::work_area_project::state::ProjectArtifact, String>)>,
+    html: Latest<(Page, Option<String>, Result<crate::work_area_project::state::ProjectArtifact, String>)>,
     download: Latest<(Page, Result<(), String>)>,
 }
 
@@ -203,6 +203,17 @@ pub(crate) fn open_html_link(s: &mut State, url: &str) -> bool {
 }
 
 fn preview_html(s: &mut State, title: String, read: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    read_visual(s, title, None, read);
+}
+
+pub(super) fn activate_visual(s: &mut State, id: String, title: String, inline: bool) {
+    let client = s.work_area_state.client().clone();
+    let target = (inline && !s.embedded && crate::browser_engine::chromium_requested()).then(|| id.clone());
+    read_visual(s, title, target, move || client.artifact_document(&id));
+}
+
+fn read_visual(s: &mut State, title: String, target: Option<String>,
+    read: impl FnOnce() -> Result<String, String> + Send + 'static) {
     let page = s.page.clone();
     s.attachment_note = None;
     if let Some(wake) = &s.wake { s.media.html.set_waker(wake.clone()); }
@@ -211,7 +222,7 @@ fn preview_html(s: &mut State, title: String, read: impl FnOnce() -> Result<Stri
             if html.len() > 12 * 1024 * 1024 { return Err("This file exceeds the 12 MiB preview limit.".into()); }
             Ok(crate::work_area_project::state::ProjectArtifact::new(title, &html))
         });
-        (page, result)
+        (page, target, result)
     });
 }
 
@@ -300,9 +311,11 @@ pub(crate) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
-    if let Some((page, result)) = s.media.html.take() && page == s.page {
+    if let Some((page, target, result)) = s.media.html.take() && page == s.page {
         match result {
+            Ok(artifact) if target.is_some() => s.browser.open_visual(page, target.unwrap(), artifact.html),
             Ok(artifact) => {
+                s.browser.close_visual();
                 if !s.work_area { s.open_work_area(); }
                 s.work_area_state.show_browser();
                 s.browser.open_project_artifact(artifact.title, artifact.html);
@@ -444,7 +457,7 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
     if let Some(wake) = &s.wake { s.media.thumbnail.set_waker(wake.clone()); }
     s.media.pending_thumbnail = Some(item.clone());
     s.media.thumbnail.request(item, move |item| {
-        let width = if item.is_generated_image() { 768. } else { 352. };
+        let width = if item.visual().is_some() || item.is_generated_image() { 768. } else { 352. };
         let image = host.attachment_bytes(&item)
             .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, width));
         (item, image)

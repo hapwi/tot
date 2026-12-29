@@ -68,6 +68,8 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
         SELECT s.pos,s.earlier,json_object('position',s.pos,'workerOrder',s.ordinal,'visibility','local',
           'itemId',s.turn_item_id,'sourceThreadId',?1,'runId',s.run_id,'type',s.type,'status',s.status,
           'messageId',s.payload_json->>'messageId','createdBy',s.payload_json->>'createdBy',
+          'photos',json(coalesce((SELECT previews FROM tot_photo_sets p
+            WHERE p.thread_id=?1 AND p.message_id=s.payload_json->>'messageId' AND s.conversation),'[]')),
           'senderIdentity',CASE WHEN s.type='user_message' AND s.payload_json->>'createdBy'='agent'
             THEN json((SELECT identity FROM tot_worker_senders WHERE thread_id=?1
               AND parent_thread=s.payload_json->>'senderThreadId')) END,

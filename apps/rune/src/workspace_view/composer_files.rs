@@ -590,7 +590,9 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
     for (index, file) in files.iter().enumerate() {
         let name = if file.name.is_empty() { "Attachment" } else { file.name.as_str() };
         let tile_key = format!("{key}/file/{index}");
-        let tile = if file.is_image() {
+        let tile = if let Some(visual) = file.visual().filter(|_| !trailing) {
+            super::visual_card::visual_card(s, &tile_key, file, visual, width, c)
+        } else if file.is_image() {
             let thumbnail = s.media.thumbnail(file);
             let dimensions = file.image_dimensions.filter(|d| d.width > 0 && d.height > 0)
                 .map(|d| (d.width as f32, d.height as f32))

@@ -14,7 +14,7 @@ fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
     if role=="m" || role=="l" || role=="w" {
         for tool in ["tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
         "tot_submit_output","tot_worktree_status","tot_worktree_list","tot_attachment_prepare_upload",
-        "tot_attachment_discard","tot_thread_send_attachments"] { expected.push(tool.clone()) }
+        "tot_attachment_discard","tot_thread_send_attachments","tot_html_preview","tot_html_render"] { expected.push(tool.clone()) }
     }
     if (role=="w") && full {
         for tool in ["tot_worktree_handoff"] { expected.push(tool.clone()) }
