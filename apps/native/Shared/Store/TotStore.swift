@@ -1343,18 +1343,40 @@ final class TotStore {
         networkPath = nil
     }
 
+    private func endSession() {
+        stopWatchingNetwork()
+        streamID = nil; connectionTask?.cancel(); connectionTask = nil
+        streamReceiving = false; streamBackingOff = false
+        refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+        refreshNeeded = false; refreshRevision = nil
+        projectionNeeded = false; saveAfterProjection = false
+        api?.forgetProjectFolders()
+        limits?.close(forget: true)
+        api?.close(); api = nil
+        if let record = connection {
+            WorkerThreadCache.forgetHost(record.instanceId)
+            try? ConversationSnapshot.remove(record.instanceId)
+            Task { await AvatarImageCache.shared.clear(record) }
+        }
+        state = nil; older = []; cursor = nil; live = LiveThread()
+        optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
+        workByID = [:]; resetPersonas(); rebuildActivity(); rebuildConversation()
+    }
+
+    private func requirePairing(_ error: Error, from client: BackendClient) {
+        guard client === api, (error as? TotError)?.requiresPairing == true else { return }
+        draft.parkSubmission()
+        persist(immediately: true)
+        phase = "Pairing required"
+        endSession()
+        self.error = error.localizedDescription
+    }
+
     func disconnect() {
         do {
-            if let record = connection {
-                try? ConversationSnapshot.remove(record.instanceId)
-                Task { await AvatarImageCache.shared.clear(record) }
-            }
-            limits?.close(forget: true)
             try CredentialVault.remove()
-            stopWatchingNetwork()
-            streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
-            state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; resetPersonas(); rebuildActivity(); rebuildConversation()
+            endSession()
+            connection = nil; draft = ComposerState(); phase = "Disconnected"
         } catch { self.error = error.localizedDescription }
     }
 
@@ -1516,10 +1538,7 @@ final class TotStore {
             catch {
                 guard !Task.isCancelled, self.api === api, streamID == id else { return }
                 if (error as? TotError)?.requiresPairing == true {
-                    if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
-                    api.forgetProjectFolders()
-                    stopWatchingNetwork()
-                    retireConversationSocket(); limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
+                    requirePairing(error, from: api)
                     return
                 }
                 streamReceiving = false
@@ -1589,7 +1608,9 @@ final class TotStore {
         let request = stateReads.begin()
         let query = api.record.fullControl ? "&native=1" : ""
         let restoringUpdateID = restoringHostUpdate ? hostUpdateTracker.current?.id : nil
-        let payload = try await api.getData("/api/state?messages=\(Self.recentMessageCount)" + query)
+        let payload: Data
+        do { payload = try await api.getData("/api/state?messages=\(Self.recentMessageCount)" + query) }
+        catch { requirePairing(error, from: api); throw error }
         let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
         guard (forFlightDrawer ? phoneFlightStateAPI : self.api) === api,
@@ -1840,7 +1861,7 @@ final class TotStore {
             self.cursor = page.cursor
             return nil
         } catch is CancellationError { return nil }
-          catch { return error.localizedDescription }
+          catch { requirePairing(error, from: api); return error.localizedDescription }
     }
 
     private func loadNativeHistory(_ cursor: String?, channel: ConversationSocket?, feed: ConversationProjection?) async -> String? {
@@ -2018,15 +2039,8 @@ final class TotStore {
             ConversationSnapshot.SpeakerIdentity(id: $0.id, name: $0.name, icon: $0.icon,
                                                  color: $0.color.rawValue, version: $0.updatedAt, projectId: $0.projectId)
         }
-        if immediately {
-            try? ConversationSnapshot.save(payload, instance: instance, messages: recent, order: order,
-                                           speakerDevice: connection.deviceId, speakers: speakers)
-        } else {
-            Task {
-                try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent, order: order,
-                                                                 speakerDevice: connection.deviceId, speakers: speakers)
-            }
-        }
+        try? ConversationSnapshot.save(payload, instance: instance, messages: recent, order: order,
+                                       speakerDevice: connection.deviceId, speakers: speakers, immediately: immediately)
     }
 
     private func retireConversationSocket(keepMessages: Bool = false) {
@@ -2236,9 +2250,9 @@ final class TotStore {
         } catch {
             guard current() else { return }
             markMainSendUnconfirmed(message.id)
-            if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
             startingTurns.remove(message.id)
             outgoingDraft.parkSubmission(needsAttachment: needsAttachment || (error as? TotError)?.expiredAttachment == true)
+            if (error as? TotError)?.requiresPairing == true { requirePairing(error, from: api); return }
             persist(immediately: true)
             scheduleRefresh()
         }

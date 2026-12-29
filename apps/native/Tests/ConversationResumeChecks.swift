@@ -26,6 +26,26 @@ import Foundation
                         created_at: "2026-12-01T00:00:00Z", position: pos, photos: nil)
         }
         let one = row("one", 1), two = row("two", 2), three = row("three", 3)
+        // Queued saves must finish before a disconnect removes the reading copy.
+        let instance = UUID().uuidString
+        let workerKey = instance + ":env:worker"
+        let otherKey = UUID().uuidString + ":env:worker"
+        let entry = WorkerThreadCache.Entry(items: [], page: nil, before: nil, after: nil)
+        WorkerThreadCache.store(entry, key: workerKey)
+        WorkerThreadCache.store(entry, key: otherKey, persist: false)
+        let data = try JSONSerialization.data(withJSONObject: ["instanceId": instance, "preferences": [:]] as [String: Any])
+        try ConversationSnapshot.save(data, instance: instance, messages: [one], immediately: false)
+        try ConversationSnapshot.save(data, instance: instance, messages: [two])
+        let saved = try ConversationSnapshot.load(instance)!
+        let savedState = try JSONDecoder().decode(BackendState.self, from: saved.payload)
+        precondition(savedState.messages.first?.id == "two")
+        try ConversationSnapshot.save(data, instance: instance, messages: [three], immediately: false)
+        WorkerThreadCache.forgetHost(instance)
+        try ConversationSnapshot.remove(instance)
+        let removed = try ConversationSnapshot.load(instance)
+        let worker = await WorkerThreadCache.restore(workerKey)
+        precondition(removed == nil && worker == nil && WorkerThreadCache.entry(otherKey) != nil)
+        WorkerThreadCache.forget(otherKey)
         var reads = ConversationReadOrder()
         let beforeSend = reads.begin(), afterSend = reads.begin()
         precondition(reads.accept(afterSend, revision: nil, current: nil))

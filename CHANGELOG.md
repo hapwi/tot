@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Disconnecting an iPhone or losing access clears that host’s conversation and worker history, including delayed saves. A revoked connection keeps its unsent draft for re-pairing.
+
 - Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
 
 - Correcting a host clock backward no longer strands accepted work. Delayed retries keep their wait, and active work keeps its original owner.
