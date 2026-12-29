@@ -64,6 +64,7 @@ struct NativeReview: View {
     @State private var filter = Filter.review
     @State private var queue: Queue?
     @State private var error: String?
+    @State private var readID: UUID?
 
     var body: some View {
         let visible = queue?.items.filter { filter.statuses.contains($0.status) } ?? []
@@ -110,7 +111,7 @@ struct NativeReview: View {
         .navigationDestination(for: PhonePullRequest.Reference.self) { ref in
             ReviewDetail(api: api, ref: ref)
         }
-        .refreshable { await refresh() }
+        .refreshable { await refresh(manual: true) }
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
@@ -120,12 +121,16 @@ struct NativeReview: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(manual: Bool = false) async {
+        guard manual || readID == nil else { return }
+        let ticket = UUID()
+        readID = ticket
+        defer { if readID == ticket { readID = nil } }
         do {
-            let result: Queue = try await api.postResult("/api/review", ["action":"list"])
-            guard !Task.isCancelled else { return }
+            let result: Queue = try await api.postResult("/api/review", ["action":"list", "refresh":manual])
+            guard !Task.isCancelled, readID == ticket else { return }
             queue = result
             error = nil
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { if !Task.isCancelled, readID == ticket { self.error = error.localizedDescription } }
     }
 }

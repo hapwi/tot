@@ -257,6 +257,7 @@ enum Done {
 pub(crate) struct Panel {
     pub(crate) startup_events: Vec<PullEvent>,
     queue: Option<Queue>,
+    pending_by_project: HashMap<String, PendingReviews>,
     spinner_slots: HashMap<String, SpinnerSlot>,
     loaded_at: Option<Instant>,
     chat_pr_at: Option<Instant>,
@@ -267,6 +268,7 @@ pub(crate) struct Panel {
     pub(crate) filter: Filter,
     pub(crate) selected: Option<String>,
     detail: Option<Detail>,
+    detail_target: Option<PrRef>,
     detail_error: Option<String>,
     detail_job: Latest<Result<Detail, String>>,
     compose: Option<Compose>,
@@ -281,6 +283,11 @@ pub(crate) struct Panel {
     body_open: bool,
 }
 
+struct PendingReviews {
+    first: usize,
+    count: usize,
+}
+
 // Host updates land without layout animation. Drive just the badge's trailing space
 // from the activity clock so background changes don't animate the whole sidebar.
 struct SpinnerSlot {
@@ -293,10 +300,13 @@ pub(crate) fn tick_badges(s: &mut State, now: f64) -> bool {
     let animate = s.activity.motion_allowed(s.surfaces.motion_enabled());
     let mut moving = false;
     let panel = &mut s.review;
-    for item in panel.queue.iter().flat_map(|q| &q.items).filter(|item| Filter::ToReview.matches(&item.status)) {
-        let id = &item.pr.project_id;
-        let Some(project) = s.catalog.project_bots.iter().find(|p| p.project_id.as_ref() == Some(id)) else { continue };
-        if project.pinned { continue; }
+    if panel.pending_by_project.is_empty() {
+        panel.spinner_slots.clear();
+        return false;
+    }
+    for project in &s.catalog.project_bots {
+        let Some(id) = project.project_id.as_ref() else { continue };
+        if project.pinned || !panel.pending_by_project.contains_key(id) { continue; }
         let working = activity::channel_sidebar_status(project, &s.decisions) == Some("Working");
         let target = if working { 1. } else { 0. };
         let Some(slot) = panel.spinner_slots.get_mut(id) else {
@@ -329,16 +339,26 @@ impl Panel {
         t * t * (3. - 2. * t)
     }
 
-    pub(super) fn pending<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a Item> {
-        self.queue.iter().flat_map(|queue| &queue.items).filter(move |item| {
-            Filter::ToReview.matches(&item.status) && project.is_none_or(|id| id == item.pr.project_id)
-        })
+    // Keep per-frame project lookups independent of the number of reviews.
+    // Only the list and detail replies can change a row’s review status.
+    fn index_pending(&mut self) {
+        self.pending_by_project.clear();
+        let Some(queue) = &self.queue else { return };
+        for (index, item) in queue.items.iter().enumerate() {
+            if Filter::ToReview.matches(&item.status) {
+                self.pending_by_project.entry(item.pr.project_id.clone())
+                    .or_insert(PendingReviews { first: index, count: 0 }).count += 1;
+            }
+        }
+    }
+
+    fn pending_project(&self, project: &str) -> Option<(&Item, usize)> {
+        let pending = self.pending_by_project.get(project)?;
+        Some((self.queue.as_ref()?.items.get(pending.first)?, pending.count))
     }
 
     pub(super) fn project_summary(&self, project: &str) -> Option<(usize, String)> {
-        let mut pending = self.pending(Some(project));
-        let first = pending.next()?;
-        let count = 1 + pending.count();
+        let (first, count) = self.pending_project(project)?;
         let hint = if count == 1 {
             format!("Pull request #{} awaiting review — {}", first.pr.number, first.title)
         } else {
@@ -370,6 +390,8 @@ impl Panel {
 
     fn deselect(&mut self) {
         self.selected = None;
+        self.detail_job.cancel();
+        self.detail_target = None;
         self.detail = None;
         self.detail_error = None;
         self.compose = None;
@@ -381,6 +403,7 @@ impl Panel {
     #[cfg(test)]
     pub(crate) fn load_for_test(&mut self, queue: Value, detail: Option<Value>) {
         self.queue = Some(serde_json::from_value(queue).unwrap());
+        self.index_pending();
         let at = Instant::now();
         self.loaded_at = Some(at);
         self.chat_pr_at = Some(at);
@@ -399,19 +422,22 @@ impl Panel {
 
 fn client(s: &State) -> crate::desktop_surfaces::DesktopClient { s.surfaces.client.clone() }
 
-fn refresh(s: &mut State) {
+fn refresh(s: &mut State) { request_list(s, true); }
+
+fn request_list(s: &mut State, manual: bool) {
     if s.review.list_job.is_pending() { return; }
     let client = client(s);
     if let Some(wake) = &s.wake { s.review.list_job.set_waker(wake.clone()); }
     s.review.loaded_at = Some(Instant::now());
     s.review.activity_at = s.review.loaded_at;
     s.review.activity_job.cancel();
-    s.review.list_job.request((), move |_| client.review::<Queue>(json!({"action": "list"})));
+    s.review.list_job.request((), move |_| client.review::<Queue>(json!({"action": "list", "refresh": manual})));
 }
 
 fn load_detail(s: &mut State, pr: PrRef) {
     let client = client(s);
     if let Some(wake) = &s.wake { s.review.detail_job.set_waker(wake.clone()); }
+    s.review.detail_target = Some(pr.clone());
     s.review.detail_error = None;
     s.review.detail_job.request((), move |_| client.review::<Detail>(json!({"action": "read", "ref": pr})));
 }
@@ -435,6 +461,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 s.review.list_error = None;
                 s.review.startup_events.clear();
                 s.review.queue = Some(queue);
+                s.review.index_pending();
                 s.review.chat_pr_at = s.review.loaded_at;
             }
             Err(error) => {
@@ -450,6 +477,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 if let Some(queue) = &mut s.review.queue
                     && let Some(item) = queue.items.iter_mut().find(|i| i.key == detail.item.key) {
                     *item = detail.item.clone();
+                    s.review.index_pending();
                 }
                 s.review.detail = Some(detail);
             }
@@ -521,7 +549,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     let due = if s.show_review { REFRESH_OPEN } else { REFRESH_CLOSED };
     if s.catalog_loaded && s.surfaces.client.scopes().can_read
         && s.review.loaded_at.is_none_or(|at| at.elapsed() >= due) {
-        refresh(s);
+        request_list(s, false);
     } else if s.catalog_loaded && s.surfaces.client.scopes().can_read
         && s.review.queue.is_some() && !s.review.list_job.is_pending() && !s.review.activity_job.is_pending()
         && s.review.activity_at.is_some_and(|at| at.elapsed() >= REFRESH_ACTIVITY) {
@@ -768,11 +796,9 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
 }
 
 pub(super) fn open_project_pulls(s: &mut State, project_id: &str, title: &str, tx: &mut Tx) {
-    let single = {
-        let mut pending = s.review.pending(Some(project_id));
-        pending.next().filter(|_| pending.next().is_none())
-            .map(|item| (item.key.clone(), item.pr.clone()))
-    };
+    let single = s.review.pending_project(project_id)
+        .filter(|(_, count)| *count == 1)
+        .map(|(item, _)| (item.key.clone(), item.pr.clone()));
     if s.embedded {
         if let Some((key, pr)) = single {
             s.open_review();
@@ -840,7 +866,7 @@ fn list_view(s: &State, c: &Colors) -> El {
     if panel.list_job.is_pending() {
         top = top.child(activity::working_glyph(&s.activity, 12., 13., "Refreshing"));
     }
-    top = top.child(icon_button("review-refresh", "Refresh", &crate::hugeicons::REFRESH, c).on_press(|s: &mut State| refresh(s)));
+    top = top.child(icon_button("review-refresh", "Refresh", &crate::hugeicons::REFRESH, c).disabled(panel.list_job.is_pending()).on_press(refresh));
     let mut body = col().w_full().px(8.).pb(16.).gap(12.);
     match &panel.queue {
         None if panel.list_error.is_some() => {
@@ -1281,7 +1307,14 @@ pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     } else if panel.selected.is_some() {
         Some(col().w_full().h_full().center()
             .child(match &panel.detail_error {
-                Some(error) => label(error, META, c.error).wrap().max_w(420.).role("alert"),
+                Some(error) => col().max_w(420.).px(16.).gap(12.).items_center()
+                    .child(label(error, META, c.error).wrap().role("alert"))
+                    .child(button_el("review-detail-retry", "Retry", None, Look::Secondary, true, c)
+                        .on_press(|s: &mut State| {
+                            if let Some(pr) = s.review.detail_target.clone() { load_detail(s, pr); }
+                        }))
+                    .child(button_el("review-back-to-list", "Back to list", None, Look::Secondary, true, c)
+                        .on_press(|s: &mut State| s.review.deselect())),
                 None => activity::working_glyph(&s.activity, 12., 13., "Loading"),
             }))
     } else { None };
@@ -1490,6 +1523,33 @@ mod tests {
         }
         press(&mut rt, "review-open-first");
         assert_eq!(rt.state.review.selected.as_deref(), Some("github.com/me/app#1"));
+    }
+
+    #[test]
+    fn review_badges_follow_status_changes_and_narrow_load_errors_have_an_exit() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog_loaded = true;
+        s.show_review = true;
+        s.review.load_for_test(json!({"items": [
+            item(1, "needs-review", "App"), item(2, "updated", "App")
+        ]}), None);
+        assert_eq!(s.review.project_summary("p1").unwrap().0, 2);
+        s.review.queue.as_mut().unwrap().items[0].status = "closed".into();
+        s.review.index_pending();
+        let (count, title) = s.review.project_summary("p1").unwrap();
+        assert_eq!(count, 1);
+        assert!(title.contains("#2"));
+        let (pending, _) = s.review.pending_project("p1").unwrap();
+        s.review.detail_target = Some(pending.pr.clone());
+        s.review.selected = Some("github.com/me/app#2".into());
+        s.review.detail_error = Some("Host unavailable".into());
+        let mut rt = Runtime::new(s, view, (390., 740.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "review-detail-retry").is_some());
+        press(&mut rt, "review-back-to-list");
+        settle(&mut rt);
+        assert!(rt.state.review.selected.is_none() && rt.state.review.detail_target.is_none());
+        assert!(find(&rt, "review/github.com/me/app#2").is_some());
     }
 
     #[test]

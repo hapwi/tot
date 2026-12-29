@@ -157,7 +157,10 @@ fn review_http(host: Tx, execution: u64, req: http.Request) -> http.Response
     if env=="" { return denied(400,"Tot Chat is not connected yet.") }
     let data = try {
         if action=="list" {
-            refresh_reviews(host,local_projects(host,tx,"")?,55000)?
+            // An explicit refresh asks for new observations. Passive clients
+            // share the recent copy with the background reader.
+            let age = if flag(input.to_value(),"refresh") { 0i64 } else { 55000i64 }
+            refresh_reviews(host,local_projects(host,tx,"")?,age)?
             review_list(host,tx,env)?
         } else if action=="activity" { review_activity(host,tx,env)? } else {
             let ref = first(host,r#"SELECT CASE WHEN json_type(?1,'$.ref.projectId')='text' AND json_type(?1,'$.ref.repository')='text' AND json_type(?1,'$.ref.number')='integer'
