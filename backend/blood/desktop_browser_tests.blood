@@ -84,7 +84,7 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
             binding: "binding", model: "offline", native: "", cwd: "/chat", effort: "", mode: "full-access",
             interaction: "default", text: "request" }
         let tools = provider_browser_tools(host,host,plan,r#"[{"name":"existing"}]"#)?
-        assert scalar(host,"SELECT json_array_length(?)",tools,"")?=="15"
+        assert scalar(host,"SELECT json_array_length(?)",tools,"")?=="17"
         assert tools.contains("tot_browser_request_sign_in") && tools.contains("existing")
         let before = live_changes(host)?
         assert browser_arguments(host,"open",r#"{"url":"https://example.invalid"}"#)?
@@ -126,6 +126,13 @@ test "Rune preview controls validate complete shapes before dispatch" {
         defer { let _ = SQLite.close(db) }
         let h = Tx { db }
         for (op,args) in [
+            ("act",r#"{"tabId":"a","action":"type","locator":"aria-ref=e1","text":"hello","clear":true}"#),
+            ("act",r#"{"tabId":"a","action":"select","locator":"aria-ref=e3","values":["one","two"]}"#),
+            ("act",r#"{"tabId":"a","action":"upload","paths":[]}"#),
+            ("act",r#"{"tabId":"a","action":"click","x":40,"y":20,"clickCount":3,"button":"right"}"#),
+            ("act",r#"{"tabId":"a","action":"drag","source":"aria-ref=e11","target":"aria-ref=e12"}"#),
+            ("act",r#"{"tabId":"a","action":"press","key":"Tab","modifiers":["Shift"]}"#),
+            ("list",r#"{"cursor":0,"limit":50}"#),
             ("wait_for",r#"{"tabId":"a","locator":"aria-ref=r5","text":"Start","urlIncludes":"home","timeoutMs":250}"#),
             ("resize",r#"{"tabId":"a","mode":"freeform","width":1024,"height":768}"#),
             ("resize",r#"{"tabId":"a","mode":"preset","preset":"pixel-7","orientation":"landscape"}"#),
@@ -136,6 +143,11 @@ test "Rune preview controls validate complete shapes before dispatch" {
             ("recording_start",r#"{"tabId":"a"}"#),("recording_stop",r#"{"tabId":"a"}"#)
         ] { assert browser_arguments(h,op,args)? }
         for (op,args) in [
+            ("act",r#"{"tabId":"a","action":"upload","paths":["../private"]}"#),
+            ("act",r#"{"tabId":"a","action":"hover","x":4}"#),
+            ("act",r#"{"tabId":"a","action":"click","x":4,"y":3,"clickCount":4}"#),
+            ("act",r#"{"tabId":"a","action":"press","key":"Tab","paths":[]}"#),
+            ("act",r#"{"tabId":"a","action":"type","locator":"script","text":"bad"}"#),
             ("wait_for",r#"{"tabId":"a"}"#),("wait_for",r#"{"tabId":"a","text":"x","timeoutMs":30001}"#),
             ("wait_for",r#"{"tabId":"a","locator":"x","selector":"y"}"#),
             ("resize",r#"{"tabId":"a","mode":"freeform","width":3840,"height":3840}"#),
@@ -162,9 +174,10 @@ fn preview_control_roundtrip(h: Tx, now: i64, id: str, op: str, args: str, data:
     desktop_provider_tick(h,h,now)?
     let msg = scalar(local,"SELECT body FROM desktop_outbox WHERE body->>'requestId'=?",id,"")?
     assert msg!=""
-    assert scalar(h,"SELECT ?->>'action'",msg,"")?==op
+    let name = if op=="act" { scalar(h,"SELECT ?->>'action'",args,"")? } else { op.clone() }
+    assert scalar(h,"SELECT ?->>'action'",msg,"")?==name
     assert scalar(h,"SELECT ?->>'controlRevision'",msg,"")?=="1"
-    assert scalar(h,"SELECT ?->'input'",msg,"")?==args
+    assert scalar(h,"SELECT ?->'input'",msg,"")?==scalar(h,"SELECT json_remove(?,'$.action')",args,"")?
     let event = first(h,r#"SELECT json_object('type','managed-tabs','requestId',?1,'result',
         json_object('status','acted','data',json_set(?2,'$.tabId','tab','$.url','https://local.invalid/ok?secret',
         '$.privateValue','secret','$.visibleText','secret','$.tokens','secret')))"#,[id.clone(),data.clone()],"")?
@@ -181,6 +194,16 @@ fn preview_controls(h: Tx, now: i64)
     let pending = preview_control_roundtrip(h,now,"ask","status","{}",
         r#"{"dialog":{"dialogId":"9","kind":"confirm","message":"secret","defaultValue":"secret","ready":true}}"#)?
     assert pending.contains("confirm") && pending.contains("dialogId")
+    let tabs = desktop_start_call(h,"l","client","t","list",r#"{"limit":1}"#)?
+    assert scalar(h,"SELECT ?->>'$.sessions[0].canAutomate'",tabs,"")?=="1" && !tabs.contains("secret")
+    assert scalar(h,"SELECT ?->>'$.sessions[0].url'",tabs,"")?=="https://local.invalid/ok"
+    let none = desktop_start_call(h,"l","client","other","list","{}")?
+    assert scalar(h,"SELECT json_array_length(?,'$.sessions')",none,"")?=="0"
+    let action = r#"{"action":"select","locator":"aria-ref=e3","values":["Blue"]}"#
+    assert desktop_start_call(h,"stale","client","t","act",scalar(h,"SELECT json_set(?,'$.tabId','tab')",action,"")?)?==""
+    run_sql(local,"UPDATE desktop_owned SET observed=1 WHERE tab='tab'",[])?
+    let result = preview_control_roundtrip(h,now,"choose","act",action,r#"{"selected":["blue"]}"#)?
+    assert result.contains("blue") && first(local,"SELECT 1 FROM desktop_owned WHERE observed IS NOT NULL",[],"")?==""
     assert preview_control_roundtrip(h,now,"answer","dialog",r#"{"dialogId":"9","accept":true}"#,r#"{"answered":true}"#)?.contains("answered")
     assert preview_control_roundtrip(h,now,"size","resize",r#"{"mode":"preset","preset":"phone"}"#,
         r#"{"viewport":{"width":390,"height":844,"extra":"secret"}}"#)?.contains("390")

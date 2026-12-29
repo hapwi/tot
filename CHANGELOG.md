@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Find the browser tabs a conversation can control. Tot can hover, drag, select options, use keyboard shortcuts and scroll individual panels. Chromium asks you to choose any files before it sends them.
 - Ask Tot to clone a repository, find branches and their checkout paths, or continue a shared assignment in a new worktree. Local edits stay in the original folder.
 - Start independent conversations in a project, keep separate drafts on desktop and iPhone, and find, rename or group threads. You can change the model without changing access.
 - Ask Tot to read, edit, reorder, cancel or send a queued message now. Edits keep the attachments. Cancel an assignment with its follow-ups and watches, or force stop a stuck run after Stop.

@@ -143,6 +143,8 @@ fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<Idle
 mod extensions;
 #[path = "chromium/prompts.rs"]
 pub(crate) mod prompts;
+#[path = "chromium/actions.rs"]
+mod actions;
 #[path = "chromium/menus.rs"]
 pub(crate) mod menus;
 
@@ -674,7 +676,7 @@ impl Engine {
                             // selecting the tab or taking keyboard focus from the user.
                             let _ = tx.send(Work::AgentActive(id, true));
                             let result = tokio::time::timeout(
-                                Duration::from_secs(7),
+                                Duration::from_millis(action.budget() + 1000),
                                 browse(tab.clone(), action, &url),
                             )
                             .await
@@ -1333,6 +1335,7 @@ impl Drop for Engine {
 }
 async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     let started = tokio::time::Instant::now();
+    let budget = action.budget();
     let (kind, mut args, scope) = action.browse_input();
     {
         let mut state = tab.state.lock().unwrap();
@@ -1347,6 +1350,7 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     };
     let wants_image = args["includeImage"] == true;
     let options = args.as_object_mut().unwrap();
+    actions::normalize(kind, options)?;
     if let Some(locator) = options
         .remove("locator")
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -1384,7 +1388,7 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
             return Ok(json!({"matched":matched,"url":url}));
         }
     }
-    let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(4800).clamp(1, 4800);
+    let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(budget).clamp(1, 30_000);
     for ignored in ["clear", "includeImage", "confirm"] {
         options.remove(ignored);
     }
@@ -1406,12 +1410,13 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
                 .map(|tool| (tool.spec().name, tool))
                 .collect()
         });
+    let ctx = ToolContext { browser: tab.clone(), file_roots: vec![] };
+    if kind == "upload" { return actions::upload(&tab, url, ctx, args).await; }
+    if matches!(kind, "type" | "press") && !actions::can_enter(&ctx, tab.id, &args, url, timeout).await {
+        return Ok(json!({"browserError":"Use a visible, non-private field in the current document."}));
+    }
     let tool = TOOLS.get(name)
         .ok_or_else(|| anyhow::anyhow!("Unsupported managed browser action"))?;
-    let ctx = ToolContext {
-        browser: tab.clone(),
-        file_roots: vec![],
-    };
     if kind == "snapshot" {
         // A slow accessibility walk (or a frame detaching during a redirect) must
         // not consume the budget for independent reads or a requested screenshot.
@@ -1727,6 +1732,41 @@ fn cef_managed_smoke() {
     until(3, &|| e.state.borrow().pages[&id].title == "search result");
     assert_eq!(action("wait_for", json!({"urlIncludes":"127.0.0.1"}))["matched"], true);
     assert_eq!(action("wait_for", json!({"urlIncludes":"wrong/path","text":"Seattle"}))["matched"], false);
+    e.script(id, r##"
+        const examples = document.createElement("section");
+        examples.innerHTML = '<select aria-label="Shade" id="shade"><option>Red</option><option value="b">Blue</option></select>' +
+            '<input type="password" id="private"><button draggable="true">Drag item</button>' +
+            '<button id="target" style="margin-left:110px">Drop here</button>';
+        document.body.prepend(examples);
+        const target = document.querySelector("#target");
+        target.addEventListener("mouseover", () => document.title = "Hovered", { once: true });
+        target.ondblclick = () => document.title = "Double";
+        target.ondragover = e => e.preventDefault();
+        target.ondrop = e => { e.preventDefault(); document.title = "Dropped"; };
+        target.onkeydown = e => { if (e.ctrlKey && e.key === "Enter") document.title = "Pressed" };
+        document.title = "Inputs ready";
+    "##, Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Inputs ready");
+    assert!(action("type", json!({"selector":"#private","text":"blocked"}))["browserError"].is_string());
+    let result = action("select", json!({"selector":"#shade","values":["Blue"]}));
+    assert_eq!(result["selected"], json!(["b"]));
+    let snap = action("snapshot", json!({}));
+    let locator = |label: &str| {
+        let line = snap["accessibilityTree"].as_str().unwrap().lines()
+            .find(|s| s.contains(label) && s.contains("ref=")).unwrap();
+        let id = line.split_once("ref=").unwrap().1.split(|c: char| !c.is_alphanumeric()).next().unwrap();
+        format!("aria-ref={id}")
+    };
+    let target = locator("Drop here");
+    action("hover", json!({"locator":target}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Hovered");
+    action("click", json!({"locator":target,"clickCount":2}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Double");
+    action("press", json!({"key":"Enter","modifiers":["Control"]}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Pressed");
+    let dragged = action("drag", json!({"source":locator("Drag item"), "target":target}));
+    assert!(dragged["browserError"].is_null(), "{dragged}");
+    until(5, &|| e.state.borrow().pages[&id].title == "Dropped");
     action("scroll", json!({"deltaY":400}));
     show(680);
     until(5, &|| e.surface(id).unwrap().latest().is_some());

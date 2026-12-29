@@ -24,6 +24,7 @@ priv fn desktop_start_call(host: Tx, id: str, client: str, thread: str, op: str,
     let channel = scalar(session_store(host)?,"SELECT channel FROM desktop_clients WHERE id=? AND channel IS NOT NULL",client,"")?
     if channel=="" { return "" }
     let tab = scalar(host,"SELECT coalesce(?->>'tabId','')",args,"")?
+    if op=="list" { return desktop_preview_list(session_store(host)?,client,thread,args)? }
     if op=="status" && tab=="" {
         return first(session_store(host)?,r#"SELECT json_object('tabs',json_group_array(json_object('tabId',t.tab,'controlledBy',t.control,
             'attached',json(CASE WHEN t.control IS NULL THEN 'false' ELSE 'true' END))))
@@ -48,19 +49,19 @@ priv fn desktop_start_call(host: Tx, id: str, client: str, thread: str, op: str,
             'binding',json_object('threadId',t.thread,'tabId',t.tab),
             'operation',CASE WHEN ?2='close' THEN 'close' ELSE 'action' END,
             'expectedOwner',json_object('threadId',t.thread,'tabId',t.tab),
-            'action',CASE WHEN ?2='request_sign_in' THEN 'status' ELSE ?2 END,
-            'controlRevision',t.revision,'recordingId',nullif(?7,''),'input',json_remove(?3,'$.tabId'))
+            'action',CASE WHEN ?2='request_sign_in' THEN 'status' WHEN ?2='act' THEN ?3->>'action' ELSE ?2 END,
+            'controlRevision',t.revision,'recordingId',nullif(?7,''),'input',json_remove(?3,'$.tabId','$.action'))
             FROM desktop_tabs t JOIN desktop_owned o USING(client,thread,tab)
             WHERE t.client=?4 AND t.thread=?5 AND t.tab=?6 AND t.local IS NOT NULL
               AND (t.control='tot' OR ?2='status')
-              AND (?2 NOT IN ('click','scroll') OR o.observed=t.revision)"#,
+              AND (?2 NOT IN ('click','scroll','act') OR o.observed=t.revision OR (?2='act' AND ?3->>'action'='upload' AND ?3->>'locator' IS NULL))"#,
             [id.clone(),op.clone(),args.clone(),client.clone(),thread.clone(),tab.clone(),recording.clone()],"")?
         if command=="" { return "" }
         if op=="recording_start" && !desktop_recording_claim(host,id,channel,tab)? { return "" }
         if op=="recording_stop" && first(session_store(host)?,
             "UPDATE desktop_recordings SET pending=? WHERE id=? AND pending IS NULL RETURNING id",
             [id.clone(),recording],"")?=="" { return "" }
-        if op=="click" || op=="navigate" || op=="scroll" || op=="resize" || op=="dialog" || op=="set_appearance" {
+        if op=="act" || op=="click" || op=="navigate" || op=="scroll" || op=="resize" || op=="dialog" || op=="set_appearance" {
             run_sql(session_store(host)?,"UPDATE desktop_owned SET observed=NULL WHERE tab=?",[tab.clone()])?
         }
         run_sql(session_store(host)?,"INSERT INTO desktop_outbox VALUES(?,?)",[channel.clone(),command])?
@@ -119,6 +120,12 @@ priv fn desktop_finish_call(host: Tx, tx: Tx, id: str, client: str, thread: str,
             return desktop_observation(host,"status",tab,data)?
         }
         return ""
+    }
+    if data.get_view("url").is_some() {
+        let url = attr(data,"url").split("?")[0].split("#")[0].clone()
+        run_sql(session_store(host)?,r#"INSERT OR REPLACE INTO desktop_preview_info(tab,revision,url,title)
+            SELECT tab,revision,?,? FROM desktop_wait WHERE id=?"#,
+            [if url.contains("@") { "" } else { clip(url,2048) },clip(attr(data,"title"),400),id.clone()])?
     }
     if op=="snapshot" {
         run_sql(session_store(host)?,"UPDATE desktop_owned SET observed=(SELECT revision FROM desktop_wait WHERE id=?) WHERE tab=?",[id.clone(),tab.clone()])?
@@ -184,6 +191,7 @@ priv fn desktop_calls(host: Tx, tx: Tx, now: i64) needs { SQLite, std.sys.Random
     run_sql(local,"DELETE FROM desktop_tabs WHERE local IS NULL AND tab IN (SELECT id FROM desktop_wait WHERE id NOT IN (SELECT value FROM json_each(?)))",[pending.clone()])?
     run_sql(local,"DELETE FROM desktop_wait WHERE id NOT IN (SELECT value FROM json_each(?))",[pending])?
     run_sql(local,"DELETE FROM desktop_owned WHERE tab NOT IN (SELECT tab FROM desktop_tabs)",[])?
+    run_sql(local,"DELETE FROM desktop_preview_info WHERE tab NOT IN (SELECT tab FROM desktop_tabs)",[])?
 }
 
 fn desktop_private_cards(host: Tx, tx: Tx, mut cards: Vec<std.json.Value>) needs { SQLite } fails { DbError, std.json.Bad } {

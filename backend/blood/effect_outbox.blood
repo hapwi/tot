@@ -258,6 +258,9 @@ CREATE TABLE IF NOT EXISTS tot_forge_guides (
     PRIMARY KEY(environment_id,project_id,ref)
 );
 CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tot_forced_turns (
+    run_id TEXT PRIMARY KEY REFERENCES tot_codex_starts(run_id) ON DELETE CASCADE, attempt_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_pending_inputs (
     key TEXT PRIMARY KEY,environment_id TEXT NOT NULL,thread_id TEXT NOT NULL,run_id TEXT NOT NULL,
     request_id TEXT NOT NULL,schema_hash TEXT NOT NULL,questions TEXT NOT NULL,title TEXT NOT NULL,

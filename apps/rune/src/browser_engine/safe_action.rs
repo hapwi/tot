@@ -2,6 +2,33 @@
 //! script world, never remote source, CDP commands, or credentials.
 use serde_json::{Map, Value, json};
 
+fn aria_ref(value: &str) -> bool {
+    value.strip_prefix("aria-ref=").is_some_and(|id|
+        !id.is_empty() && id.len() <= 32 && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
+// A single page key, never an OS shortcut, clipboard read or arbitrary chord.
+fn safe_key(input: &Map<String, Value>) -> bool {
+    let Some(key) = input.get("key").and_then(Value::as_str) else { return false };
+    let valid = matches!(key, "Enter" | "Escape" | "Space" | "Tab" | "ArrowUp" | "ArrowDown"
+        | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp" | "PageDown" | "Backspace" | "Delete")
+        || key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric();
+    if !valid { return false; }
+    let Some(modifiers) = input.get("modifiers") else { return true };
+    let Some(list) = modifiers.as_array().filter(|v| v.len() <= 4) else { return false };
+    let mut command = false;
+    for (i, modifier) in list.iter().enumerate() {
+        if list[..i].contains(modifier) { return false; }
+        match modifier.as_str() {
+            Some("Shift") => {}
+            Some("Alt" | "Control" | "Meta" | "ControlOrMeta") if !command => command = true,
+            _ => return false,
+        }
+    }
+    !command || matches!(key, "Enter" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home"
+        | "End" | "Backspace" | "Delete" | "a" | "A" | "z" | "Z" | "y" | "Y" | "k" | "K")
+}
+
 #[derive(Clone)]
 pub(crate) struct PageAction { kind: &'static str, input: Value, scope: Option<uuid::Uuid> }
 impl PageAction {
@@ -14,10 +41,13 @@ impl PageAction {
             "set_appearance" => ("set_appearance", &["colorScheme"]),
             "snapshot" => ("snapshot", &["includeImage", "confirm"]),
             "wait_for" => ("wait_for", &["locator", "selector", "text", "urlIncludes", "timeoutMs"]),
-            "click" => ("click", &["locator", "selector", "x", "y", "button", "clickCount"]),
+            "click" => ("click", &["locator", "selector", "x", "y", "button", "clickCount", "timeoutMs"]),
+            "hover" => ("hover", &["locator", "selector", "x", "y", "timeoutMs"]),
+            "drag" => ("drag", &["source", "target", "timeoutMs"]),
+            "upload" => ("upload", &["locator", "paths", "timeoutMs"]),
             "type" => ("type", &["locator", "selector", "text", "clear", "timeoutMs"]),
-            "press" => ("press", &["key"]),
-            "scroll" => ("scroll", &["locator", "selector", "x", "y", "deltaX", "deltaY"]),
+            "press" => ("press", &["key", "modifiers", "timeoutMs"]),
+            "scroll" => ("scroll", &["locator", "selector", "x", "y", "deltaX", "deltaY", "timeoutMs"]),
             "select" => ("select", &["locator", "selector", "values", "timeoutMs"]),
             _ => return None,
         };
@@ -47,6 +77,7 @@ impl PageAction {
             || !optional_number("x", 0., 3840.) || !optional_number("y", 0., 3840.) {
             return None;
         }
+        if input.get("timeoutMs").is_some_and(|v| !matches!(v.as_u64(), Some(1..=30000))) { return None; }
         let valid = match kind {
             "set_appearance" => input.get("colorScheme").is_some_and(|v| matches!(v.as_str(), Some("system" | "dark" | "light"))),
             "snapshot" => input.get("includeImage").is_none_or(Value::is_boolean),
@@ -55,11 +86,22 @@ impl PageAction {
                 && input.get("timeoutMs").is_none_or(|v| v.as_u64().is_some_and(|n| (1..=30000).contains(&n)))
                 && ["text", "urlIncludes"].iter().all(|k| input.get(*k).is_none_or(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))),
             "click" => (point || locator.is_some())
-                && input.get("button").is_none_or(|v| v == "left")
-                && input.get("clickCount").is_none_or(|v| v == 1),
-            "type" => input.contains_key("text") && optional_string("text", 8192)
+                && input.get("button").is_none_or(|v| matches!(v.as_str(), Some("left" | "middle" | "right")))
+                && input.get("clickCount").is_none_or(|v| matches!(v.as_u64(), Some(1..=3))),
+            "hover" => point || locator.is_some(),
+            "drag" => input.get("source") != input.get("target") && ["source", "target"].iter()
+                .all(|key| input.get(*key).and_then(Value::as_str).is_some_and(aria_ref)),
+            "upload" => locator.is_none_or(|v| v.as_str().is_some_and(aria_ref))
+                && input.get("paths").and_then(Value::as_array).is_some_and(|paths|
+                    paths.len() <= 8 && paths.iter().all(|path| path.as_str().is_some_and(|path| {
+                        let p = std::path::Path::new(path);
+                        p.is_absolute() && path.len() <= 4096 && !path.chars().any(char::is_control)
+                            && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))
+                    }))),
+            "type" => input.get("text").and_then(Value::as_str).is_some_and(|text| text.len() <= 8192
+                && !text.contains('\0') && (!text.is_empty() || input.get("clear") == Some(&Value::Bool(true))))
                 && input.get("clear").is_none_or(Value::is_boolean),
-            "press" => input.get("key").is_some_and(|key| key == "Enter"),
+            "press" => safe_key(input),
             "scroll" => (input.contains_key("deltaX") || input.contains_key("deltaY"))
                 && optional_number("deltaX", -10_000., 10_000.) && optional_number("deltaY", -10_000., 10_000.),
             "select" => locator.is_some() && input.get("values").and_then(Value::as_array)
@@ -71,6 +113,12 @@ impl PageAction {
             && !confirm.as_array().is_some_and(|v| v.len() <= 16
                 && v.iter().all(|s| s.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256))) { return None; }
         Some(Self { kind, input: Value::Object(input.clone()), scope: None })
+    }
+
+    #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+    pub(super) fn budget(&self) -> u64 {
+        if self.kind == "upload" { 120_000 }
+        else { self.input["timeoutMs"].as_u64().unwrap_or(15_000) }
     }
 
     pub(crate) fn probe_timeout(&mut self, ms: u64) {
@@ -161,14 +209,28 @@ mod tests {
             ("click", json!({"selector":"input[value^=secret]"})),
             ("click", json!({"locator":"aria-ref=r1x2", "script":"document.cookie"})),
             ("snapshot", json!({"save":true, "path":"/tmp/a.png"})),
-            ("press", json!({"key":"Escape"})),
-            ("press", json!({"key":"Enter", "modifiers":["Control"]})),
+            ("press", json!({"key":"Control+V"})),
+            ("press", json!({"key":"v", "modifiers":["Meta"]})),
+            ("drag", json!({"source":"aria-ref=e2", "target":"#unseen"})),
+            ("click", json!({"x":10, "y":20, "clickCount":4})),
+            ("upload", json!({"paths":["/tmp/../private"]})),
+            ("upload", json!({"paths":["relative"]})),
             ("press", json!({"key":"Enter", "locator":"#background"})),
         ] {
             assert!(PageAction::decode(kind, input.as_object().unwrap()).is_none());
         }
         let input = json!({"locator":"aria-ref=r2x4", "text":"\\\"), evil() //"});
         assert!(PageAction::decode("type", input.as_object().unwrap()).is_some());
-        assert!(PageAction::decode("press", json!({"key":"Enter"}).as_object().unwrap()).is_some());
+        for (kind, input) in [
+            ("click", json!({"locator":"aria-ref=r1x2","button":"right","clickCount":2})),
+            ("press", json!({"key":"Tab","modifiers":["Shift"]})),
+            ("press", json!({"key":"Enter","modifiers":["Control"]})),
+            ("type", json!({"clear":true,"text":""})),
+            ("hover", json!({"x":0,"y":20})),
+            ("drag", json!({"source":"aria-ref=e1","target":"aria-ref=e2"})),
+            ("upload", json!({"paths":[]})),
+        ] {
+            assert!(PageAction::decode(kind, input.as_object().unwrap()).is_some());
+        }
     }
 }

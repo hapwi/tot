@@ -55,6 +55,10 @@ Tot reads a bounded log tail for failed jobs or an exact check name. Common secr
 
 Tot can resize its tab to a preset, a width and height in CSS pixels, or the available space. This keeps the desktop user agent. Light and dark previews apply to the selected document. Embedded frames, inaccessible stylesheets and some page scripts can keep their own theme. Ask for **system** to remove the override.
 
-Waits can combine case-sensitive visible text, a visible element and part of the public URL. They exclude the query and fragment. In Chromium, Tot can answer ordinary page dialogs. HTTP authentication is dismiss-only. Take control for [private sign-in](browser-login-support.md), permissions and file selection.
+Waits can combine case-sensitive visible text, a visible element and part of the public URL. They exclude the query and fragment. In Chromium, Tot can answer ordinary page dialogs. HTTP authentication is dismiss-only. Take control for [private sign-in](browser-login-support.md) and permissions.
+
+Tot can list this conversation’s tabs and identify which ones are available to the requesting desktop. Ask Tot to use a visible control, open a menu, select an option by label, drag an item, scroll a panel or enter ordinary text. Tot checks the page again after each action. Passwords, card details and one-time codes belong in private sign-in.
+
+In Chromium, a site can request files. You choose the matching files in a local file dialog before upload. Check the site and the files yourself. Cancel the dialog to send nothing. Uploads are limited to eight files and 32 MiB in total. Other browser engines require you to select files yourself.
 
 Recordings capture only Tot’s requested tab, without audio. One recording can run per desktop. The limit is five minutes or 50 MiB. Ask Tot to finish the recording in the same turn. It returns the local path in `~/Downloads/Tot Recordings` on the requesting desktop. **Stop recording** in the toolbar discards an unfinished recording. Taking control, closing the tab or losing the session also discards it.

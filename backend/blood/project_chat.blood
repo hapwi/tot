@@ -202,12 +202,14 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     let parked = false
     let binding = ""
     if thread == "" {
-        if !persona && send.room == "" && (first(tx,r#"SELECT 1 FROM tot_project_chat b WHERE environment_id=? AND bot_id=?
-            AND NOT EXISTS(SELECT 1 FROM settings WHERE key='project-conversation:'||b.thread_id) LIMIT 1"#,
-            [send.env.clone(),bot.clone()],"")? != "" || scalar(host,r#"SELECT 1 FROM json_each(?) j
+        if !persona && send.room=="" {
+            let delivered = first(tx,"SELECT json_group_array(DISTINCT thread_id) FROM tot_project_chat WHERE environment_id=? AND bot_id=?",
+                [send.env.clone(),bot.clone()],"[]")?
+            if first(host,r#"SELECT 1 FROM (SELECT value FROM json_each(?1) UNION SELECT value FROM json_each(?2)) j
                 WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='project-conversation:'||j.value) LIMIT 1"#,
-                setting(host,"act-as-threads:$bot","[]")?,"")?!="") {
-            return denied(409,"Recover the existing project conversation first.")
+                [delivered,setting(host,"act-as-threads:$bot","[]")?],"")?!="" {
+                return denied(409,"Recover the existing project conversation first.")
+            }
         }
         if send.origin == "" && send.room == "" && !bind_window(host,source,send.raw,window_device(send.device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
         thread = "${if persona { "tot-persona" } else { "tot-project-bot" }}:${std.text.replace(std.Uuid.v4()?.text(),"-","")}"

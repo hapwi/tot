@@ -492,7 +492,9 @@ impl Browser {
             let result = self.respond_to_dialog(index, &message["input"]);
             return reply(session, request, result);
         }
-        if let Some(required) = self.handoff_required(index) {
+        if let Some(required) = self.handoff_required(index)
+            && (op != "upload" || required["data"]["fileChooser"]["pending"] != true)
+        {
             return reply(session, request, required);
         }
         if self.device.pending.iter().any(|p| p.id == tab.id) || self.device.pending.len() >= 16 {
@@ -541,6 +543,19 @@ impl Browser {
             return;
         }
         let Some(mut action) = PageAction::decode(op, args) else { return reply(session, request, fail("unsupported")); };
+        if op == "upload" {
+            #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+            {
+                let Some(engine) = self.engine.as_ref().and_then(|e| e.chromium.as_ref()) else {
+                    return reply(session, request, fail("unsupported"));
+                };
+                if !engine.consume_blocked_picker(id) && !args.contains_key("locator") {
+                    return reply(session, request, fail("changed"));
+                }
+            }
+            #[cfg(not(all(feature = "chromium", any(target_os = "macos", target_os = "linux"))))]
+            return reply(session, request, fail("unsupported"));
+        }
         if op == "wait_for" {
             let timeout = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
             let only_blank = tab.blank() && args.get("urlIncludes").and_then(Value::as_str).is_some_and(|s| HOME.contains(s))
@@ -573,13 +588,16 @@ impl Browser {
         let url = page_url(tab);
         let action = action.in_scope(binding.observation_scope);
         let guard = binding.command_guard(session);
-        let chromium_timeout = json!(8000);
+        let chromium_timeout = json!(if op == "upload" { 125_000 } else {
+            args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(15_000) + 2000
+        });
         let timeout = if crate::browser_engine::chromium_requested() {
             Some(&chromium_timeout)
         } else {
             args.get("timeoutMs")
         };
         let request = self.queue_device_action(session, request, index, timeout, false);
+        if op == "upload" { self.device.pending.last_mut().unwrap().deadline = Instant::now() + Duration::from_secs(125); }
         if op == "snapshot" && args.get("includeImage") == Some(&Value::Bool(true)) {
             let pending = self.device.pending.last_mut().unwrap();
             pending.capture = Some(url.clone());

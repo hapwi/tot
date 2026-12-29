@@ -91,7 +91,7 @@ priv fn force_local_turn(tx: Tx, thread: str, run: str) -> str needs { SQLite } 
           AND e.payload_json->>'providerThreadId'=r.provider_thread_id
           AND NOT EXISTS(SELECT 1 FROM tot_quit_guard)"#,[thread.clone(),run.clone(),interrupt_command(tx,thread,run)?],"")?
     if attempt=="" { return "Use Stop first. The specified run has no outstanding stop on a live local provider." }
-    save_setting(tx,"force-stop:$run",std.json.encode(attempt))?
+    run_sql(tx,"INSERT OR REPLACE INTO tot_forced_turns VALUES(?,?)",[run.clone(),attempt])?
     first(tx,"SELECT json_object('threadId',?,'runId',?,'status','requested')",[thread.clone(),run.clone()],"")?
 }
 
@@ -107,7 +107,6 @@ priv fn workspace_force_stop(tx: Tx, c: WorkspaceCall) -> str needs { SQLite } f
 }
 
 fn forced_turn(tx: Tx, plan: CodexStart) -> bool needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT 1 FROM settings k JOIN tot_codex_starts s ON s.attempt_id=k.value->>'$'
-        WHERE k.key=?1 AND s.run_id=?2 AND s.thread_id=?3"#,
-        ["force-stop:${plan.run}",plan.run.clone(),plan.thread.clone()],"")?=="1"
+    first(tx,r#"SELECT 1 FROM tot_forced_turns JOIN tot_codex_starts USING(run_id,attempt_id)
+        WHERE run_id=? AND thread_id=?"#,[plan.run.clone(),plan.thread.clone()],"")?=="1"
 }

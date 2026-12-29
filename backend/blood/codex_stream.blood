@@ -337,7 +337,7 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
         return
     }
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
-    if status=="interrupted" { run_sql(tx,"DELETE FROM settings WHERE key=?",["force-stop:${plan.run}"])? }
+    if status=="interrupted" { run_sql(tx,"DELETE FROM tot_forced_turns WHERE run_id=?",[plan.run.clone()])? }
     finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?
     if status != "failed" {
         let request = first(tx,"SELECT json_object('type','checkpoint.capture','runId',?1,'scopeId',?2->>'checkpointScopeId')",

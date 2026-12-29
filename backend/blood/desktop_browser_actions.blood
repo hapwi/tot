@@ -7,6 +7,13 @@ priv fn desktop_observation(host: Tx, op: str, tab: str, data: std.json.Value) -
     let url = attr(data,"url").split("?")[0].split("#")[0].clone()
     first(host,r#"SELECT json_patch(json_object('tabId',?1,'url',?2,'loading',json(CASE WHEN ?3->'loading'='true' THEN 'true' ELSE 'false' END),
         'title',substr(?3->>'title',1,400)),json_object(
+        'fileChooser',json(CASE WHEN ?4 IN ('status','act','click') AND ?3->>'$.fileChooser.pending'=1
+            THEN json_object('pending',json('true')) END),
+        'selected',json(CASE WHEN ?4='act' AND json_type(?3,'$.selected')='array' AND length(?3->'selected')<=32768
+            AND NOT EXISTS(SELECT 1 FROM json_each(?3,'$.selected') WHERE type!='text') THEN ?3->'selected' END),
+        'uploaded',CASE WHEN ?4='act' AND ?3->>'uploaded' BETWEEN 0 AND 8 THEN ?3->>'uploaded' END,
+        'cancelled',json(CASE WHEN ?4='act' AND ?3->'cancelled'='true' THEN 'true' END),
+        'error',CASE WHEN ?3->>'browserError' IS NOT NULL THEN 'The action could not complete. Check status and take a new snapshot.' END,
         'visibleText',CASE WHEN ?4='snapshot' THEN substr(?3->>'visibleText',1,24000) END,
         'accessibilityTree',CASE WHEN ?4='snapshot' THEN substr(?3->>'accessibilityTree',1,24000) END,
         'matched',json(CASE WHEN ?4='wait_for' THEN ?3->'matched' END),

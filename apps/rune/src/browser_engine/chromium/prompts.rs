@@ -178,6 +178,7 @@ impl Engine {
             Request::Dialog(d) => return Some(("dialog", json!({
                 "dialogId":d.id.to_string(), "kind":d.kind.as_str(), "ready":ready
             }))),
+            Request::Blocked(Step::File) => return Some(("fileChooser", json!({"pending":true}))),
             Request::Auth(a) => a.id.to_string(),
             Request::Blocked(Step::SignIn) => {
                 let s = self.state.borrow();
@@ -186,6 +187,14 @@ impl Engine {
             _ => return None,
         };
         Some(("authChallenge", json!({"authChallengeId":auth_id, "ready":ready, "dismissOnly":true})))
+    }
+
+    pub(crate) fn consume_blocked_picker(&self, tab: TabId) -> bool {
+        if !super::super::bot_input(tab) || self.human_step(tab) != Some(Step::File) { return false; }
+        let mut s = self.state.borrow_mut();
+        let native = s.tabs[&tab].native;
+        s.host.dismiss_blocked_guard_notice(native);
+        true
     }
 
     pub(crate) fn answer_managed_prompt(&self, tab: TabId, args: &Value) -> bool {
