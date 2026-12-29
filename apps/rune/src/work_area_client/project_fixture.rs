@@ -169,6 +169,15 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
         "/api/workbench/github/pull-request/action" if paired && serde_json::from_slice::<Value>(&body)
             .is_ok_and(|body| body == json!({"action":"comment","body":"Verified\nlocally","projectId":"demo","number":17}))
             => detail.to_string(),
+        "/api/workbench/files" if paired && query.contains("path=large") => {
+            if query.contains("filter=zebra") || query.contains("offset=500") {
+                json!({"entries":[{"name":"zebra.rs","path":"large/zebra.rs","kind":"file"}],
+                    "total": if query.contains("filter=") { 1 } else { 501 }}).to_string()
+            } else {
+                json!({"entries": (0..500).map(|i| json!({"name":format!("item{i}"),"path":format!("large/item{i}"),"kind":"file"})).collect::<Vec<_>>(),
+                    "truncated":true, "total":501, "nextOffset":500}).to_string()
+            }
+        }
         "/api/workbench/files" if query.contains("path=src") => json!({"entries":[
             {"name":"first.rs","path":"src/first.rs","kind":"file"},
             {"name":"second.rs","path":"src/second.rs","kind":"file"},
@@ -178,7 +187,15 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
         "/api/workbench/file" if query.contains("guide.md") => json!({
             "kind":"text", "text":"[Inspect line](first.rs#L70)\n\n<img src=\"diagram.svg\" alt=\"Diagram\">"
         }).to_string(),
+        "/api/workbench/file" if paired && headers.contains("if-none-match: \"first\"") && !updated => {
+            status = "304 Not Modified";
+            extra = "ETag: \"first\"\r\n";
+            if query.contains("wrong-instance") { instance = "other-instance"; }
+            if query.contains("wrong-version") { extra = "ETag: \"second\"\r\n"; }
+            String::new()
+        }
         "/api/workbench/file" => {
+            extra = if updated { "ETag: \"second\"\r\n" } else { "ETag: \"first\"\r\n" };
             let mut text = "pub fn fixture() {}\n".repeat(100);
             if updated { text.push_str("// live refresh update"); }
             json!({"kind":"text","text":text}).to_string()
@@ -203,6 +220,23 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
         "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nx-tot-instance: {instance}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{result}",
         result.len()
     );
+}
+
+#[test]
+fn file_refresh_reuses_only_the_same_paired_host_and_version() {
+    let fixture = Fixture::start();
+    let client = fixture.client();
+    let first = client.file("demo", "first.rs", "checkout").unwrap();
+    let tag = first.etag.as_deref();
+    assert_eq!(tag, Some("\"first\""));
+    assert!(client.refresh_file("demo", "first.rs", "checkout", tag).unwrap().is_none());
+    for path in ["wrong-instance", "wrong-version"] {
+        assert!(client.refresh_file("demo", path, "checkout", tag).is_err());
+    }
+    fixture.update_file();
+    let next = client.refresh_file("demo", "first.rs", "checkout", tag).unwrap().unwrap();
+    assert_ne!(next.text, first.text);
+    assert_eq!(next.etag.as_deref(), Some("\"second\""));
 }
 
 #[test]

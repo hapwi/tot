@@ -87,12 +87,49 @@ fn bench_bytes(root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { std.
 }
 
 @derive(std.Json)
-priv struct BenchEntry { name: str, path: str, kind: str }
+struct BenchEntry { name: str, path: str, kind: str }
+
+@derive(std.Json)
+struct BenchDirectoryPage {
+    path: str, entries: Vec<BenchEntry>, truncated: bool, offset: u64, total: u64,
+    @std.Json(rename: "nextOffset") next: Option<u64>
+}
+
+priv struct FolderName { entry: std.sys.DirEntry, folded: str }
+
+// Filter before cutting the page. Keep the review tool on the same allowed
+// paths and ordering without including the workspace or its absolute root.
+fn bench_directory(root: str, path: str, query: str, offset: u64) -> Option<BenchDirectoryPage> needs { std.sys.Fs } {
+    let .Some(items) = bench_list(root,path) else { return .None }
+    let filter = std.text.lower(query.trim())
+    let matching: Vec<FolderName> = []
+    for entry in items {
+        let folded = std.text.lower(entry.name)
+        if filter!="" && !folded.contains(filter) { continue }
+        matching.push(FolderName { entry: entry.clone(), folded })
+    }
+    matching.sort_by(|a: FolderName, b: FolderName| -> std.Ordering {
+        if a.entry.kind!=b.entry.kind { return if a.entry.kind==.Dir { .Less } else { .Greater } }
+        std.text.cmp(a.folded,b.folded).then(std.text.cmp(a.entry.name,b.entry.name))
+    })
+    let entries: Vec<BenchEntry> = []
+    let total = matching.len()
+    let start = if offset<total { offset } else { total }
+    let end = if total-start>500 { start+500 } else { total }
+    for i in start..end {
+        let item = matching[i].entry
+        entries.push(BenchEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
+            kind: if item.kind==.Dir { "directory" } else { "file" } })
+    }
+    .Some(BenchDirectoryPage { path: path.clone(), entries, truncated: end<total, offset: start, total,
+        next: if end<total { .Some(end) } else { .None } })
+}
 
 @derive(std.Json)
 priv struct BenchListing {
     @std.Json(rename: "projectId") project: str, path: str, workspace: std.json.Value,
-    entries: Vec<BenchEntry>, truncated: bool
+    entries: Vec<BenchEntry>, truncated: bool, offset: u64, total: u64,
+    @std.Json(rename: "nextOffset") next: Option<u64>
 }
 
 priv fn bench_mime(path: str) -> str {
@@ -135,7 +172,7 @@ priv fn bench_unavailable(root: str, path: str, directory: bool) -> http.Respons
     denied(404,"This project path is not available on the Tot host.")
 }
 
-priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> http.Response
+priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool, known: Option<str> = .None) -> http.Response
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
     let selected = std.json.decode<std.json.Value>(workspace)?
@@ -151,6 +188,16 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> htt
             .with_header("Content-Security-Policy","default-src 'none'; sandbox")
             .with_header("X-Content-Type-Options","nosniff")
     }
+    // Validate the opened file first. Matching size and mtime alone would
+    // miss a same-size rewrite on a checkout with coarse timestamps.
+    let hash = std.enc.hex_32(std.crypto.sha256(file.data.view_of()))
+    // The workspace observation time changes for every request. A weak
+    // validator describes the same visible preview across those observations.
+    let project = attr(selected,"projectId")
+    let owner = attr(selected,"threadId")
+    let tag = digest("file-v1\0$project\0$owner\0$root\0$path\0${file.modified}\0${file.size}\0$hash")
+    let etag = "W/\"$tag\""
+    if known==.Some(etag.clone()) { return http.Response.empty(304).with_header("ETag",etag) }
     let truncated = file.size>file.data.len()
     let base = first(host,r#"SELECT json_object('projectId',?1->>'projectId','workspace',json(?1),'path',?2,
         'sizeBytes',CAST(?3 AS INTEGER),'revision',rtrim(rtrim(printf('%.6f',CAST(?4 AS REAL)/1000000), '0'),'.')||':'||?3,
@@ -174,7 +221,7 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> htt
     } else {
         result = scalar(host,"SELECT json_set(?,'$.kind','unsupported')",base,"")?
     }
-    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?).with_header("ETag",etag)
 }
 
 fn bench_file(host: Tx, workspace: str, path: str) -> http.Response
@@ -185,22 +232,19 @@ fn bench_file(host: Tx, workspace: str, path: str) -> http.Response
 fn bench_files(host: Tx, req: http.Request, workspace: str) -> http.Response
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     let raw = query_arg(req,"path","")
-    if req.route_id()==70 { return bench_file(host,workspace,raw)? }
+    if req.route_id()==70 { return bench_document(host,workspace,raw,false,req.header("If-None-Match"))? }
     if req.route_id()==71 { return bench_document(host,workspace,raw,true)? }
     let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
     let selected = std.json.decode<std.json.Value>(workspace)?
-    let .Some(items) = bench_list(attr(selected,"root"),path) else { return bench_unavailable(attr(selected,"root"),path,true) }
-    items.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering {
-        if a.kind!=b.kind { return if a.kind==.Dir { .Less } else { .Greater } }
-        std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.name,b.name))
-    })
-    let entries: Vec<BenchEntry> = []
-    for item in items {
-        if entries.len()>=500 { break }
-        entries.push(BenchEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
-            kind: if item.kind==.Dir { "directory" } else { "file" } })
+    let parsed: Option<u64> = try std.text.parse_u64(query_arg(req,"offset","0"))
+    let .Some(offset) = parsed else { return denied(400,"Invalid folder offset.") }
+    let filter = query_arg(req,"filter","")
+    if filter.len()>1024 || filter.contains("\0") { return denied(400,"Use a shorter folder filter.") }
+    let .Some(page) = bench_directory(attr(selected,"root"),path,filter,offset) else {
+        return bench_unavailable(attr(selected,"root"),path,true)
     }
-    http.Response.json(200,BenchListing { project: attr(selected,"projectId"), path, workspace: selected, entries, truncated: items.len()>500 })
+    http.Response.json(200,BenchListing { project: attr(selected,"projectId"), path, workspace: selected,
+        entries: page.entries, truncated: page.truncated, offset: page.offset, total: page.total, next: page.next })
 }
 
 // Rune passes either an absolute local path or a file URL. Return JSON text,

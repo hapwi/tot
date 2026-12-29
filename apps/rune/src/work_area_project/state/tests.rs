@@ -136,6 +136,7 @@ fn project_pr_diff_reviews_code_without_patch_syntax() {
     }
 }
 
+#[track_caller]
 fn wait_for(rt: &mut Runtime<App>, key: &str) {
     let limit = Instant::now() + Duration::from_secs(4);
     loop {
@@ -160,6 +161,42 @@ fn click(rt: &mut Runtime<App>, key: &str) {
 fn key(rt: &mut Runtime<App>, event: impl Into<KeyEvent>) {
     rt.key(event.into());
     rt.frame(0.);
+}
+
+#[test]
+fn large_folder_paging_and_filter_keep_the_next_file_reachable() {
+    let fixture = Fixture::start();
+    let (mut rt, id) = runtime(&fixture);
+    rt.state.wa.load_files(id, "large");
+    let show = |rt: &mut Runtime<App>, key| {
+        wait_for(rt, key);
+        for _ in 0..30 { rt.frame(1. / 60.); }
+    };
+    show(&mut rt, "files-next");
+    let (x, y) = rt.find("files-next").unwrap();
+    assert!((0. ..1000.).contains(&x) && (0. ..850.).contains(&y), "Next is offscreen at {x}, {y}");
+    click(&mut rt, "files-next");
+    assert_eq!(rt.state.wa.project_tab_mut(id).unwrap().folder.offset, 500);
+    show(&mut rt, "file-entry-large/zebra.rs");
+    click(&mut rt, "files-previous");
+    show(&mut rt, "file-entry-large/item0");
+    click(&mut rt, "files-filter");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("files-filter") && e.focused));
+    key(&mut rt, Key::Text("zebra".into()));
+    let project = rt.state.wa.project_tab_mut(id).unwrap();
+    assert_eq!(project.file_filter.text, "zebra");
+    assert!(project.files_loading);
+    show(&mut rt, "file-entry-large/zebra.rs");
+    assert!(rt.find("files-next").is_none());
+    click(&mut rt, "clear-list-filter");
+    show(&mut rt, "file-entry-large/item0");
+    assert!(rt.find("files-next").is_some());
+    click(&mut rt, "files-filter");
+    key(&mut rt, Key::Text("zebra".into()));
+    rt.state.wa.load_files(id, "src");
+    show(&mut rt, "file-entry-src/first.rs");
+    let project = rt.state.wa.project_tab_mut(id).unwrap();
+    assert!(project.file_filter.text.is_empty() && !project.folder.paged);
 }
 
 #[test]

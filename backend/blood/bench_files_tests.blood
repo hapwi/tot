@@ -22,13 +22,51 @@ test "workbench files pin bounded regular reads and exclude secrets and links" {
     }
 }
 
-priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str) -> http.Response
+priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str, tag: str="") -> http.Response
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, http.Rejected } {
     let rx = std.bytes.Bytes.new()
-    rx.push_str("GET /api/workbench/file?path=$path HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    rx.push_str("GET /api/workbench/file?path=$path HTTP/1.1\r\nHost: localhost\r\n")
+    if tag!="" { rx.push_str("If-None-Match: $tag\r\n") }
+    rx.push_str("\r\n")
     let head = http.parse_head(rx.view_of(),rx.len())?
     let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
     bench_files(tx,http.Request { head, route_id: route, body_span: span, rx: move rx },workspace)?
+}
+
+test "workbench files filter all allowed entries, page and revalidate previews" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bench-pages", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let ws = scalar(tx,"SELECT json_object('root',?,'projectId','demo')",root,"")?
+            for i in 0..500 { std.sys.write_text("$root/item$i","x")? }
+            std.sys.write_text("$root/Zebra.txt","large")?
+            std.sys.write_text("$root/.env.zebra","x")?
+            std.sys.Fs.symlink("$root/Zebra.txt","$root/linked-zebra")?
+            let .Text(page) = bench_request(tx,ws,69,"")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?1->>'nextOffset' WHERE ?1->>'total'=501 AND json_array_length(?1,'$.entries')=500",page,"")?=="500"
+            let .Text(last) = bench_request(tx,ws,69,"&offset=500")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?1->>'$.entries[0].path' WHERE ?1->>'nextOffset' IS NULL",last,"")?=="Zebra.txt"
+            let .Text(filtered) = bench_request(tx,ws,69,"&filter=ZeBrA")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?1->>'$.entries[0].name' WHERE ?1->>'total'=1",filtered,"")?=="Zebra.txt"
+            assert bench_request(tx,ws,69,"&offset=-1")?.status==400
+            let first = bench_request(tx,ws,70,"Zebra.txt")?
+            let .Some(tag) = first.header("ETag") else { assert false; return }
+            let later = scalar(tx,"SELECT json_set(?,'$.observedAt','later')",ws,"")?
+            assert bench_request(tx,later,70,"Zebra.txt",tag)?.status==304
+            let other = scalar(tx,"SELECT json_set(?,'$.threadId','other')",ws,"")?
+            assert bench_request(tx,other,70,"Zebra.txt",tag)?.status==200
+            assert bench_request(tx,ws,70,"linked-zebra",tag)?.status==403
+            std.sys.write_text("$root/Zebra.txt","small")?
+            let changed = bench_request(tx,ws,70,"Zebra.txt",tag)?
+            assert changed.status==200 && changed.header("ETag")!=.Some(tag.clone())
+            let .Text(content) = changed.body else { assert false; return }
+            assert content.contains("small")
+        })?
+    }
 }
 
 test "workbench files list directories first and serve typed text and images" {

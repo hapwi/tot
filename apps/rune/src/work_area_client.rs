@@ -111,11 +111,14 @@ impl WorkAreaClient {
     }
 
     fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
-        self.checked_response(request).map_err(|error| error.message)
+        self.checked_response(request, None).map_err(|error| error.message)
     }
 
-    fn checked_response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, WorkAreaReadError> {
+    fn checked_response(&self, request: RequestBuilder, etag: Option<&str>) -> Result<reqwest::blocking::Response, WorkAreaReadError> {
         let mut request = request.header("origin", &self.request_origin);
+        if let Some(tag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
         }
@@ -125,7 +128,9 @@ impl WorkAreaClient {
         let response = request
             .send()
             .map_err(|_| WorkAreaReadError { message: "Could not reach the Tot host.".into(), transient: true })?;
-        if !response.status().is_success() {
+        let unchanged = response.status() == reqwest::StatusCode::NOT_MODIFIED
+            && etag.is_some_and(|tag| response.headers().get(reqwest::header::ETAG).is_some_and(|value| value == tag));
+        if !response.status().is_success() && !unchanged {
             let status = response.status();
             let detail = response
                 .json::<Value>()
@@ -207,10 +212,19 @@ impl WorkAreaClient {
         project_id: &str,
         path: &str,
         target: &str,
+        filter: &str,
+        offset: usize,
     ) -> Result<FilesResponse, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
+        }
+        let offset = offset.to_string();
+        if offset != "0" {
+            query.push(("offset", &offset));
+        }
+        if !filter.is_empty() {
+            query.push(("filter", filter));
         }
         self.get_json("/api/workbench/files", &query)
     }
@@ -254,11 +268,29 @@ impl WorkAreaClient {
     }
 
     pub fn file(&self, project_id: &str, path: &str, target: &str) -> Result<FileResponse, String> {
+        self.refresh_file(project_id, path, target, None)?
+            .ok_or_else(|| "The host did not return a file.".to_owned())
+    }
+
+    pub(crate) fn refresh_file(
+        &self, project_id: &str, path: &str, target: &str, etag: Option<&str>,
+    ) -> Result<Option<FileResponse>, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
         }
-        self.get_json("/api/workbench/file", &query)
+        let url = self.url("/api/workbench/file", &query)?;
+        let response = self.checked_response(self.client.get(url).header("accept", "application/json"), etag)
+            .map_err(|error| error.message)?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        let tag = response.headers().get(reqwest::header::ETAG)
+            .and_then(|s| s.to_str().ok()).filter(|s| s.len() <= 128).map(str::to_owned);
+        let mut file: FileResponse = response.json()
+            .map_err(|_| "The host returned an unreadable file preview.".to_owned())?;
+        file.etag = tag;
+        Ok(Some(file))
     }
 
     pub fn content_bytes(
@@ -335,7 +367,7 @@ impl WorkAreaClient {
         query: &[(&str, &str)],
     ) -> Result<T, WorkAreaReadError> {
         let url = self.url(path, query).map_err(|message| WorkAreaReadError { message, transient: false })?;
-        self.checked_response(self.client.get(url).header("accept", "application/json"))?
+        self.checked_response(self.client.get(url).header("accept", "application/json"), None)?
             .json()
             .map_err(|_| WorkAreaReadError {
                 message: "The host returned an unreadable workbench response.".into(),
@@ -619,6 +651,10 @@ pub struct FilesResponse {
     pub entries: Vec<FileEntry>,
     #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
+    #[serde(default)]
+    pub total: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -632,6 +668,8 @@ pub struct FileEntry {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileResponse {
+    #[serde(skip)]
+    pub(crate) etag: Option<String>,
     #[serde(default)]
     pub path: String,
     #[serde(default)]

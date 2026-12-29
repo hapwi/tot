@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In Files, filter the entire folder and page past the first 500 entries. Project reviews can reach those files too. Unchanged previews no longer download again every five seconds on updated hosts.
 - Long replies use less bandwidth on desktop and iPhone. Tot recovers missing text after a disconnect and keeps delayed updates from replacing completed answers. Idle paired connections also do less database work.
 - Scroll up to load older messages without losing your place. Desktop Find can search an earlier page, and switching conversations keeps the selection and undo history in your unsent draft, including in Mini Chat.
 - On iPhone, older messages are reachable again on hosts that send the paging cursor separately. Long conversations update faster, and you can send or dictate while an earlier page loads.

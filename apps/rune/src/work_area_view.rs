@@ -945,7 +945,10 @@ fn list_filter<S: 'static>(
             let p = get_mut(s).project_tab_mut(tab_id).expect("visible project");
             if changes { &mut p.change_filter } else { &mut p.file_filter }
         })
-        .on_input_change(move |_: &mut S, tx| tx.scroll_to_instant(list, 0., 0.))
+        .on_input_change(move |s: &mut S, tx| {
+            if !changes { get_mut(s).filter_folder(tab_id); }
+            tx.scroll_to_instant(list, 0., 0.);
+        })
         .on_input_key(move |s: &mut S, ev, tx| {
             if ev.key != Key::Enter || tx.key_repeat() { return false; }
             let wa = get_mut(s);
@@ -975,6 +978,8 @@ fn list_filter<S: 'static>(
                     if changes { p.change_filter = Default::default(); }
                     else { p.file_filter = Default::default(); }
                 }
+                if !changes { get_mut(s).filter_folder(tab_id); }
+                tx.scroll_to_instant(list, 0., 0.);
                 tx.focus_when_shown(key, false);
             })))
 }
@@ -1062,7 +1067,10 @@ fn files_list_pane<S: 'static>(
     } else if let Some(err) = &p.files_error {
         list = list.child(el().padding(12.).child(txt(err, BODY, c.status("Failed"))));
     } else if p.entries.is_empty() {
-        list = list.child(el().padding(12.).child(txt("This directory is empty.", BODY, c.muted)));
+        let message = if !p.file_filter.text.trim().is_empty() { "No matching entries" }
+            else if p.folder.offset > 0 { "This page is empty." }
+            else { "This directory is empty." };
+        list = list.child(el().padding(12.).child(txt(message, BODY, c.muted)));
     } else {
         let query = p.file_filter.text.trim().to_lowercase();
         let entries = if query.is_empty() { p.entries.clone() } else {
@@ -1140,23 +1148,43 @@ fn files_list_pane<S: 'static>(
                     item
                 });
         list = list.child(rows);
-        if p.entries_truncated {
+        if p.entries_truncated && !p.folder.paged {
             list = list.child(
                 el().px(8.)
                     .py(6.)
-                    .child(txt("Showing first 500 entries.", META, c.muted)),
+                    .child(txt("This host shows only the first 500 entries.", META, c.muted)),
             );
         }
     }
 
+    let pages = (p.folder.offset > 0 || p.folder.next.is_some()).then(|| {
+        let start = p.folder.offset;
+        let summary = if p.entries.is_empty() {
+            if p.files_loading { "Loading…".into() } else { String::new() }
+        } else {
+            format!("{}–{} of {}", start + 1, start + p.entries.len(), p.folder.total.unwrap_or_default())
+        };
+        let page = |key, label, icon, offset| {
+            viewer_action(key, label, icon, false, c, move |s: &mut S, tx| {
+                get_mut(s).folder_page(tab_id, offset, false);
+                tx.scroll_to_instant("files-list", 0., 0.);
+            }).disabled(p.files_loading && p.entries.is_empty())
+        };
+        row().key("files-pages").w_full().items_center().px(8.).py(4.).gap(6.)
+            .border_sides([1., 0., 0., 0.], c.edge_soft)
+            .child(txt(summary, META, c.muted).role("status").grow(1.).min_w(0.))
+            .children((start > 0).then(|| page("files-previous", "Previous files", &icons::CHEVRON_LEFT, start.saturating_sub(500))))
+            .children(p.folder.next.map(|offset| page("files-next", "Next files", &icons::CHEVRON_RIGHT, offset)))
+    });
     col()
         .w_full()
         .h_full()
         .min_w(0.)
         .min_h(0.)
         .child(crumbs)
-        .children((p.entries.len() > 8 || !p.file_filter.text.is_empty()).then(|| list_filter(tab_id, p, false, c, get_mut)))
+        .children((p.entries.len() > 8 || p.folder.paged || !p.file_filter.text.is_empty()).then(|| list_filter(tab_id, p, false, c, get_mut)))
         .child(list)
+        .children(pages)
 }
 
 // A tab owns its scroll position. Switching files must not inherit the previous viewport.

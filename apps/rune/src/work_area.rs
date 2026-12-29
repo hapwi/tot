@@ -71,11 +71,23 @@ pub enum PickerKind {
     Branch,
 }
 
+type FolderResult = (u64, String, String, Result<FilesResponse, String>);
+
+#[derive(Default)]
+pub(crate) struct FolderPage {
+    pub offset: usize,
+    pub next: Option<usize>,
+    pub total: Option<usize>,
+    pub paged: bool,
+    filter: String,
+}
+
 #[derive(Default)]
 struct ProjectLocalJobs {
     targets_job: Latest<(u64, Result<TargetsResponse, String>)>,
-    files_job: Latest<(u64, String, String, Result<FilesResponse, String>)>,
-    file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
+    files_job: Latest<FolderResult>,
+    files_filter_job: Latest<FolderResult>,
+    file_job: Latest<(u64, String, String, Result<Option<FileResponse>, String>)>,
     image_job: Latest<(u64, String, String, Result<rune::Image, String>)>,
     changes_job: Latest<ChangesResult>,
     diff_job: Latest<ChangesResult>,
@@ -90,6 +102,7 @@ impl ProjectLocalJobs {
     fn set_waker(&self, wake: &rune::Waker) {
         self.targets_job.set_waker(wake.clone());
         self.files_job.set_waker(wake.clone());
+        self.files_filter_job.set_waker(wake.clone());
         self.file_job.set_waker(wake.clone());
         self.image_job.set_waker(wake.clone());
         self.changes_job.set_waker(wake.clone());
@@ -114,6 +127,7 @@ pub struct ProjectTab {
     pub targets_error: Option<String>,
     pub path: String,
     pub entries: std::rc::Rc<[FileEntry]>,
+    pub(crate) folder: FolderPage,
     pub(crate) file_filter: TextEdit,
     pub(crate) change_filter: TextEdit,
     pub entries_truncated: bool,
@@ -161,7 +175,10 @@ impl ProjectTab {
             project_title,
             extra: ProjectExtra::default(),
             pulls_only: false,
-            local: ProjectLocalJobs::default(),
+            local: ProjectLocalJobs {
+                files_filter_job: Latest::default().debounce(std::time::Duration::from_millis(180)),
+                ..Default::default()
+            },
             scope_chosen: std::collections::HashSet::new(),
             view: ProjectSubView::Files,
             target: "checkout".into(),
@@ -170,6 +187,7 @@ impl ProjectTab {
             targets_error: None,
             path: String::new(),
             entries: Default::default(),
+            folder: Default::default(),
             file_filter: Default::default(),
             change_filter: Default::default(),
             entries_truncated: false,
@@ -1126,28 +1144,50 @@ impl WorkAreaState {
     }
 
     pub fn load_files(&mut self, tab_id: u64, dir_path: &str) {
-        let client = self.client.clone();
-        let Some(p) = self.project_tab_mut(tab_id) else {
-            return;
-        };
-        let project_id = p.project_id.clone();
-        let target = p.target.clone();
-        let path = dir_path.to_owned();
-        if p.path != path {
+        let Some(p) = self.project_tab_mut(tab_id) else { return };
+        let mut offset = p.folder.offset;
+        if p.path != dir_path {
+            offset = 0;
+            p.folder = Default::default();
             p.file_filter = Default::default();
             p.files_error = None;
-            p.path = path.clone();
+            p.path = dir_path.to_owned();
             p.entries = Default::default();
             p.entries_truncated = false;
             self.clear_selected_file(tab_id);
         }
+        self.folder_page(tab_id, offset, false);
+    }
+
+    pub(crate) fn filter_folder(&mut self, tab_id: u64) {
+        // Small folders stay instant and never issue requests as the user types.
+        if self.project_tab_mut(tab_id).is_some_and(|p| p.folder.paged) {
+            self.folder_page(tab_id, 0, true);
+        }
+    }
+
+    pub(crate) fn folder_page(&mut self, tab_id: u64, offset: usize, typing: bool) {
+        let client = self.client.clone();
         let Some(p) = self.project_tab_mut(tab_id) else { return };
+        let filter = if p.folder.paged { p.file_filter.text.trim().to_owned() } else { String::new() };
+        if p.folder.offset != offset || p.folder.filter != filter {
+            p.entries = Default::default();
+            p.files_error = None;
+        }
+        p.folder.offset = offset;
+        p.folder.filter = filter.clone();
         p.files_loading = true;
         p.local.last_files_read = Some(std::time::Instant::now());
-        p.local.files_job.request(
-            (tab_id, project_id, target, path),
+        let (job, other) = if typing {
+            (&p.local.files_filter_job, &p.local.files_job)
+        } else {
+            (&p.local.files_job, &p.local.files_filter_job)
+        };
+        other.cancel();
+        job.request(
+            (tab_id, p.project_id.clone(), p.target.clone(), p.path.clone()),
             move |(id, pid, tgt, dir)| {
-                let res = client.files(&pid, &dir, &tgt);
+                let res = client.files(&pid, &dir, &tgt, &filter, offset);
                 (id, tgt, dir, res)
             },
         );
@@ -1185,10 +1225,11 @@ impl WorkAreaState {
         p.file_loading = true;
         p.file_error = None;
         p.local.last_file_read = Some(std::time::Instant::now());
+        let etag = p.file_content.as_ref().and_then(|file| file.etag.clone());
         p.local.file_job.request(
             (tab_id, project_id, target, path),
             move |(id, pid, tgt, file)| {
-                let res = client.file(&pid, &file, &tgt);
+                let res = client.refresh_file(&pid, &file, &tgt, etag.as_deref());
                 (id, tgt, file, res)
             },
         );
@@ -1416,6 +1457,10 @@ impl WorkAreaState {
                 p.diff_find = Default::default();
                 p.diff_position = Default::default();
                 p.file_filter = Default::default();
+                p.folder = Default::default();
+                p.files_error = None;
+                p.local.files_job.cancel();
+                p.local.files_filter_job.cancel();
                 p.change_filter = Default::default();
                 p.path.clear();
                 p.entries = Default::default();
@@ -1640,7 +1685,8 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if let Some((tab_id, target, dir, res)) = self.project_tab_mut(id).and_then(|p| p.local.files_job.take()) {
+        if let Some((tab_id, target, dir, res)) = self.project_tab_mut(id)
+            .and_then(|p| p.local.files_job.take().or_else(|| p.local.files_filter_job.take())) {
             if let Some(p) = self.project_tab_mut(tab_id)
                 && p.target == target
                 && p.path == dir
@@ -1649,9 +1695,15 @@ impl WorkAreaState {
                 match res {
                     Ok(resp) => {
                         changed |= p.entries.as_ref() != resp.entries || p.entries_truncated != resp.truncated
+                            || p.folder.total != resp.total || p.folder.next != resp.next_offset
                             || p.entries.is_empty() || p.files_error.is_some();
                         p.entries = resp.entries.into();
                         p.entries_truncated = resp.truncated;
+                        p.folder.total = resp.total;
+                        p.folder.next = resp.next_offset;
+                        if p.folder.offset == 0 && p.folder.filter.is_empty() {
+                            p.folder.paged = resp.next_offset.is_some();
+                        }
                         p.files_error = None;
                     }
                     Err(err) => {
@@ -1670,7 +1722,8 @@ impl WorkAreaState {
             {
                 p.file_loading = false;
                 match res {
-                    Ok(file) => {
+                    Ok(None) => {}
+                    Ok(Some(file)) => {
                         if p.file_content.as_ref() != Some(&file) || p.file_error.is_some() {
                             changed = true;
                             p.file_find.update(file.text.as_deref().unwrap_or_default(), false);
