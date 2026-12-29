@@ -28,6 +28,20 @@ fn checkout_identity(root: str, thread: str) -> Option<WorkerCheckout> {
     .Some(WorkerCheckout { path: "$root-tot-$thread", branch: "tot/$thread" })
 }
 
+// A named handoff uses a path bound to both the immutable thread id and
+// the requested branch. A renamed branch in a default checkout fails closed.
+priv fn named_checkout(root: str, thread: str, branch: str) -> Option<WorkerCheckout> {
+    let .Some(repo) = checkout_identity(root,thread) else { return .None }
+    if branch==repo.branch { return .Some(repo.clone()) }
+    if branch=="" || branch.len()>240 || branch.starts_with("-") || branch.starts_with("refs/") ||
+       branch.contains("..") || branch.contains("/.") || branch.contains("//") ||
+       branch.starts_with(".") || branch.ends_with("/") || branch=="HEAD" { return .None }
+    for ch in branch.chars() {
+        if ch<=' ' || ch=='\\' || ch=='\u{7f}' { return .None }
+    }
+    .Some(WorkerCheckout { path:"${repo.path}-${digest(branch)[0..16]}",branch:branch.clone() })
+}
+
 // Fs.resolve preserves missing trailing components but rejects invalid parents and link cycles.
 priv fn canonical(path: str) -> bool needs { std.sys.Fs } {
     (std.sys.Fs.resolve(path) ?? "") == path
@@ -50,7 +64,7 @@ priv struct CheckoutLink { admin: str, common: str }
 // in both directions without requiring it to still match the starting commit.
 priv fn linked_checkout(root: str, thread: str, path: str, branch: str) -> Option<CheckoutLink>
     needs { std.sys.Process, std.sys.Fs } {
-    let .Some(expected) = checkout_identity(root,thread) else { return .None }
+    let .Some(expected) = named_checkout(root,thread,branch) else { return .None }
     if path != expected.path || branch != expected.branch || !canonical("$path/.git") { return .None }
     let .Some(common) = checkout_repository(root) else { return .None }
     let .Ok(entry) = try std.sys.Fs.lstat("$path/.git") else { return .None }
@@ -93,10 +107,12 @@ priv fn clean_head(root: str) -> str needs { std.sys.Process } {
     head
 }
 
-priv fn create_worker_checkout(root: str, thread: str, head: str) -> Option<WorkerCheckout>
+priv fn create_worker_checkout(root: str, thread: str, head: str, branch: str = "") -> Option<WorkerCheckout>
     needs { std.sys.Process, std.sys.Fs } {
     if !full_commit(head) { return .None }
-    let .Some(worker) = checkout_identity(root,thread) else { return .None }
+    let selected = if branch=="" { "tot/$thread" } else { branch.clone() }
+    let .Some(worker) = named_checkout(root,thread,selected) else { return .None }
+    if checkout_git(root,["check-ref-format","refs/heads/$selected"]).is_none() { return .None }
     let .Some(common) = checkout_repository(root) else { return .None }
     if !canonical("$common/refs/heads/${worker.branch}") ||
        checkout_git(root,["for-each-ref","--format=%(refname)","refs/heads/${worker.branch}"]) != .Some("") { return .None }

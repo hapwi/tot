@@ -146,7 +146,8 @@ fn window_thread_root(host: Tx, tx: Tx, env: str, project: str, thread: str, roo
     if thread=="" || window_worker_project(host,tx,thread)?!=project { return "" }
     let worktree = scalar(tx,"SELECT coalesce(payload_json->>'worktreePath','') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
     if worktree!="" {
-        let .Some(repo) = checkout_identity(root,thread) else { return "" }
+        let branch = scalar(tx,"SELECT payload_json->>'branch' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+        let .Some(repo) = named_checkout(root,thread,branch) else { return "" }
         if repo.path!=worktree || first(tx,r#"SELECT 1 FROM tot_worker_checkouts k JOIN tot_delegations d
             USING(parent_run,request_id,identity_hash,thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
             WHERE k.verified=1 AND k.workspace_root=? AND d.environment_id=? AND d.binding->>'projectId'=?

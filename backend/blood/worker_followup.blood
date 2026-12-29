@@ -180,8 +180,8 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
        (!active && waiting && !lead) {
         return denied(409,"The worker already has queued work. Read its state again after that work starts.")
     }
-    if scalar(tx,"SELECT 1 FROM tot_worker_followups WHERE thread_id=? AND status='pending' AND delivery='restart'",thread,"")? == "1" {
-        return denied(409,"This worker is already changing models. Read its state again after that work starts.")
+    if scalar(tx,"SELECT 1 FROM tot_worker_followups WHERE thread_id=? AND status='pending' AND delivery IN ('restart','start')",thread,"")? == "1" {
+        return denied(409,"This worker is already changing models or moving to a new checkout. Read its state again after that work starts.")
     }
     if (!lead || ask.selection!="") && scalar(tx,"SELECT 1 FROM tot_pending_inputs WHERE thread_id=? AND status IN ('pending','answering','sent') LIMIT 1",thread,"")? == "1" {
         return denied(409,"The worker has a pending decision.")
@@ -377,6 +377,7 @@ priv fn advance_followup(host: Tx, tx: Tx, command: str) -> bool
     let source = attr(row,"run")
     let now = worker_now(tx)?
     let target = WorkerTarget { env: env.clone(), thread: thread.clone(), run: source.clone(), project: attr(row,"project"), latest: source.clone() }
+    if blocked=="" && attr(row,"delivery")=="start" { blocked=attach_move(tx,thread,source,command,now)? }
     if blocked != "" {
         run_sql(tx,r#"UPDATE tot_worker_followups SET status='cancelled',reason=?2,
             accepted_json=json_set(accepted_json,'$.status','cancelled','$.reason',?2) WHERE command_id=?1"#,[command.clone(),blocked])?

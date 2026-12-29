@@ -1,16 +1,22 @@
 namespace worker_fixture
 
 // Native workspace tools by caller.
-fn expect_workspace(mut expected: Vec<str>, role: str, _full: bool) {
+fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
     if role=="m" {
         for tool in ["tot_run_scheduled_task_now"] { expected.push(tool.clone()) }
+    }
+    if (role=="m") && full {
+        for tool in ["tot_project_clone"] { expected.push(tool.clone()) }
     }
     if role=="m" || role=="l" {
         for tool in ["tot_thread_search","tot_queue","tot_task_cancel","tot_thread_force_stop","tot_create_threads"] { expected.push(tool.clone()) }
     }
     if role=="m" || role=="l" || role=="w" {
         for tool in ["tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
-        "tot_submit_output"] { expected.push(tool.clone()) }
+        "tot_submit_output","tot_worktree_status","tot_worktree_list"] { expected.push(tool.clone()) }
+    }
+    if (role=="w") && full {
+        for tool in ["tot_worktree_handoff"] { expected.push(tool.clone()) }
     }
 }
 
@@ -32,7 +38,7 @@ fn project_tools(p: Peer) {
     let expected: Vec<str> = ["tot_thread_start","tot_project_review","tot_terminal","tot_project_files","t3_thread_organize",
         "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills","tot_thread_wait"]
     expect_forge(mut expected,false)
-    expect_workspace(mut expected,"l",true)
+    expect_workspace(mut expected,"l",p.full)
     assert p.tools == expected
 }
 
@@ -48,7 +54,7 @@ fn direct(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoE
     }
     let expected: Vec<str> = ["tot_projects","tot_project_handoff","tot_open","tot_open_receipt","tot_terminal","tot_requests",
         "tot_task_activity","tot_worker_control","tot_routine","tot_act_as","tot_groups","tot_attach_file","tot_skills","tot_request_secret","tot_thread_wait","tot_recall"]
-    expect_workspace(mut expected,"m",true)
+    expect_workspace(mut expected,"m",p.full)
     assert p.main_chat && p.tools == expected
     let listing = call(mut p,1,"tot_projects",empty,true)?.get("projects")?
     let project = listing.at(0)?

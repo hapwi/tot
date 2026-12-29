@@ -79,8 +79,10 @@ priv fn prepare_thread_start(tx: Tx, plan: CodexStart) -> bool
     if plan.mode!="full-access" || plan.thread.starts_with("tot-") { return false }
     let head = first(tx,r#"SELECT b.commit_id FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
         JOIN tot_delegations d USING(thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
-        WHERE b.thread_id=? AND d.run_id=? AND k.verified=1 AND b.setup IS NULL AND b.retired_at IS NULL
-          AND t.payload_json->>'worktreePath'=? AND d.binding->>'messageId'=? AND d.binding->>'route'='child'"#,
+        WHERE b.thread_id=?1 AND k.verified=1 AND b.setup IS NULL AND b.retired_at IS NULL
+          AND t.payload_json->>'worktreePath'=?3 AND ((d.run_id=?2 AND d.binding->>'messageId'=?4 AND d.binding->>'route'='child')
+            OR EXISTS(SELECT 1 FROM tot_worker_followups f WHERE f.thread_id=b.thread_id AND f.run_id=?2 AND f.command_id=?4
+                AND f.status='started' AND f.delivery='start' AND f.input_json->'handoff' IS NOT NULL))"#,
         [plan.thread.clone(),plan.run.clone(),plan.cwd.clone(),plan.message.clone()],"")?
     if head=="" || !verify_delegation(tx,plan)? || clean_head(plan.cwd)!=head { return false }
     let claimed = scalar(tx,r#"UPDATE tot_worktree_bases SET setup='Check for interrupted workspace preparation before continuing.'

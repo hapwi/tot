@@ -99,16 +99,16 @@ fn wh_launch(mut h: HandoffHost, task: str, editable: bool) -> HandoffWorker nee
     wh_assign(mut h,args)?
 }
 
-fn wh_assign(mut h: HandoffHost, args: str) -> HandoffWorker needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+fn wh_assign(mut h: HandoffHost, args: str, words: str = "Start the worker.") -> HandoffWorker needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
     wh_idle(h)?
     let count = wh_events(h,"tool")?.len()
     let calls: Vec<str> = [
         "{\"match\":\"Project coordination context supplied by Tot\",\"reply\":\"Checking.\",\"call\":{\"tool\":\"tot_thread_start\",\"arguments\":$args}}",
-        "{\"match\":\"Start the worker.\",\"reply\":\"Handed off.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Handle this assignment.\"}}}"
+        "{\"match\":${std.json.encode(words)},\"reply\":\"Handed off.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Handle this assignment.\"}}}"
     ]
     std.sys.write_text("${h.root}/turns.jsonl",std.text.join(calls,"\n"))?
     h.count+=1
-    let _ = wh_call(h,"message","{\"id\":\"fixture-request-000${h.count}\",\"text\":\"Start the worker.\",\"clientBrowser\":\"none\"}",0)?
+    let _ = wh_call(h,"message","{\"id\":\"fixture-request-000${h.count}\",\"text\":${std.json.encode(words)},\"clientBrowser\":\"none\"}",0)?
     let main = wh_event(h,"tool",count)?
     let lead = wh_event(h,"tool",count+1)?
     std.sys.Fs.remove("${h.root}/turns.jsonl")?
@@ -194,7 +194,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
         ("workers:other-request",r#"[{"environmentId": "other","threadId":"worker-x","runId":"run-x","status":"running"}]"#)]
     for (key,value) in foreign { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,?)",[key.clone(),value.clone()])? }
     let mode = if name == "mid_turn" || name == "storage" || name=="eval_provider" { "auto-accept-edits" } else { "approval-required" }
-    if name=="project_return" || name=="project_recheck" || name=="project_queues" || name=="project_forge" || name=="workspace_output" { mode="full-access" }
+    if name=="project_return" || name=="project_recheck" || name=="project_queues" || name=="project_forge" || name=="workspace_git" || name=="workspace_move" || name=="workspace_output" { mode="full-access" }
     let model=if name=="eval_provider" { std.sys.Env.var("TOT_EVAL_MODEL") ?? "gpt-5.4" } else { "gpt-5.4" }
     let _ = wh_call(h,"chat/selection","{\"providerId\":\"codex\",\"modelId\":${std.json.encode(model)},\"runtimeMode\":\"$mode\"}",0)?
     let _ = wh_call(h,"projects/add","{\"title\":\"Demo\",\"workspaceRoot\":\"$repo\"}",0)?
@@ -204,6 +204,8 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     else if name == "project_forge" { forge_scenario(h)? }
     else if name == "workspace_controls" { workspace_controls(mut h)? }
     else if name == "workspace_create" { workspace_create_case(mut h)? }
+    else if name == "workspace_move" { workspace_move_case(mut h)? }
+    else if name == "workspace_git" { workspace_git_case(mut h)? }
     else if name == "workspace_output" { workspace_output_case(mut h)? }
     else if name == "tool_loop" { loop_scenario(h)? }
     else if name == "skills" { skills_scenario(mut h,initial,mut child)? }

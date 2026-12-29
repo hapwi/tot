@@ -13,6 +13,14 @@ Each conversation has its own history, model and draft. Choose it in project act
 - Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
 - Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
+## Use another checkout
+
+Ask for the current branch or a list of checkout paths. A branch search can include matching remote branches. For a new project, give Tot the repository URL and an absolute path to a new or empty folder. Cloning requires full access and leaves project registration up to you.
+
+> Move this worker into a new worktree on branch feature/export, based on origin/main.
+
+A full-access worker in a shared checkout can move once. It finishes its turn before continuing in the new folder with the same conversation and access. Tot reports the base commit and whether it fetched from the remote. Request a fresh remote base explicitly to require a successful fetch. Uncommitted changes remain in the original checkout. The project lead stays at the registered root.
+
 ## Track an issue
 
 > Find open issues about export failures. Read the latest comments on #42 and link it to this thread.

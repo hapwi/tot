@@ -86,7 +86,8 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
         // An accepted worker continuation names its exact source. A failed or
         // never-started source has no trustworthy native state to resume.
         let source = first(tx,r#"SELECT json_object('run',r.run_id,'status',r.status,
-                'fresh',CASE WHEN r.status='failed' OR r.payload_json->>'checkpointId' IS NULL THEN 'yes' ELSE 'no' END)
+                'fresh',CASE WHEN r.status='failed' OR r.payload_json->>'checkpointId' IS NULL
+                    OR f.input_json->'handoff' IS NOT NULL THEN 'yes' ELSE 'no' END)
             FROM tot_worker_followups f JOIN tot_delegations d ON d.thread_id=f.thread_id
             JOIN orchestration_v2_projection_runs r ON r.thread_id=f.thread_id AND r.run_id=f.source_run
             WHERE f.command_id=? AND f.thread_id=? AND f.status='started' AND f.run_id IS NULL

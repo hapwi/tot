@@ -1,0 +1,147 @@
+namespace tot
+
+// A handoff defaults to the checked-out branch, not the project default.
+// Pin a fetched head and report fallback explicitly when using the project
+// preference offline. An explicit remote request must actually be fetched.
+priv fn move_base(root: str, args: std.json.Value, refresh: bool) -> Option<WorktreeBase>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let branch = attr(args,"baseRef")
+    if branch=="" { branch=(checkout_git(root,["symbolic-ref","--short","-q","HEAD"]) ?? "").trim() }
+    let explicit = flag(args,"startFromOrigin")
+    let origin = branch.starts_with("origin/") || branch.starts_with("refs/remotes/origin/")
+    if branch.starts_with("refs/remotes/origin/") { branch=std.text.strip_prefix(branch,"refs/remotes/origin/") ?? "" }
+    else if origin { branch=std.text.strip_prefix(branch,"origin/") ?? "" }
+    else if branch.starts_with("refs/heads/") { branch=std.text.strip_prefix(branch,"refs/heads/") ?? "" }
+    let url = worktree_origin(root)
+    let hash = if url=="" { "" } else { digest(url) }
+    if full_commit(branch) {
+        if explicit || origin || worktree_ref(root,branch)!=branch { return .None }
+        return .Some(WorktreeBase { head:branch.clone(),branch,source:"requested",origin:hash })
+    }
+    let local = "refs/heads/$branch"
+    if branch=="" || branch=="HEAD" || branch.starts_with("-") || checkout_git(root,["check-ref-format",local.clone()]).is_none() {
+        return .None
+    }
+    let remote = "refs/remotes/origin/$branch"
+    if explicit || (refresh && member(args,"startFromOrigin").is_null()) {
+        let protocol = worktree_transport(root,url)
+        if protocol!="" && checkout_git(root,["symbolic-ref","-q",remote.clone()]).is_none() &&
+           origin_command(root,protocol,["fetch","--quiet","--no-tags","--no-recurse-submodules","--no-auto-maintenance",
+               "--no-write-fetch-head","--no-prune","--refmap=","origin","+$local:$remote"]).is_some() && worktree_origin(root)==url {
+            let head = worktree_ref(root,remote)
+            if head!="" { return .Some(WorktreeBase { head,branch,source:"origin",origin:hash }) }
+        }
+        if explicit { return .None }
+    }
+    let head = worktree_ref(root,if origin { remote } else { local })
+    if head=="" { return .None }
+    .Some(WorktreeBase { head,branch,source:if origin { "cached" } else { "requested" },origin:hash })
+}
+
+priv fn can_move(tx: Tx, c: WorkspaceCall, root: str) -> bool
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    if !workspace_live(tx,c)? || c.role!="w" || c.plan.mode!="full-access" || root!=c.plan.cwd ||
+       chat_access_mode(tx)?!="full-access" || followup_pending(tx,c.plan.thread)? { return false }
+    first(tx,r#"SELECT 1 FROM tot_delegations d JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN projection_projects p USING(project_id) WHERE d.thread_id=?1 AND p.workspace_root=?2
+        AND t.payload_json->>'worktreePath' IS NULL AND t.runtime_mode='full-access' AND t.archived_at IS NULL
+        AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND d.binding->>'runtimeMode'='full-access'
+        AND NOT EXISTS(SELECT 1 FROM tot_worker_checkouts WHERE thread_id=?1)
+        AND NOT EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=?1 AND status IN ('pending','answering','sent'))"#,
+        [c.plan.thread.clone(),root.clone()],"")?=="1"
+}
+
+priv fn workspace_move(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let words = std.text.lower(attr(c.args,"evidence"))
+    if !workspace_evidence(tx,c)? || !(words.contains("worktree") || words.contains("work tree")) {
+        return "Quote the user's request for a new worktree."
+    }
+    let thread = c.plan.thread.clone()
+    let root = c.plan.cwd.clone()
+    let branch = attr(c.args,"branch")
+    let .Some(repo) = named_checkout(root,thread,branch) else { return "Choose a valid new branch." }
+    let command = "tot-worker-follow-up:${digest("worktree:$thread:${c.plan.run}")}"
+    let key = "worktree-move:$thread"
+    let identity = routine_digest([c.plan.run.clone(),root.clone(),std.json.encode(c.args)])
+    let prior = setting(tx,key,"")?
+    if prior!="" {
+        return first(tx,r#"SELECT ?1->'result' WHERE ?1->>'identity'=?2 AND EXISTS(
+            SELECT 1 FROM tot_worker_followups WHERE command_id=?3 AND status!='cancelled')"#,
+            [prior,identity,command],"A move was already attempted for this thread. Inspect its checkout before proceeding.")?
+    }
+    if !can_move(tx,c,root)? || checkout_repository(root).is_none() ||
+       (try std.sys.Fs.lstat("$root/.git")) is .Ok(file) && file.kind!=.Dir {
+        return "Use a shared worker in the primary checkout with no pending follow-ups or decisions."
+    }
+    if checkout_git(root,["check-ref-format","refs/heads/$branch"]).is_none() ||
+       worktree_ref(root,"refs/heads/$branch")!="" || (std.sys.Fs.exists(repo.path) ?? true) {
+        return "That branch or checkout is unavailable. Choose a new branch."
+    }
+    let project = scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let .Some(base) = move_base(root,c.args,refresh_worktree(tx,project)?) else {
+        return "The selected base could not be verified. Check the branch, remote and startFromOrigin setting."
+    }
+    let setup = member(c.args,"runSetupScript")!=.Bool(false)
+    let from_origin = base.source=="origin"
+    let result = first(tx,r#"SELECT json_object('worktreePath',?1,'branch',?2,'baseRef',?3,'baseCommit',?4,
+        'baseSource',?5,'startedFromOrigin',json(?6),'setupScript',json_object('status',?7),
+        'continuation',json_object('status','scheduled','delivery','queued'),
+        'note','Finish this turn now. The next run continues in the new checkout. Uncommitted edits stay in the original checkout.')"#,
+        [repo.path.clone(),branch.clone(),base.branch,base.head.clone(),base.source,"$from_origin",if setup { "scheduled" } else { "skipped" }],"")?
+    let claim = first(tx,r#"SELECT json_object('identity',?,'root',?,'sourceRun',?,'origin',?,'result',json(?))"#,
+        [identity,root.clone(),c.plan.run.clone(),base.origin,result.clone()],"")?
+    let held = transaction(tx.db,true,|mut t: Tx| -> bool {
+        if !can_move(t,c,root)? || setting(t,key,"")?!="" { return false }
+        save_setting(t,key,claim)?
+        true
+    })?
+    if !held { return "The assignment changed before handoff." }
+    if create_worker_checkout(root,thread,base.head,branch).is_none() {
+        if !(std.sys.Fs.exists(repo.path) ?? true) && worktree_ref(root,"refs/heads/$branch")=="" {
+            run_sql(tx,"DELETE FROM settings WHERE key=? AND value=?",[key,claim])?
+        }
+        return "The new checkout could not be verified. Inspect the reserved branch and folder before retrying."
+    }
+    // No active provider may ever observe its own working directory change.
+    // Queue one immutable follow-up and apply the reservation at the checkpoint.
+    transaction(tx.db,true,|mut t: Tx| -> str {
+        if !can_move(t,c,root)? || setting(t,key,"")?!=claim {
+            return "The worker changed. The new checkout remains at ${repo.path} and was not attached."
+        }
+        let text = "$CONTINUE_ASSIGNMENT This thread moved to $branch at ${repo.path}. Use only the new checkout."
+        let accepted = first(t,r#"SELECT json_object('threadId',?,'messageId',?,'delivery','queue','queuePosition',0,'status','pending')"#,
+            [thread.clone(),command.clone()],"")?
+        let input = scalar(t,"SELECT json_object('handoff',json(?))",claim,"")?
+        run_sql(t,r#"INSERT INTO tot_worker_followups(command_id,environment_id,thread_id,requested_run,delivery,selection_json,
+            message,sender,input_json,status,accepted_json,created_at) VALUES(?,?,?,?,'start','',?,'',?,'pending',?,?)"#,
+            [command.clone(),c.env.clone(),thread.clone(),c.plan.run.clone(),text,input,accepted,worker_now(t)?])?
+        result.clone()
+    })?
+}
+
+// Called in the follow-up transaction after the old provider and checkpoint
+// lease have ended. The new provider verifies both ends of the Git link again.
+priv fn attach_move(tx: Tx, thread: str, source: str, command: str, now: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let data = scalar(tx,"SELECT input_json->'handoff' FROM tot_worker_followups WHERE command_id=? AND delivery='start'",command,"")?
+    if data=="" { return "" }
+    let claim = setting(tx,"worktree-move:$thread","")?
+    if claim=="" || data!=claim || scalar(tx,"SELECT ?->>'sourceRun'",data,"")?!=source || chat_access_mode(tx)?!="full-access" {
+        return "The worktree handoff no longer matches the worker."
+    }
+    let record = first(tx,r#"SELECT t.payload_json FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+        WHERE thread_id=?1 AND p.workspace_root=?2->>'root' AND t.runtime_mode='full-access' AND t.payload_json->>'worktreePath' IS NULL
+          AND NOT EXISTS(SELECT 1 FROM tot_worker_checkouts WHERE thread_id=?1)"#,[thread.clone(),data.clone()],"")?
+    if record=="" { return "The project or branch changed before handoff." }
+    run_sql(tx,r#"INSERT INTO tot_worker_checkouts(parent_run,request_id,identity_hash,thread_id,workspace_root,verified)
+        SELECT parent_run,request_id,identity_hash,thread_id,?2->>'root',1 FROM tot_delegations WHERE thread_id=?1"#,
+        [thread.clone(),data.clone()])?
+    run_sql(tx,r#"INSERT INTO tot_worktree_bases(thread_id,commit_id,branch,source,origin_hash,setup)
+        SELECT ?1,?2->>'$.result.baseCommit',?2->>'$.result.baseRef',?2->>'$.result.baseSource',?2->>'origin',
+            CASE WHEN ?2->>'$.result.setupScript.status'='skipped' THEN 'Skipped at request.' END"#,[thread.clone(),data.clone()])?
+    let payload = first(tx,r#"SELECT json_set(?1,'$.worktreePath',?2->>'$.result.worktreePath',
+        '$.branch',?2->>'$.result.branch','$.updatedAt',?3)"#,[record.clone(),data,now.clone()],"")?
+    workspace_event(tx,record,"thread.metadata-updated",payload,now)?
+    ""
+}
