@@ -129,7 +129,7 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
     ]
     .iter()
     .all(|header| headers.contains(header));
-    let detail = json!({
+    let mut detail = json!({
         "number":17, "repository":"example/demo", "title": if pull_revision == 0 { "Local fixture PR" } else { "Updated fixture PR" },
         "status": if pull_revision == 0 { "open" } else { "merged" }, "canWrite":true,
         "headSha": if pull_revision == 0 { "fixture-head" } else { "new-head" }, "changedFiles":3,
@@ -137,6 +137,13 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
                  {"path":"src/second.rs","additions":181}, {"path":"asset.png"}],
     });
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let source = query.contains("projectId=source");
+    if source {
+        detail["baseSha"] = json!("fixture-base");
+        detail["url"] = json!("https://source.tanstack.com/@example/demo/pull/17");
+    }
+    let matched = paired && query.contains("forge=source.tanstack.com")
+        && query.contains("repository=example%2Fdemo");
     let mut status = "200 OK";
     let mut mime = "application/json";
     let mut instance = "test-instance";
@@ -163,6 +170,14 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
         "/api/workbench/github/pull-requests" | "/api/workbench/github/pull-request" if pull_revision >= 2 => {
             status = if pull_revision == 2 { "502 Bad Gateway" } else { "403 Forbidden" };
             json!({"error": "Fixture read failed"}).to_string()
+        }
+        "/api/workbench/github/pull-requests" if source =>
+            json!({"repository":"example/demo","sourceDetail":true,"pullRequests":[detail]}).to_string(),
+        "/api/workbench/github/pull-request" if source && !matched => "{}".into(),
+        "/api/workbench/github/pull-request/diff" if source && !(matched && query.contains("head=fixture-head")
+            && query.contains("base=fixture-base")) => {
+            status = "409 Conflict";
+            json!({"error":"Wrong revision"}).to_string()
         }
         "/api/workbench/github/pull-requests" => json!({"pullRequests":[detail]}).to_string(),
         "/api/workbench/github/pull-request" => detail.to_string(),

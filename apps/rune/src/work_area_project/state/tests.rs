@@ -402,11 +402,35 @@ fn project_parity_markdown_media_line_anchor_and_active_file_refresh() {
 }
 
 #[test]
+fn source_pull_requests_open_read_only_and_pin_the_project_and_revisions() {
+    let fixture = Fixture::start();
+    let (mut rt, _) = runtime_at(&fixture, true, 620.);
+    rt.state.wa.show_pulls("source", "Demo", None);
+    let id = rt.state.wa.active_tab().unwrap().id;
+    wait_for(&mut rt, "pull-17");
+    click(&mut rt, "pull-17");
+    wait_for(&mut rt, "pull-tab-files");
+    assert!(rt.find("pull-source").is_some());
+    assert!(rt.find("pull-comment-input").is_none() && rt.find("pull-github").is_none());
+    rt.state.wa.act_on_pull_request(id, PullRequestAction::Comment("blocked".into()));
+    assert!(rt.state.wa.extra_mut(id).unwrap().pull.as_ref().unwrap().busy.is_none());
+    click(&mut rt, "pull-tab-files");
+    click(&mut rt, "pull-file-0");
+    wait_for(&mut rt, "pull-file-diff");
+    let pull = rt.state.wa.extra_mut(id).unwrap().pull.as_ref().unwrap();
+    assert!(pull.patch_for("src/first.rs").is_some());
+    rt.state.wa.show_pulls("source", "Demo", Some(("github.com", "example/demo", 17, crate::Page::Main)));
+    assert_ne!(rt.state.wa.active_tab().unwrap().id, id);
+    rt.state.wa.show_pulls("source", "Demo", Some(("source.tanstack.com", "example/demo", 17, crate::Page::Main)));
+    assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
+}
+
+#[test]
 fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     let fixture = Fixture::start();
     let (mut rt, files) = runtime(&fixture);
     let wa = &mut rt.state.wa;
-    wa.show_pulls("demo", "Demo", Some(("example/demo", 17, crate::Page::Main)));
+    wa.show_pulls("demo", "Demo", Some(("github.com", "example/demo", 17, crate::Page::Main)));
     let id = wa.active_tab().unwrap().id;
     assert_ne!(id, files);
     wait_for(&mut rt, "pull-tab-summary");
@@ -431,7 +455,7 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     click(&mut rt, "pull-back");
     assert_eq!(rt.state.wa.return_to_chat.take(), Some(crate::Page::Main));
     let project = crate::Page::Project("demo-bot".into());
-    rt.state.wa.show_pulls("demo", "Demo", Some(("example/demo", 17, project.clone())));
+    rt.state.wa.show_pulls("demo", "Demo", Some(("github.com", "example/demo", 17, project.clone())));
     rt.invalidate();
     rt.frame(0.);
     assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
@@ -511,6 +535,10 @@ fn project_pr_diff_viewed_marks_follow_the_revision() {
     pull.hide_viewed = true;
     assert!(!accept_detail(&mut pull, detail.clone()));
     assert!(pull.viewed.contains("src/lib.rs"));
+    detail.base_sha = "revised-base".into();
+    assert!(accept_detail(&mut pull, detail.clone()));
+    assert!(pull.viewed.is_empty() && !pull.hide_viewed);
+    pull.viewed.insert("src/lib.rs".into());
     detail.head_sha = "second".into();
     assert!(accept_detail(&mut pull, detail));
     assert!(pull.viewed.is_empty() && !pull.hide_viewed);

@@ -137,6 +137,8 @@ pub(crate) struct PullEvent {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub(crate) struct Queue {
+    #[serde(default, rename = "sourceDetail")]
+    source_detail: bool,
     #[serde(default, rename = "pullEvents")]
     pull_events: Vec<PullEvent>,
     #[serde(default)]
@@ -346,6 +348,10 @@ impl Panel {
     }
 
     pub(crate) fn waiting(&self) -> usize { self.queue.as_ref().map_or(0, |q| q.waiting) }
+
+    pub(super) fn source_detail(&self) -> bool {
+        self.queue.as_ref().is_some_and(|queue| queue.source_detail)
+    }
 
     pub(super) fn chat_pr_snapshot(&self) -> Option<(Instant, &[pull_request_links::Observation])> {
         let at = self.chat_pr_at.filter(|at| at.elapsed() < CHAT_PR_FRESHNESS)?;
@@ -778,7 +784,7 @@ pub(super) fn open_project_pulls(s: &mut State, project_id: &str, title: &str, t
             tx.focus_when_shown("project-pulls-back", false);
         }
     } else {
-        let link = single.as_ref().map(|(_, pr)| (pr.repository.as_str(), pr.number));
+        let link = single.as_ref().map(|(_, pr)| (pr.host.as_str(), pr.repository.as_str(), pr.number));
         s.show_project_pulls(project_id, title, link);
         if link.is_none() { tx.focus_when_shown("pulls-search-input", tx.by_keys()); }
     }
@@ -806,15 +812,19 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
         .role("link").label(description.clone()).help(description)
         .on_press_tx(move |s: &mut State, tx| {
             if pr.host == "source.tanstack.com" {
-                if pull_request_links::source_link(&url, pr.number)
-                    && let crate::ChatLink::System(link) = s.route_chat_link(&url) { let _ = tx.open_url(&link); }
-            } else if s.embedded {
+                if !pull_request_links::source_link(&url, &pr.repository, pr.number) { return; }
+                if !s.review.source_detail() {
+                    if let crate::ChatLink::System(link) = s.route_chat_link(&url) { let _ = tx.open_url(&link); }
+                    return;
+                }
+            }
+            if s.embedded {
                 s.open_review();
                 s.review.deselect();
                 s.review.selected = Some(key.clone());
                 load_detail(s, pr.clone());
             } else {
-                s.show_project_pulls(&pr.project_id, &name, Some((&pr.repository, pr.number)));
+                s.show_project_pulls(&pr.project_id, &name, Some((&pr.host, &pr.repository, pr.number)));
             }
         })
 }
@@ -880,16 +890,19 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let tone = status_tone(&item.status, c);
     // Meta wraps onto a second line instead of clipping words; the title takes two lines.
     let source = match item.pr.host.as_str() {
+        "source.tanstack.com" => label("Source", META, c.secondary),
         "origin.cursor.com" => label("Cursor", META, c.secondary),
         "github.com" => glyph(&icons::GITHUB, 13., c.secondary).role("img").label("GitHub").help("GitHub"),
         host => label(host, META, c.secondary),
     };
     let mut meta = row().w_full().gap(8.).items_center().min_w(0.).flex_wrap()
         .child(source)
-        .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted))
-        .child(row().gap(3.).items_center()
+        .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted));
+    if item.changed_files > 0 || item.additions > 0 || item.deletions > 0 {
+        meta = meta.child(row().gap(3.).items_center()
             .child(label(&format!("+{}", item.additions), CODE_META, c.working.alpha(0.85)))
             .child(label(&format!("−{}", item.deletions), CODE_META, c.error.alpha(0.8))));
+    }
     if item.status == "updated" { meta = meta.child(label("Updated", META, c.accent)); }
     if item.status == "changes-requested" { meta = meta.child(label("Waiting", META, c.paused)); }
     if item.mergeability == "conflicting" { meta = meta.child(label("Conflicts", META, c.error)); }
@@ -959,7 +972,7 @@ fn proof_view(s: &State, detail: &Detail, c: &Colors) -> El {
 fn actions(s: &State, detail: &Detail, c: &Colors) -> Option<El> {
     let panel = &s.review;
     let item = &detail.item;
-    if item.state != "open" || panel.compose.is_some() { return None; }
+    if item.pr.host == "source.tanstack.com" || item.state != "open" || panel.compose.is_some() { return None; }
     let busy = panel.action_job.is_pending();
     let conflicting = item.mergeability == "conflicting";
     let pending = item.checks.pending > 0 || item.is_draft || item.blockers.iter().any(|b| b.kind == "behind");
@@ -1055,6 +1068,7 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
     let url = item.url.clone();
     let (open_label, open_icon) = match item.pr.host.as_str() {
         "github.com" => ("Open on GitHub", &icons::GITHUB),
+        "source.tanstack.com" => ("Open on Source", &crate::hugeicons::EXTERNAL_LINK),
         "origin.cursor.com" => ("Open in Cursor", &crate::hugeicons::EXTERNAL_LINK),
         _ => ("Open pull request", &crate::hugeicons::EXTERNAL_LINK),
     };
@@ -1283,6 +1297,26 @@ mod tests {
             "mergeability": "mergeable", "blockers": [], "status": status, "byTot": true, "proofCount": 0,
             "task": {"id": "w1", "title": "Add dark mode"},
         })
+    }
+
+    #[test]
+    fn source_review_offers_the_original_without_write_actions() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.show_review = true;
+        s.catalog_loaded = true;
+        let mut pull = item(1, "needs-review", "App");
+        pull["ref"]["host"] = json!("source.tanstack.com");
+        pull["key"] = json!("source.tanstack.com/me/app#1");
+        pull["url"] = json!("https://source.tanstack.com/@me/app/pull/1");
+        pull["canMerge"] = json!(true);
+        s.review.load_for_test(json!({"items":[pull],"sourceDetail":true}), Some(pull));
+        let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "review-detail").is_some());
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Open on Source")));
+        for key in ["review-approve", "review-reject", "review-ask-proof"] {
+            assert!(find(&rt, key).is_none());
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub(super) fn view<S: 'static>(
     let Some(patch) = file_patch.or_else(|| patches.full()) else {
         return state_message(
             "pull-file-limited",
-            "GitHub did not send a patch for this file.",
+            "There’s no patch for this file.",
             c.muted,
         );
     };
@@ -111,7 +111,7 @@ pub(super) fn view<S: 'static>(
     if !raw && full {
         return body.child(state_message(
             "pull-file-limited",
-            "No patch could be matched to this file. Raw PR diff shows everything GitHub sent.",
+            "No patch could be matched to this file. Raw PR diff shows all available changes.",
             c.muted,
         ));
     }
@@ -270,7 +270,7 @@ fn review_note(review: &Review, file: Option<&PullRequestFile>) -> Option<&'stat
     }
     match review.issue {
         Some(ReviewIssue::Incomplete) => {
-            Some("This patch ends unexpectedly. Use Raw diff to inspect what GitHub sent.")
+            Some("This patch ends unexpectedly. Use Raw diff to inspect the available changes.")
         }
         Some(ReviewIssue::Unsupported) => {
             Some("Some of this patch can’t be displayed as code. Use Raw diff to inspect it.")
@@ -282,7 +282,7 @@ fn review_note(review: &Review, file: Option<&PullRequestFile>) -> Option<&'stat
             f.additions != review.additions || f.deletions != review.deletions
         }) =>
         {
-            Some("Line totals don’t match GitHub’s file summary. Some changes may be missing.")
+            Some("Line totals don’t match the file summary. Some changes may be missing.")
         }
         None if review.rows.is_empty() => Some("No text lines changed."),
         None => None,

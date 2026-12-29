@@ -2161,10 +2161,10 @@ impl State {
         self.work_area_state.on_open(current_project_id, &self.catalog);
         self.work_area = true;
     }
-    fn show_project_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64)>) {
+    fn show_project_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, &str, u64)>) {
         if !self.work_area { self.open_work_area(); }
         self.work_area_state.bench.expanded = false;
-        self.work_area_state.show_pulls(project_id, title, link.map(|(repo, number)| (repo, number, self.page.clone())));
+        self.work_area_state.show_pulls(project_id, title, link.map(|(host, repo, number)| (host, repo, number, self.page.clone())));
     }
 
     /// Routes an ordinary web link from chat. Desktop opens it as a new Work area browser page

@@ -28,7 +28,7 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
     let title, status, state, url: String
     let project: Named
     let task: Named?
-    let body, headSha, headBranch, baseBranch, author, mergeability: String?
+    let body, headSha, baseSha, headBranch, baseBranch, author, mergeability: String?
     let canMerge, isDraft: Bool?
     let additions, deletions, changedFiles, proofCount: Int?
     let checks: Counts
@@ -36,7 +36,10 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
     let allChecks: [Check]?
     let blockers: [Blocker]
     let proof: [Proof]?
-    var subtitle: String { "\(project.title ?? ref.repository) #\(ref.number)" }
+    var subtitle: String {
+        let name = "\(project.title ?? ref.repository) #\(ref.number)"
+        return ref.host == "source.tanstack.com" ? "\(name) · Source" : name
+    }
 }
 
 struct NativeReview: View {

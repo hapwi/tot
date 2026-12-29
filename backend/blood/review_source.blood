@@ -8,7 +8,7 @@ fn init_reviews(db: u64) needs { SQLite } fails { DbError } {
 }
 
 priv const REVIEW_PULL: str = r#"fragment Review on PullRequest {
-  number title url state isDraft headRefName baseRefName headRefOid createdAt updatedAt mergedAt closedAt
+  number title url state isDraft headRefName baseRefName headRefOid baseRefOid createdAt updatedAt mergedAt closedAt
   additions deletions changedFiles reviewDecision mergeable mergeStateStatus autoMergeRequest { enabledAt }
   author { __typename login }
   labels(first: 1) { nodes { name color } }
@@ -85,7 +85,7 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
           json_object('ref',json_object('projectId',?3,'host',?5,'repository',?2->>'nameWithOwner','number',d->'number'),
             'project',json_object('id',?3,'title',?4),'title',d->>'title','url',d->>'url','author',d->>'$$.author.login',
             'state',CASE d->>'status' WHEN 'draft' THEN 'open' ELSE d->>'status' END,'isDraft',json(CASE WHEN d->>'status'='draft' THEN 'true' ELSE 'false' END),
-            'headSha',nullif(v->>'headRefOid',''),'headBranch',d->>'headBranch','baseBranch',d->>'baseBranch','additions',d->'additions','deletions',d->'deletions',
+            'headSha',nullif(v->>'headRefOid',''),'baseSha',nullif(v->>'baseRefOid',''),'headBranch',d->>'headBranch','baseBranch',d->>'baseBranch','additions',d->'additions','deletions',d->'deletions',
             'changedFiles',coalesce(v->>'changedFiles',0),'createdAt',d->>'createdAt','updatedAt',d->>'updatedAt','mergedAt',d->>'mergedAt','checks',json(d->'checks'),
             'review',d->>'review','mergeState',v->>'mergeStateStatus','mergeability',CASE v->>'mergeable' WHEN 'MERGEABLE' THEN 'mergeable' WHEN 'CONFLICTING' THEN 'conflicting' ELSE 'unknown' END,
             'autoMerge',json(CASE WHEN json_type(v,'$$.autoMergeRequest')='object' THEN 'true' ELSE 'false' END),

@@ -35,7 +35,7 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
           WHEN d.d->>'state'='approved' AND d.d->>'headSha' IS p.data->>'headSha' THEN 'merging'
           WHEN d.d->>'state'='rejected' THEN CASE WHEN d.d->>'headSha' IS p.data->>'headSha' THEN 'changes-requested' ELSE 'updated' END
           ELSE 'needs-review' END AS status
-        FROM tot_review_pulls p LEFT JOIN decisions d USING(key) WHERE p.data->>'$.ref.host'='github.com'),
+        FROM tot_review_pulls p LEFT JOIN decisions d USING(key) WHERE p.data->>'$.ref.host' IN ('github.com','source.tanstack.com')),
     items AS (SELECT j.key,j.project_id,j.status,j.data->>'updatedAt' AS updated,j.data->>'state' AS state,j.d,json_set(json_remove(j.data,'$.behind','$.canMerge','$.method','$.createdAt','$.review','$.mergeState'),
         '$.key',j.key,'$.status',j.status,'$.decision',json(j.d),
         '$.blockers',json((SELECT json_group_array(json_object('kind',kind,'text',text,'blocking',json(blocking))) FROM (
@@ -85,7 +85,7 @@ priv fn review_list(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { 
             ORDER BY data->>'state'='open' DESC,updated DESC LIMIT 240)
         SELECT json_object('items',json((SELECT json_group_array(json(item) ORDER BY updated DESC) FROM queue)),
           'waiting',(SELECT count(*) FROM queue WHERE status IN ('needs-review','updated')),
-          'chatPullRequests',json((SELECT json_group_array(json(pull) ORDER BY state='open' DESC,updated DESC) FROM chat)),
+          'sourceDetail',json('true'),'chatPullRequests',json((SELECT json_group_array(json(pull) ORDER BY state='open' DESC,updated DESC) FROM chat)),
           'pullEvents',json((SELECT json_group_array(json(event)) FROM shared)),
           'errors',json((SELECT json_group_array(json_object('title',title,'message',error)) FROM (SELECT p.value->>'title' AS title,r.error FROM tot_review_projects r
             JOIN settings s ON s.key='discovery' JOIN json_each(s.value,'$$.projects') p ON p.value->>'id'=r.project_id
@@ -161,14 +161,29 @@ fn review_http(host: Tx, execution: u64, req: http.Request) -> http.Response
             review_list(host,tx,env)?
         } else if action=="activity" { review_activity(host,tx,env)? } else {
             let ref = first(host,r#"SELECT CASE WHEN json_type(?1,'$.ref.projectId')='text' AND json_type(?1,'$.ref.repository')='text' AND json_type(?1,'$.ref.number')='integer'
-                AND ?1->>'$.ref.number'>0 AND lower(coalesce(?1->>'$.ref.host','github.com'))='github.com' THEN ?1->'ref' ELSE '' END"#,[raw.clone()],"")?
+                AND ?1->>'$.ref.number'>0 AND lower(coalesce(?1->>'$.ref.host','github.com')) IN ('github.com','source.tanstack.com')
+                THEN ?1->'ref' ELSE '' END"#,[raw.clone()],"")?
             if ref=="" { return denied(400,"Choose a pull request.") }
             let known = local_projects(host,tx,scalar(host,"SELECT ?->>'projectId'",ref,"")?)?
             if known.len()!=1 { return denied(400,"This project is no longer registered here.") }
             let repository = scalar(host,"SELECT ?->>'repository'",ref,"")?
             let number = std.num.parse_i64(scalar(host,"SELECT ?->>'number'",ref,"")?) ?? 0
-            refresh_review(host,known[0],repository,number)?
-            let key = "github.com/${std.text.lower(repository)}#$number"
+            let forge = scalar(host,"SELECT lower(coalesce(?->>'host','github.com'))",ref,"")?
+            if forge=="source.tanstack.com" {
+                if action!="read" { return denied(403,"Open this pull request on Source to make changes.") }
+                let origin = pull_origin(known[0].root)
+                if origin.0!=forge || std.text.lower(origin.1)!=std.text.lower(repository) {
+                    return denied(400,"That pull request belongs to another repository. Refresh the review queue.")
+                }
+                let row = source_view(host,known[0].root,origin.1,"$number",false)?
+                if channel_environment(host,tx)?!=env || pull_origin(known[0].root)!=origin ||
+                    main_project_root(host,tx,known[0].entry.id)?!=known[0].root || bench_workspace(host,tx,known[0].entry.id,"")?=="" {
+                    return denied(409,"The project registration changed. Refresh the review queue.")
+                }
+                let repo = scalar(host,"SELECT json_object('nameWithOwner',?)",origin.1,"")?
+                transaction(host.db,true,|mut t: Tx| -> () { save_pulls(t,known[0],repo,"[$row]",true,forge)? })?
+            } else { refresh_review(host,known[0],repository,number)? }
+            let key = "$forge/${std.text.lower(repository)}#$number"
             let item = pull_read(host,tx,key)?
             if item=="" { return denied(400,"This pull request is no longer available.") }
             let pull = scalar(host,"SELECT data FROM tot_review_pulls WHERE key=?",key,"{}")?

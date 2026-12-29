@@ -249,6 +249,8 @@ pub struct PullRequestSummary {
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestList {
     #[serde(default)]
+    pub source_detail: bool,
+    #[serde(default)]
     pub repository: String,
     #[serde(default)]
     pub pull_requests: Vec<PullRequestSummary>,
@@ -344,6 +346,8 @@ pub struct PullRequestDetail {
     pub body: String,
     #[serde(default)]
     pub head_sha: String,
+    #[serde(default)]
+    pub base_sha: String,
     #[serde(default)]
     pub changed_files: u64,
     #[serde(default)]
