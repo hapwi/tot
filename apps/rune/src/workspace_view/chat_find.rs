@@ -100,6 +100,7 @@ pub(super) fn trigger(c: &Colors) -> El {
 /// Collect only text the transcript actually presents, never hidden instructions or tool inputs.
 pub(super) struct Matches {
     query: String,
+    scratch: String,
     keys: Vec<String>,
 }
 
@@ -107,19 +108,22 @@ impl Matches {
     pub fn new(s: &State) -> Self {
         Self {
             query: if s.chat_find.open {
-                s.chat_find.query.text.trim().to_lowercase()
+                crate::search_text::fold(s.chat_find.query.text.trim())
             } else {
                 String::new()
             },
+            scratch: String::new(),
             keys: Vec::new(),
         }
     }
 
     pub fn record(&mut self, key: &str, prompt: Option<&str>, body: &str) {
         if self.query.is_empty() { return; }
-        if body.to_lowercase().contains(&self.query)
-            || prompt.is_some_and(|p| p.to_lowercase().contains(&self.query))
-        {
+        let mut matches = |text: &str| {
+            crate::search_text::fold_into(text, &mut self.scratch);
+            self.scratch.contains(&self.query)
+        };
+        if matches(body) || prompt.is_some_and(matches) {
             self.keys.push(key.to_owned());
         }
     }

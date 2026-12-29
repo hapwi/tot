@@ -3,12 +3,48 @@ import Foundation
 struct MessageMatch: Identifiable, Sendable {
     let id: String
     let excerpt: String
+}
 
-    nonisolated static func match(_ id: String, text: String, query: String) -> Self? {
-        guard !query.isEmpty, let range = text.localizedStandardRange(of: query) else { return nil }
+nonisolated struct MessageQuery: Sendable {
+    private let query: String
+    private let hasQuotes: Bool
+
+    init(_ value: String) {
+        query = Self.straighten(value)
+        hasQuotes = query.contains("'") || query.contains("\"")
+    }
+
+    private static func straighten(_ value: String) -> String {
+        guard value.utf8.contains(0xe2) else { return value }
+        var result = ""
+        result.reserveCapacity(value.utf8.count)
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "‘", "’": result.append("'")
+            case "“", "”": result.append("\"")
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
+    private func range(in text: String) -> Range<String.Index>? {
+        guard !query.isEmpty else { return nil }
+        guard hasQuotes else { return text.localizedStandardRange(of: query) }
+        let searchable = Self.straighten(text)
+        guard let match = searchable.localizedStandardRange(of: query) else { return nil }
+        // Each replacement is one UTF-16 unit. Preserve the original excerpt
+        // even when an earlier quote changed its UTF-8 byte offset.
+        return Range(NSRange(match, in: searchable), in: text)
+    }
+
+    func contains(_ text: String) -> Bool { range(in: text) != nil }
+
+    func match(_ id: String, text: String) -> MessageMatch? {
+        guard let range = range(in: text) else { return nil }
         let start = text.index(range.lowerBound, offsetBy: -32, limitedBy: text.startIndex) ?? text.startIndex
         let snippet = text[start...].prefix(180).replacingOccurrences(of: "\n", with: " ")
-        return Self(id: id, excerpt: (start == text.startIndex ? "" : "…") + snippet)
+        return MessageMatch(id: id, excerpt: (start == text.startIndex ? "" : "…") + snippet)
     }
 }
 

@@ -2,10 +2,15 @@ import Foundation
 
 @main struct MessageSearchChecks {
     static func main() {
-        let entry = MessageMatch.match("m1", text: String(repeating: "🍎", count: 40) + "café\nhere", query: "CAFE")!
+        let entry = MessageQuery("CAFE").match("m1", text: String(repeating: "🍎", count: 40) + "café\nhere")!
         precondition(entry.excerpt.hasPrefix("…") && entry.excerpt.hasSuffix("café here"))
-        precondition(MessageMatch.match("m1", text: "private", query: "other") == nil)
-        precondition(MessageMatch.match("m1", text: "private", query: "") == nil)
+        precondition(MessageQuery("other").match("m1", text: "private") == nil)
+        precondition(MessageQuery("").match("m1", text: "private") == nil)
+        let quoted = "‘hi’" + String(repeating: "👩🏽‍💻", count: 40) + "Café’s “Update”"
+        let hit = MessageQuery("cafe's \"update\"").match("q", text: quoted)!
+        precondition(hit.excerpt == "…" + String(repeating: "👩🏽‍💻", count: 32) + "Café’s “Update”")
+        precondition(MessageQuery("‘Tot’s’").contains("'Tot's'"))
+        precondition(!MessageQuery("‘Tot’s’").contains("Tots"))
         let newer = MessageMatch(id: "new", excerpt: "hit")
         let older = MessageMatch(id: "old", excerpt: "hit")
         var scan = EarlierMessageSearch(matches: [entry])

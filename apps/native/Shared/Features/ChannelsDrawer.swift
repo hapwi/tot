@@ -216,15 +216,16 @@ struct ChannelsDrawer: View {
         let workersOnly = query.hasPrefix("@")
         let toolsOnly = query.hasPrefix(">")
         let term = String(query.dropFirst(workersOnly || toolsOnly ? 1 : 0)).trimmingCharacters(in: .whitespaces)
+        let search = MessageQuery(term)
         let channels = workersOnly || toolsOnly ? [] : store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders)
-            .filter { term.isEmpty || $0.title.localizedStandardContains(term) }
+            .filter { term.isEmpty || search.contains($0.title) }
         let pinned = channels.filter(\.pinned)
         let others = channels.filter { !$0.pinned }
         let workers = query.isEmpty || toolsOnly ? [] : store.searchableWorkers.filter {
-            term.isEmpty || $0.title.localizedStandardContains(term) || $0.projectTitle?.localizedStandardContains(term) == true
+            term.isEmpty || search.contains($0.title) || $0.projectTitle.map(search.contains) == true
         }
         let people = query.isEmpty || workersOnly || toolsOnly ? [] : store.phonePersonas.filter {
-            $0.title.localizedStandardContains(query)
+            search.contains($0.title)
         }
         let messages = searched == query ? matches : []
         if toolsOnly {
@@ -513,6 +514,7 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
 private extension MessageMatch {
     nonisolated static func find(_ query: String, in rows: [ConversationRow]) -> [Self] {
         var results: [Self] = []
+        let search = MessageQuery(query)
         for row in rows.reversed() {
             guard !Task.isCancelled else { return [] }
             let messages: [ChatMessage]
@@ -522,7 +524,7 @@ private extension MessageMatch {
             case .day, .workLog, .visual: continue
             }
             for message in messages.reversed() {
-                if let match = match(message.id, text: message.text, query: query) { results.append(match) }
+                if let match = search.match(message.id, text: message.text) { results.append(match) }
             }
         }
         return results
@@ -651,9 +653,10 @@ struct ThreadMessageSearch: View {
             }
             search = Task.detached(priority: .userInitiated) {
                 var results: [MessageMatch] = []
+                let query = MessageQuery(value)
                 for item in messages.reversed() {
                     if Task.isCancelled { break }
-                    if let text = item.text, let match = MessageMatch.match(item.id, text: text, query: value) {
+                    if let text = item.text, let match = query.match(item.id, text: text) {
                         results.append(match)
                     }
                 }

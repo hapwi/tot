@@ -221,10 +221,14 @@ fn project_list<S: 'static>(
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let has_projects = !projects.is_empty();
-    let query = wa.launcher_filter.text.trim().to_lowercase();
+    let query = crate::search_text::fold(wa.launcher_filter.text.trim());
+    let mut title = String::new();
     let matches: Vec<_> = projects
         .iter()
-        .filter(|p| query.is_empty() || p.title.to_lowercase().contains(&query))
+        .filter(|p| query.is_empty() || {
+            crate::search_text::fold_into(&p.title, &mut title);
+            title.contains(&query)
+        })
         .collect();
     let row_key = |id: &str| format!("launcher-project-{id}");
     let first = matches.first().map(|p| (p.id.clone(), p.title.clone(), row_key(&p.id)));

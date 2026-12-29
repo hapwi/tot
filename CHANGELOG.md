@@ -14,7 +14,7 @@
 - Open Source pull requests from desktop chat and the Review list on both devices. Inspect changed files on iPhone and see commits and discussion on desktop. Tot keeps reviews from different forges separate and asks you to refresh if a diff changed.
 - In Files, filter the entire folder and page past the first 500 entries. Project reviews can reach those files too. Unchanged previews no longer download again every five seconds on updated hosts.
 - Long replies use less bandwidth on desktop and iPhone. Tot recovers missing text after a disconnect and keeps delayed updates from replacing completed answers. Idle paired connections also do less database work.
-- Search earlier messages on desktop and iPhone. Find skips pages without matches, stops at the closest earlier result and lets you stop or continue after eight pages.
+- Search earlier messages on desktop and iPhone. Project and message searches match both curly and straight quotes. Find skips pages without matches, stops at the closest earlier result and lets you stop or continue after eight pages.
 - Scroll up to load older messages without losing your place. Switching conversations on desktop keeps the selection and undo history in your unsent draft, including in Mini Chat.
 - On iPhone, older messages are reachable again on hosts that send the paging cursor separately. Long conversations update faster, and you can send or dictate while an earlier page loads.
 - Tot can check shared calendar openings and totals across duplicate records locally. Codex can call tools immediately in compact connected-app catalogs of up to 32 tools and loads larger catalogs on demand.

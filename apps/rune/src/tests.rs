@@ -7761,14 +7761,14 @@ fn chat_find_reveals_loaded_matches_and_preserves_the_draft() {
     s.editor = TextEdit::new("draft");
     s.messages = serde_json::from_value(json!((0..80).map(|i| json!({
         "id":format!("find-{i}"), "role":"assistant",
-        "text":if i == 4 || i == 62 { format!("Needle {i}") } else { format!("Other {i}") }
+        "text": match i { 4 => "Needle’s eye".to_owned(), 62 => "Needle's eye".to_owned(), _ => format!("Other {i}") }
     })).collect::<Vec<_>>())).unwrap();
     let mut rt = Runtime::new(s, view, (1100., 735.), Env::new(true, 1.));
     rt.on_key = Some(crate::on_key);
     settle(&mut rt);
     rt.key(chord('f'));
     settle(&mut rt);
-    rt.key(KeyEvent { key: Key::Text("needle".into()), mods: Default::default() });
+    rt.key(KeyEvent { key: Key::Text("needle’s".into()), mods: Default::default() });
     settle(&mut rt);
     assert_eq!(rt.state.chat_find.current.as_deref(), Some("entry/find-62"));
     rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });

@@ -59,6 +59,7 @@ pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
 use host::chat_updates::{ACTIVITY, MAIN, MAIN_STATUS, PROJECTS, THREADS};
 mod worker_history;
+mod search_text;
 mod workspace_view;
 use rune::{App, AppSpec, Key, KeyEvent, Latest, TextEdit, Tx};
 use std::{
