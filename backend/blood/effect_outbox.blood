@@ -320,6 +320,18 @@ priv fn claim_next(db: u64, worker: str, kind: str, now: str, lease_ms: i64, ski
 
 fn claim_effect_tx(tx: Tx, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool,
     local_codex: bool, eligible: str) -> Option<EffectClaim> needs { SQLite } fails { DbError, std.json.Bad } {
+    // When the wall clock moves back, an already accepted job can appear to
+    // have been written in the future. Keep each retry's delay and the FIFO
+    // barrier, and only touch pending work eligible for this local queue.
+    run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox
+        SET updated_at=?1,available_at=CASE WHEN available_at<=updated_at THEN ?1
+          ELSE strftime('%Y-%m-%dT%H:%M:%fZ',?1,printf('+%.3f seconds',
+            unixepoch(available_at,'subsec')-unixepoch(updated_at,'subsec'))) END
+        WHERE status='pending' AND effect_type=?2 AND available_at>?1 AND updated_at>?1
+          AND (?3='' OR effect_id IN (SELECT value FROM json_each(nullif(?3,''))))
+          AND (?4='false' OR ?3!='' OR effect_id IN (SELECT effect_id FROM tot_provider_jobs))
+          AND unixepoch(available_at,'subsec') IS NOT NULL AND unixepoch(updated_at,'subsec') IS NOT NULL"#,
+        [now.clone(),kind.clone(),eligible.clone(),"$local_codex"])?
     let raw = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',
         attempt_count=attempt_count+1,lease_owner=?1,
         lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?2,printf('+%.3f seconds',?3/1000.0)),

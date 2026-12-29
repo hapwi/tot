@@ -69,3 +69,35 @@ test "first turn rolls back on outbox failure and recovers without resending" {
         })?
     }
 }
+
+test "provider work survives clock rollback without skipping backoff or stealing a claim" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("clock", |dir: str| -> () {
+            let db = SQLite.open("$dir/execution.sqlite")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            let future = "2026-12-31T00:00:00.000Z"
+            let now = "2026-12-01T00:00:00.000Z"
+            let capture = r#"{"type":"checkpoint.capture"}"#
+            enqueue_effect(tx,"delayed","retry","worker-a",capture,future,future)?
+            let .Some(retry) = claim_effect(db,"one","checkpoint.capture",future,1000,false)? else { assert false; return }
+            assert resolve_effect(tx,retry,"pending",future,"busy",500)?
+            enqueue_effect(tx,"running","live","worker-b",capture,future,future)?
+            let .Some(live) = claim_effect(db,"one","checkpoint.capture",future,1000,false)? else { assert false; return }
+            enqueue_effect(tx,"start","accepted","worker-c",r#"{"type":"provider-turn.start"}"#,future,future)?
+            enqueue_effect(tx,"queued","next","worker-a",capture,now,now)?
+            assert claim_next(db,"local","provider-turn.start",now,1000,false,true)?.is_none()
+            assert first(tx,"SELECT available_at FROM orchestration_v2_effect_outbox WHERE effect_id='start'",[],"")?==future
+            let .Some(start) = claim_effect(db,"two","provider-turn.start",now,1000,false)? else { assert false; return }
+            assert start.id=="start" && start.attempt==1
+            assert claim_effect(db,"two","checkpoint.capture",now,1000,false)?.is_none()
+            assert claim_effect(db,"two","checkpoint.capture","2026-12-01T00:00:00.499Z",1000,false)?.is_none()
+            let .Some(next) = claim_effect(db,"two","checkpoint.capture","2026-12-01T00:00:00.500Z",1000,false)? else { assert false; return }
+            assert next.id=="delayed" && next.attempt==2
+            assert !resolve_effect(tx,retry,"succeeded",now,"",0)?
+            assert resolve_effect(tx,live,"succeeded",now,"",0)?
+        })?
+    }
+}
