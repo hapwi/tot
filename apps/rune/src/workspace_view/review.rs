@@ -407,7 +407,10 @@ impl Panel {
             Some("New commits are available.")
         } else if latest.status != shown.status || latest.state != shown.state || latest.is_draft != shown.is_draft {
             Some("The pull request status changed.")
-        } else if latest.checks != shown.checks {
+        } else if latest.checks != shown.checks
+            && (latest.pr.host != "source.tanstack.com" || latest.checks.total != 0) {
+            // Source only returns checks on an individual read. An empty
+            // summary cannot mark a live result stale or clear a failure.
             Some("Check results changed.")
         } else {
             None
@@ -458,7 +461,12 @@ impl Panel {
 
 fn client(s: &State) -> crate::desktop_surfaces::DesktopClient { s.surfaces.client.clone() }
 
-fn refresh(s: &mut State) { request_list(s, true); }
+fn refresh(s: &mut State) {
+    request_list(s, true);
+    if s.review.detail.as_ref().is_some_and(|d| d.item.pr.host == "source.tanstack.com") {
+        reload_detail(s);
+    }
+}
 
 fn request_list(s: &mut State, manual: bool) {
     if s.review.list_job.is_pending() { return; }
@@ -1501,7 +1509,10 @@ mod tests {
         pull["key"] = json!("source.tanstack.com/me/app#1");
         pull["url"] = json!("https://source.tanstack.com/@me/app/pull/1");
         pull["canMerge"] = json!(true);
-        s.review.load_for_test(json!({"items":[pull],"sourceDetail":true}), Some(pull));
+        let mut summary = pull.clone();
+        summary["checks"] = json!({"total":0});
+        s.review.load_for_test(json!({"items":[summary],"sourceDetail":true}), Some(pull));
+        assert_eq!(s.review.detail_update(), None);
         let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
         settle(&mut rt);
         assert!(find(&rt, "review-detail").is_some());
