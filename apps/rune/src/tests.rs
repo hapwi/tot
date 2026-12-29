@@ -2148,6 +2148,10 @@ fn recent_refresh_keeps_the_reader_and_repairs_a_missed_window_in_order() {
 fn scrolling_toward_the_top_fetches_one_page_and_holds_the_visible_reply() {
     use std::sync::{Arc, Mutex};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
+        earlier_pages: [
+            json!({"messages":[{"role":"user","id":"gap1","text":"Other"}],"hasOlder":true,"cursor":"40"}),
+            json!({"messages":[],"hasOlder":true,"cursor":"30"}),
+        ].into(),
         history: (0..50).map(|i| json!({"id":format!("old{i}"),"role":"assistant","text":format!("Old {i}")})).collect(),
         ..Default::default()
     }));
@@ -3716,6 +3720,7 @@ struct AttachmentHost {
     fail_sends: usize,
     fail_uploads: usize,
     history: Vec<Value>,
+    earlier_pages: std::collections::VecDeque<Value>,
     worker_history: Vec<Value>,
     project_history_reads: usize,
     attachment_reads: Vec<String>,
@@ -3892,6 +3897,8 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                             }
                         }
                     }
+                    "/api/messages" if path.contains("before=") && !h.earlier_pages.is_empty() =>
+                        ("200 OK", h.earlier_pages.pop_front().unwrap()),
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
                     "/api/act-as" | "/api/act-as?settledProject=project" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
                     "/api/agent" if h.history_access_denied => ("403 Forbidden", json!({"error":"Access was revoked."})),
@@ -7666,6 +7673,10 @@ fn generated_attachment_waits_for_its_exact_run_and_the_sibling_text() {
 fn chat_find_opens_the_nearest_earlier_result_without_losing_focus() {
     use std::sync::{Arc, Mutex};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
+        earlier_pages: [
+            json!({"messages":[{"role":"user","id":"gap1","text":"Other"}],"hasOlder":true,"cursor":"40"}),
+            json!({"messages":[],"hasOlder":true,"cursor":"30"}),
+        ].into(),
         history: (0..50).map(|i| json!({"id":format!("old{i}"),"role":"assistant",
             "text":if i == 5 || i == 20 { "Needle" } else { "Other" }})).collect(),
         ..Default::default()
@@ -7689,6 +7700,8 @@ fn chat_find_opens_the_nearest_earlier_result_without_losing_focus() {
     press(&mut rt, "chat-find-earlier");
     pump(&mut rt, "nearest older result", |s| s.chat_find.current.as_deref() == Some("entry/old20"));
     settle(&mut rt);
+    assert!(!rt.state.chat_find.searching());
+    assert_eq!(rt.state.older_messages.len(), 51);
     assert!(find(&rt, "chat-find-earlier").is_none());
     assert!(rt.elements().into_iter().any(|e| e.key.as_deref() == Some("chat-find-query") && e.focused));
     assert!((0. ..670.).contains(&find(&rt, "entry/old20").unwrap()[1]));
@@ -7696,6 +7709,43 @@ fn chat_find_opens_the_nearest_earlier_result_without_losing_focus() {
     settle(&mut rt);
     assert!(!rt.state.chat_find.open);
     assert_eq!(rt.state.editor.text, "unsent");
+}
+
+#[test]
+fn chat_find_limits_automatic_pages_and_can_resume_or_stop() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        earlier_pages: (1..=12).rev().map(|i| json!({
+            "messages":[],"hasOlder":true,"cursor":i.to_string()
+        })).collect(),
+        ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.older = Some(HistoryCursor::Main("13".into()));
+    s.messages = vec![reply("other")];
+    let mut rt = Runtime::new(s, view, (395., 670.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    rt.key(chord('f'));
+    settle(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("missing".into()), mods: Default::default() });
+    settle(&mut rt);
+    press(&mut rt, "chat-find-earlier");
+    pump(&mut rt, "end of search batch", |s| !s.chat_find.searching());
+    assert_eq!(fixture.lock().unwrap().earlier_pages.len(), 4);
+    rt.poll = None;
+    press(&mut rt, "chat-find-earlier");
+    assert!(rt.state.chat_find.searching());
+    settle(&mut rt);
+    press(&mut rt, "chat-find-earlier");
+    assert!(!rt.state.chat_find.searching());
+    rt.poll = Some(poll);
+    pump(&mut rt, "outstanding read", |s| s.older == Some(HistoryCursor::Main("4".into())));
+    settle(&mut rt);
+    assert_eq!(fixture.lock().unwrap().earlier_pages.len(), 3);
 }
 
 #[test]

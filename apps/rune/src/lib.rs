@@ -474,6 +474,7 @@ impl State {
         }
     }
     fn forget_earlier(&mut self) {
+        self.chat_find.stop_search();
         self.earlier.cancel();
         self.older_messages.clear();
         self.worker_earlier_conversation = None;
@@ -721,6 +722,7 @@ impl State {
     fn prefetch_history(&mut self) {
         if !matches!(self.page, Page::Main | Page::Worker { .. })
             && self.transcript_opening.is_none()
+            && !self.chat_find.open
             && self.history_prefetch_remaining > 0
             && self.older.is_some()
             && self.messages.len() + self.older_messages.len() < 14
@@ -2598,6 +2600,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 tx.instant();
             }
             Err(error) => {
+                s.chat_find.stop_search();
                 // A retry may ask for the same cursor again.
                 s.earlier.cancel();
                 if !matches!(s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)) {

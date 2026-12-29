@@ -10,6 +10,12 @@ if [[ "${1:-}" == "--dictation-wake-lock" ]]; then
   "$out/dictation-wake-lock-checks"
   exit
 fi
+if [[ "${1:-}" == "--message-search" ]]; then
+  swiftc -swift-version 6 -parse-as-library -o "$out/message-search-checks" \
+    Shared/Domain/MessageSearch.swift Tests/MessageSearchChecks.swift
+  "$out/message-search-checks"
+  exit
+fi
 if [[ "${1:-}" == "--review-patch" ]]; then
   swiftc -swift-version 6 -parse-as-library -o "$out/review-patch-checks" \
     Shared/Connection/TotError.swift Shared/Domain/ReviewPatch.swift Tests/ReviewPatchChecks.swift

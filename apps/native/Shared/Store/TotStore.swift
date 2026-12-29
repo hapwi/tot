@@ -480,6 +480,9 @@ final class TotStore {
         if starts != activityStarts { activityStarts = starts }
     }
     var hasOlder: Bool { cursor != nil || threadWindow?.historyCursor != nil }
+    var searchCursor: MessageSearchCursor? {
+        hasOlder ? .main(cursor, threadWindow?.historyCursor) : nil
+    }
     var agents: [Agent] {
         var byID: [String: Agent] = [:]
         for agent in state?.agents?.all ?? [] { byID[agent.id] = agent }
@@ -1770,9 +1773,10 @@ final class TotStore {
         }
     }
 
-    func loadOlder() async {
+    @discardableResult
+    func loadOlder() async -> Bool {
         // Paging is a read. Keep sending and dictation available while it runs.
-        guard let api, hasOlder, !busy, !loadingHistory else { return }
+        guard let api, hasOlder, !busy, !loadingHistory else { return false }
         let request = UUID()
         historyRead = request
         defer { if historyRead == request { historyRead = nil } }
@@ -1784,9 +1788,10 @@ final class TotStore {
         async let timeline = loadNativeHistory(nativeCursor, channel: channel, feed: feed)
         let messageError = await loadPublicHistory(api)
         let timelineError = await timeline
-        guard self.api === api, !Task.isCancelled else { return }
+        guard self.api === api, historyRead == request, !Task.isCancelled else { return false }
         rebuildConversation()
-        if let error = timelineError ?? messageError { self.error = error }
+        if let error = timelineError ?? messageError { self.error = error; return false }
+        return true
     }
 
     private func loadPublicHistory(_ api: BackendClient) async -> String? {

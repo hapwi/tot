@@ -17,7 +17,7 @@ Clients opt in with `delta=1`. Existing subscribers continue to receive snapshot
 
 The host sends a snapshot after a correction, metadata change, completion or reconnect. The 900,000-byte limit also applies to the reconstructed snapshot, including JSON escaping. If a snapshot cannot be sent, the host discards that base and clients can still read durable history. Project and worker feeds keep their separate page limits and access checks.
 
-Desktop retains at most 64 live replies and 900,000 bytes of reply IDs and text per subscription. Live text only extends an existing, streaming assistant row. Find searches the text shown in the transcript. **Earlier** requests one more page and selects the nearest earlier match when available.
+Desktop retains at most 64 live replies and 900,000 bytes of reply IDs and text per subscription. Live text only extends an existing, streaming assistant row. Find searches visible message text in the transcript. **Earlier** on desktop and **Search earlier messages** on iPhone read up to eight pages per request. The search stops at the nearest earlier match, the end, a stalled cursor or an error. A query change or Stop prevents further reads. The client uses existing history routes and keeps the query local.
 
 ## Measurements
 

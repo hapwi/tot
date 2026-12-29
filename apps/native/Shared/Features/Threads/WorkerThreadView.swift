@@ -227,10 +227,18 @@ struct WorkerThreadView: View {
         }
         .onChange(of: findRequest) { showingFind = true }
         .sheet(isPresented: $showingFind) {
-            ThreadMessageSearch(source: .thread(rows)) { id in
+            ThreadMessageSearch(source: { .thread(rows) }, cursor: {
+                guard let before, before > 0 else { return nil }
+                return .thread(before)
+            }, readEarlier: {
+                guard !reading, let api = store.api, let before, before > 0 else { return false }
+                await read(older: true)
+                return store.api === api && !historyAccessLost && error == nil && (self.before ?? 0) < before
+            }) { id in
                 findTarget = id
                 showingFind = false
             }
+            .id(cacheKey)
         }
         .task(id: visibleUnreadReply) {
             guard let messageId = visibleUnreadReply, let api = store.api,

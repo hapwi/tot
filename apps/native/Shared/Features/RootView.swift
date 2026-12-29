@@ -239,10 +239,13 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showingFind) {
-            ThreadMessageSearch(source: .main(store.conversationRows)) { id in
+            ThreadMessageSearch(source: { .main(store.conversationRows) },
+                                cursor: { store.searchCursor },
+                                readEarlier: { await store.loadOlder() }) { id in
                 store.jumpTarget = id
                 showingFind = false
             }
+            .id(store.connection?.instanceId)
         }
         .sheet(isPresented: $showPhonePersonas) {
             NavigationStack {

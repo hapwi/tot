@@ -3935,11 +3935,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Search jumps must address the outer virtual row even when its contents are offscreen.
         let continuation = (follows_merge || continues_project_reply).then(|| format!("continuation/{entry}"));
         let row_key = continuation.as_deref().unwrap_or(&entry);
-        if let Some(request) = missing_prompt {
-            matches.record(row_key, &format!("{request}\n{paced_body}"));
-        } else {
-            matches.record(row_key, paced_body);
-        }
+        matches.record(row_key, missing_prompt, paced_body);
         let found = s.chat_find.current.as_deref() == Some(row_key);
         if !follows_merge { merge_run = None; }
         let verified_merges = if message.role == "assistant" {
