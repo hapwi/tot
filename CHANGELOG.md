@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open iOS simulators and Android emulators from a conversation. Watch and control the device on desktop, request screenshots and close a session without turning off the device.
 - Preview private charts and interactive HTML in chat. Check the layout at phone or desktop widths, see missing images and console errors, and expand a saved visual without publishing it.
 - Ask Tot to send files to a conversation or assignment. Interrupted transfers can be retried without posting twice.
 - Find the browser tabs a conversation can control. Tot can hover, drag, select options, use keyboard shortcuts and scroll individual panels. Chromium asks you to choose any files before it sends them.

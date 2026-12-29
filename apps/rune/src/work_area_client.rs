@@ -473,6 +473,20 @@ impl WorkAreaClient {
         self.response(self.client.get(url))
     }
 
+    pub(crate) fn simulator_frame(&self, session: &str) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        self.simulator_media(session, "screenshot")?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Could not read the device screenshot.".to_owned())?;
+        if bytes.len() as u64 > LIMIT || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("The device returned an invalid or oversized screenshot.".into());
+        }
+        Ok(bytes)
+    }
+
     pub fn simulator_screenshot(
         &self,
         source: SimulatorSource,
@@ -868,7 +882,9 @@ pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
                 .get("physical")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if platform != "ios" || physical {
+            if !matches!(platform, "ios" | "android") || physical
+                || (platform == "android" && item.get("physical") != Some(&Value::Bool(false)))
+            {
                 return None;
             }
             let id = item
@@ -891,8 +907,14 @@ pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
                 .or_else(|| item.get("version"))
                 .or_else(|| item.get("runtime"))
                 .and_then(Value::as_str)
-                .unwrap_or("iOS")
-                .to_owned();
+                .unwrap_or_default();
+            let runtime = if platform == "android" && !runtime.starts_with("Android") {
+                format!("Android {runtime}").trim_end().to_owned()
+            } else if runtime.is_empty() {
+                "iOS".to_owned()
+            } else {
+                runtime.to_owned()
+            };
             let state = item
                 .get("state")
                 .and_then(Value::as_str)

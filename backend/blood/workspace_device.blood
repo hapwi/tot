@@ -1,0 +1,89 @@
+namespace tot
+
+priv fn workspace_device(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    if c.plan.mode!="full-access" || chat_access_mode(tx)?!="full-access" { return "" }
+    let .Some(adapter) = sim_adapter() else { return "Connect a local device service in Tot before using a simulator or emulator." }
+    let endpoint = first(tx,"SELECT endpoint FROM tot_window_runtime",[],"")?
+    if !endpoint.starts_with("http://127.0.0.1:") { return "The local device endpoint is unavailable." }
+    let access = device_access(c.env,endpoint,adapter)
+    let scope = DeviceOwner { access:access.clone(),owner:upload_owner(tx,c.session,c.plan.thread)?,
+        thread:c.plan.thread.clone(),run:c.plan.run.clone(),turn:c.started.native_turn.clone(),origin:browser_source(tx,c.plan)? }
+    provide { LocalSimulator(tx.db,access.clone(),adapter.clone()) } {
+        device_operation(tx,c,scope,adapter)?
+    }
+}
+
+priv fn device_operation(tx: Tx, c: WorkspaceCall, scope: DeviceOwner, adapter: SimAdapter) -> str
+    needs { SQLite, SimulatorBackend, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let access = scope.access
+    let state = sim_state(tx,access)?
+    let disabled = "Enable device support and agent access in the Simulator panel to use device tools."
+    if state=="" { return "The device service is unavailable." }
+    if !device_enabled(state) { return disabled }
+    let name = attr(c.args,"hostId")
+    let id = attr(c.args,"deviceId")
+    let host = device_host(tx,state,name)?
+    if c.tool=="tot_device_list" || (c.tool=="tot_device_open" &&
+        (id=="" || host=="" || device_summary(tx,state,host,id)?=="")) {
+        if SimulatorBackend.rpc("device.list","{}",180)=="" { return "Device discovery failed." }
+        state=sim_state(tx,access)?
+        if !device_enabled(state) { return disabled }
+        host=device_host(tx,state,name)?
+    }
+    if !workspace_live(tx,c)? { return "" }
+    if name!="" && host=="" { return "Choose an exact host ID from device_list." }
+    if c.tool=="tot_device_list" { return device_inventory(tx,state,host,access,scope.owner)? }
+    let sessions = device_sessions(tx,access,scope.owner,host,id)?
+    let list = std.json.decode<std.json.Value>(sessions)?
+    if id!="" && list.len()>1 { return "Specify both hostId and deviceId." }
+    let selected = list.at(0) ?? .Null
+    if c.tool=="tot_device_open" {
+        let target = if id!="" && list.len()==1 { attr(selected,"deviceId") } else { id.clone() }
+        let machine = if id!="" && list.len()==1 { attr(selected,"hostId") } else { host.clone() }
+        let device = device_pick(tx,state,machine,target,attr(c.args,"platform"),setting(tx,"last-device:${digest(scope.owner)}","")?)?
+        if device=="" { return "Choose a listed virtual device by hostId and deviceId. Specify the platform when both are available." }
+        let info = first(tx,r#"SELECT h.value FROM json_each(?1,'$.hosts') h JOIN json_each(h.value,'$.platforms') p
+            WHERE h.value->>'id'=?2->>'hostId' AND p.value->>'platform'=?2->>'platform' AND p.value->'available'='true'"#,[state.clone(),device.clone()],"")?
+        if info=="" { return "The selected device platform is not available on this host." }
+        let .Some(cmd) = device_command(adapter,std.json.decode<std.json.Value>(info)?) else {
+            return "This host needs agent-device and curl. Remote devices also require a private agentConfigs entry for this host ID."
+        }
+        let session = device_start(tx,scope,state,device)?
+        if session=="" { return "The device is already in use or could not be opened. Check device_list before retrying." }
+        let current = sim_state(tx,access)?
+        let result = transaction(tx.db,true,|mut t: Tx| -> str {
+            if !workspace_live(t,c)? { return "" }
+            let opened = device_finish(t,scope,current,session,cmd)?
+            if opened=="" { return "" }
+            let params = first(t,r#"SELECT json_object('tool','tot_open','arguments',json_object('requestId',?,
+                'target',json_object('kind','device','viewId',?->>'viewId')))"#,["device-${std.Uuid.v4()?.text()}",opened.clone()],"")?
+            let receipt = if scope.origin!="" { window_open(t,t,scope.origin,c.plan.run,std.json.decode<std.json.Value>(params)?)? } else { "" }
+            first(t,"SELECT json_set(?,'$.viewerRequested',json(?))",[opened,if receipt=="" { "false" } else { "true" }],"")?
+        })?
+        if result=="" { return "The device changed while opening. Check device_list." }
+        return result
+    }
+    if c.tool=="tot_device_screenshot" {
+        if list.len()==0 { return "Open a device in this thread first." }
+        let result = device_capture(tx,scope,state,std.json.encode(selected))?
+        if !workspace_live(tx,c)? { return "" }
+        if result=="" { return "The device screen is unavailable or this session has ended." }
+        return result
+    }
+    if c.tool!="tot_device_close" { return "" }
+    let shutdown = flag(c.args,"shutdown")
+    if shutdown && list.len()>0 {
+        let targets = scalar(tx,"SELECT group_concat((value->>'hostId') || ' / ' || (value->>'deviceId'),', ') FROM json_each(?)",sessions,"")?
+        if !confirm_action(tx,c.plan,c.started,c.call,"Shut down these virtual devices? $targets")? { return "Shutdown was not approved." }
+    }
+    for i in 0..list.len() {
+        if !workspace_live(tx,c)? { return "" }
+        if !device_end(tx,scope,std.json.encode(list.at(i) ?? .Null),shutdown)? {
+            return "A device session changed or could not be closed. Check device_list for the remaining sessions."
+        }
+    }
+    "{}"
+}

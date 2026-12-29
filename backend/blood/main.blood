@@ -219,6 +219,11 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, db: u64, usage
             }
             return dev_browser_check(req)
         }
+        if req.route_id()==354 {
+            if endpoint!="http://127.0.0.1:$port" || req.header("Origin").is_some() || req.header("Sec-Fetch-Site").is_some() ||
+                req.body_bytes().len!=0 { return http.Response.status(403) }
+            return (device_lease(db,req,endpoint) ?? http.Response.status(403)).with_header("Cache-Control","no-store")
+        }
         if req.route_id()==491 {
             if endpoint!="http://127.0.0.1:$port" || req.header("Origin").is_some() || req.header("Sec-Fetch-Site").is_some() {
                 return http.Response.status(403)

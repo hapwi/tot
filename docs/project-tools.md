@@ -61,6 +61,16 @@ Tot reads a bounded log tail for failed jobs or an exact check name. Common secr
 - Ask to unlink one pull request or remove links by their last known state. Links with unknown states survive a bulk removal. Unlinking never closes a pull request.
 - If a write loses its reply, retry the same request with the same `clientRequestId`. A stored receipt is returned without resending. When the outcome is uncertain, inspect the repository before asking for a new attempt.
 
+## Work with a virtual device
+
+> List the available devices, open the Pixel on my desktop, and show me a screenshot of the sign-in screen. Leave it running when you close the viewer.
+
+Turn on device support and **Agent access** in the desktop Simulator panel. A conversation with full access can open a simulator or emulator, including booting it if needed. Physical devices are excluded. Choose both the device and the host if names overlap. The original desktop window opens a viewer when available. Use the panel to attach manually after reconnecting. Input and refresh pause while a screen is hidden. Android uses periodic PNG frames and has a Back button. iOS uses a live stream and supports rotation.
+
+The host uses the authenticated loopback device service configured in the private file named by `TOT_SIMULATOR_CONFIG`. Set `port`, `accessToken` and `environmentId`. Install `agent-device` and `curl` on the Tot host for agent control. You can set `agentDevicePath` to the executable. For remote hosts, map each host ID in `agentConfigs` to the absolute path of its private, owner-only agent-device configuration. A missing remote configuration prevents a launch on the wrong computer.
+
+Each returned command is bound to the exact running device and provider turn. Reopen to refresh it after a turn change or an hour. Closing a desktop viewer leaves a conversation’s device session running. Ask Tot to close its session when finished. Shutting down also requires your confirmation.
+
 ## Try a desktop preview
 
 > Open the local app in a background tab. Check the phone layout in dark mode, wait for “Ready”, then record the export flow and save it.

@@ -1,0 +1,106 @@
+namespace tot
+
+priv struct DeviceOwner { access: SimAccess, owner: str, thread: str, run: str, turn: str, origin: str }
+
+priv fn device_reserve(tx: Tx, scope: DeviceOwner, state: str, host: str, device: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    let access = scope.access
+    let key = std.Uuid.v4()?.text()
+    first(tx,r#"INSERT OR IGNORE INTO tot_agent_devices(id,owner,env,adapter,host,device,session,token,expires,opened,run_id,turn)
+        SELECT ?1,?2,?3,?4,?5,?6,'','',0,0,'',''
+        WHERE (SELECT count(*) FROM tot_agent_devices)<32
+          AND NOT EXISTS(SELECT 1 FROM tot_sim_viewers WHERE host=?5 AND device=?6)
+          AND NOT EXISTS(SELECT 1 FROM json_each(?7,'$.sessions') WHERE value->>'hostId'=?5
+            AND (value->>'deviceId'=?6 OR value->>'openedAs'=?6)) RETURNING id"#,
+        [key,scope.owner.clone(),access.environment.clone(),access.adapter.clone(),host.clone(),device.clone(),state.clone()],"")?
+}
+
+priv fn device_start(tx: Tx, scope: DeviceOwner, state: str, summary: str) -> str
+    needs { SQLite, SimulatorBackend, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let item = std.json.decode<std.json.Value>(summary)?
+    let host = attr(item,"hostId")
+    let requested = attr(item,"id")
+    let platform = attr(item,"platform")
+    if !device_enabled(state) || !sim_identifier(requested) || !sim_identifier(host) ||
+        device_summary(tx,state,host,requested)?=="" || !sim_active(tx,scope.access)? { return "" }
+    let existing = device_sessions(tx,scope.access,scope.owner,host,requested)?
+    if existing!="[]" { return scalar(tx,"SELECT ?->0",existing,"")? }
+    let key = device_reserve(tx,scope,state,host,requested)?
+    if key=="" { return "" }
+    defer { let _ = run_sql(tx,"DELETE FROM tot_agent_devices WHERE id=? AND session=''",[key.clone()]) ?? () }
+    let payload = first(tx,"SELECT json_object('threadId',?,'hostId',?,'deviceId',?,'platform',?,'boot',json('true'))",
+        [scope.thread.clone(),host.clone(),requested.clone(),platform.clone()],"")?
+    let session = SimulatorBackend.rpc("device.open",payload,240)
+    let target = device_opened(tx,session,platform,requested,host,scope.thread)?
+    if target=="" { return "" }
+    for i in 0u64..21 {
+        if i>0 { std.sys.Clock.sleep(std.time.millis(25)) }
+        let latest = sim_state(tx,scope.access)?
+        if latest=="" { break }
+        if !sim_present(tx,latest,session)? { continue }
+        if first(tx,r#"SELECT 1 FROM json_each(?1,'$.sessions') WHERE value->>'hostId'=?2 AND value->>'deviceId'=?3
+            AND (value->>'threadId'!=?4 OR value->>'openedAt'!=?5->>'openedAt')"#,
+            [latest.clone(),host.clone(),target.clone(),scope.thread.clone(),session.clone()],"")?!="" { break }
+        if first(tx,"UPDATE tot_agent_devices SET session=?1,device=?2 WHERE id=?3 AND session='' RETURNING id",
+            [session.clone(),target.clone(),key.clone()],"")?!=key { break }
+        if device_enabled(latest) { return session }
+        break
+    }
+    ""
+}
+
+priv fn device_finish(tx: Tx, scope: DeviceOwner, state: str, session: str, cmd: DeviceCommand) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !device_enabled(state) || !sim_present(tx,state,session)? { return "" }
+    let info = std.json.decode<std.json.Value>(session)?
+    let host = attr(info,"hostId")
+    let id = attr(info,"deviceId")
+    let summary = device_summary(tx,state,host,id)?
+    if summary=="" || scalar(tx,"SELECT ?->>'platform'",summary,"")?!=attr(info,"platform") { return "" }
+    let access = scope.access
+    let token = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let now = window_now(tx)?
+    let key = first(tx,r#"UPDATE tot_agent_devices SET token=?,expires=?,opened=?,run_id=?,turn=?,origin=?
+        WHERE owner=? AND adapter=? AND env=? AND session=? RETURNING id"#,
+        [digest(token),"${now+3600000}","$now",scope.run.clone(),scope.turn.clone(),scope.origin.clone(),scope.owner.clone(),
+        access.adapter.clone(),access.environment.clone(),session.clone()],"")?
+    if key=="" { return "" }
+    let launcher = device_launcher(tx,cmd,summary,key,"${access.endpoint}/api/workbench/simulator/lease/$token")?
+    save_setting(tx,"last-device:${digest(scope.owner)}",summary)?
+    first(tx,r#"SELECT json_object('device',json(?1),'viewId',?2,'agentDevice',json_remove(?3,'$.quickStart'),
+        'quickStart',?3->>'quickStart')"#,[summary,key,launcher],"")?
+}
+
+priv fn device_capture(tx: Tx, scope: DeviceOwner, state: str, session: str) -> str
+    needs { SQLite, SimulatorBackend, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let info = std.json.decode<std.json.Value>(session)?
+    let summary = device_summary(tx,state,attr(info,"hostId"),attr(info,"deviceId"))?
+    if summary=="" || !device_enabled(state) || !sim_present(tx,state,session)? { return "" }
+    let response = SimulatorBackend.media(session,false)
+    if response.status!=200 || response.content_type!="image/png" { return "" }
+    let .Bytes(bytes) = response.body else { return "" }
+    if bytes.len()>6291456 { return "The screenshot exceeds 6 MiB." }
+    let (w,h) = png_size(bytes.view_of())
+    if w<1 || h<1 || w>16384 || h>16384 { return "" }
+    let current = sim_state(tx,scope.access)?
+    if !device_enabled(current) || !sim_present(tx,current,session)? ||
+        first(tx,"SELECT id FROM tot_agent_devices WHERE owner=? AND session=? AND adapter=? AND env=?",
+            [scope.owner.clone(),session.clone(),scope.access.adapter.clone(),scope.access.environment.clone()],"")?=="" { return "" }
+    png_result("{\"device\":$summary}",bytes.view_of(),w,h)
+}
+
+priv fn device_end(tx: Tx, scope: DeviceOwner, session: str, shutdown: bool) -> bool
+    needs { SQLite, SimulatorBackend, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let state = sim_state(tx,scope.access)?
+    if !device_enabled(state) || !sim_present(tx,state,session)? { return false }
+    if shutdown && first(tx,r#"SELECT 1 FROM json_each(?1,'$.sessions')
+        WHERE value->>'hostId'=?2->>'hostId' AND value->>'deviceId'=?2->>'deviceId'
+        AND value->>'threadId'!=?2->>'threadId'"#,[state,session.clone()],"")?!="" { return false }
+    if first(tx,r#"UPDATE tot_agent_devices SET token='',expires=0 WHERE session=? AND owner=? AND env=? AND adapter=? RETURNING id"#,
+        [session.clone(),scope.owner.clone(),scope.access.environment.clone(),scope.access.adapter.clone()],"")?=="" { return false }
+    let payload = first(tx,r#"SELECT json_object('hostId',?1->>'hostId','deviceId',?1->>'deviceId',
+        'threadId',?1->>'threadId','openedAt',?1->>'openedAt','shutdown',json(?2))"#,[session.clone(),"$shutdown"],"")?
+    if SimulatorBackend.rpc("device.close",payload,30)=="" { return false }
+    let current = sim_state(tx,scope.access)?
+    current!="" && !sim_present(tx,current,session)?
+}

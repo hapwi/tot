@@ -1,4 +1,4 @@
-//! Live Rune viewer for the host-owned iOS simulator session. The host remains the authority
+//! Live viewer for host-owned simulators and emulators. The host remains the authority
 //! for every frame and input. This worker never connects directly to a Mac or device helper.
 
 use crate::{
@@ -23,6 +23,9 @@ const MAX_SCREEN_BYTES: usize = 16 * 1024 * 1024;
 pub struct RemoteSimulator {
     pub host: Option<SimulatorHostState>,
     pub session: Option<String>,
+    pub view_id: Option<String>,
+    pub opened_key: Option<String>,
+    pub android: bool,
     pub screen: Option<Image>,
     pub stream_error: Option<String>,
     pub setting_up: bool,
@@ -46,6 +49,9 @@ impl Default for RemoteSimulator {
         Self {
             host: None,
             session: None,
+            view_id: None,
+            opened_key: None,
+            android: false,
             screen: None,
             stream_error: None,
             setting_up: false,
@@ -71,6 +77,9 @@ enum Reply {
 
 struct OpenReceipt {
     session: Option<String>,
+    inventory: Option<SimulatorInventory>,
+    key: Option<String>,
+    android: bool,
     client: WorkAreaClient,
 }
 
@@ -97,6 +106,11 @@ impl Drop for OpenReceipt {
 #[serde(rename_all = "camelCase")]
 struct Open {
     session_id: String,
+    #[serde(default)]
+    device_id: String,
+    #[serde(default)]
+    platform: String,
+    inventory: Option<Value>,
 }
 
 #[derive(Default)]
@@ -123,7 +137,7 @@ fn publish(wake: &Option<Waker>) {
 }
 
 impl FrameStream {
-    fn start(client: WorkAreaClient, session: String, wake: Option<Waker>) -> Self {
+    fn start(client: WorkAreaClient, session: String, android: bool, wake: Option<Waker>) -> Self {
         let results = Arc::new(Mutex::new(StreamResult::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let state = results.clone();
@@ -133,8 +147,21 @@ impl FrameStream {
             .spawn(move || {
                 let cache = rune::ImageCache::new(Arc::new(|| {}));
                 while !cancel.load(Ordering::Relaxed) {
-                    let result = client
-                        .simulator_media(&session, "stream")
+                    // The emulator exposes PNG captures and a video socket, without MJPEG.
+                    // Keep at most one capture in flight, only for the visible viewer.
+                    let result = if android {
+                        client.simulator_frame(&session).and_then(|bytes| {
+                            let image = cache.load(bytes);
+                            image.wait().map_err(|_| "Could not decode the emulator screen.".to_owned())?;
+                            if !cancel.load(Ordering::Relaxed) {
+                                *state.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    StreamResult { image: Some(image), error: None };
+                                publish(&wake);
+                            }
+                            Ok(())
+                        })
+                    } else {
+                        client.simulator_media(&session, "stream")
                         .and_then(|response| {
                             if !response
                                 .headers()
@@ -171,14 +198,14 @@ impl FrameStream {
                                 }
                             }
                             Ok(())
-                        });
+                        })
+                    };
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     if let Err(error) = result {
                         let mut latest = state.lock().unwrap_or_else(|poison| poison.into_inner());
-                        let terminal =
-                            error.contains("no longer open") || error.contains("not have access");
+                        let terminal = lost_access(&error);
                         latest.error = Some(error);
                         drop(latest);
                         publish(&wake);
@@ -326,6 +353,20 @@ impl InputQueue {
 }
 
 impl RemoteSimulator {
+    pub(crate) fn attach(
+        &mut self,
+        client: WorkAreaClient,
+        wake: Option<Waker>,
+        view: &str,
+        host: &str,
+        device: &str,
+    ) {
+        self.host = Some(SimulatorHostState::default());
+        self.request(client, json!({
+            "action": "open", "hostId": host, "deviceId": device, "viewId": view,
+        }), wake);
+    }
+
     fn request(&mut self, client: WorkAreaClient, body: Value, wake: Option<Waker>) {
         if self.operation.is_pending() {
             return;
@@ -340,6 +381,9 @@ impl RemoteSimulator {
             Some("install") => 605,
             _ => 18,
         });
+        if body["action"] == "open" {
+            self.view_id = body["viewId"].as_str().map(str::to_owned);
+        }
         self.setting_up = true;
         self.pending = match body["action"].as_str() {
             Some("open") => Some("open"),
@@ -355,8 +399,16 @@ impl RemoteSimulator {
                 Some("open") => client
                     .simulator_command::<Open>(&body, timeout)
                     .map(|open| {
+                        let inventory = open.inventory.map(SimulatorInventory::from_host);
+                        let key = inventory.as_ref().and_then(|inv| {
+                            inv.devices.iter().find(|d| d.host_id == body["hostId"] && d.id == open.device_id)
+                                .map(crate::work_area::simulator_key)
+                        });
                         Reply::Opened(OpenReceipt {
                             session: Some(open.session_id),
+                            android: open.platform == "android",
+                            inventory,
+                            key,
                             client: client.clone(),
                         })
                     }),
@@ -397,6 +449,9 @@ impl RemoteSimulator {
                     self.screen = None;
                     self.stream_error = None;
                     self.session = receipt.session.take();
+                    self.android = receipt.android;
+                    self.opened_key = receipt.key.take();
+                    inventory = receipt.inventory.take();
                     self.setup = false;
                 }
                 Ok(Reply::Closed) => {
@@ -425,6 +480,7 @@ impl RemoteSimulator {
                 self.stream = Some(FrameStream::start(
                     client.clone(),
                     session.clone(),
+                    self.android,
                     wake.clone(),
                 ));
             }
@@ -626,7 +682,9 @@ pub fn setup_stage(host: &SimulatorHostState, devices: &[SimulatorDevice]) -> Se
         return SetupStage::Ready;
     }
     // Older hosts omit platform details. Treat their registered Macs as capable.
-    let capable = host.hosts.iter().any(|mac| mac.ios().is_none_or(|ios| ios.available));
+    let capable = host.hosts.iter().any(|host| {
+        host.platforms.is_empty() || host.platforms.iter().any(|p| p.available && matches!(p.platform.as_str(), "ios" | "android"))
+    });
     if !capable {
         let reason = host.hosts.iter().filter_map(|mac| mac.ios()?.reason.clone()).next();
         return SetupStage::NeedsMac(reason);
@@ -665,6 +723,27 @@ pub fn error_hint(error: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulator_inventory_preserves_emulator_serial_and_filters_physical_devices() {
+        let ready = SimulatorInventory::from_host(json!({
+            "hostStatus":"ready", "canControl":true,
+            "hosts":[{"id":"desktop","kind":"local","label":"Desktop",
+                "platforms":[{"platform":"android","available":true}]}],
+            "devices":[
+                {"platform":"android","hostId":"desktop","physical":false,"id":"emulator-5556","name":"Pixel","version":"15","booted":true},
+                {"platform":"android","id":"hardware","physical":true},
+                {"platform":"android","id":"unknown"},
+                {"platform":"ios","id":"phone","physical":true}
+            ]
+        }));
+        assert_eq!(ready.devices.len(), 1);
+        assert_eq!(ready.devices[0].runtime, "Android 15");
+        assert_eq!(crate::work_area::simulator_key(&ready.devices[0]), "desktop:emulator-5556");
+        let host = ready.native.unwrap();
+        assert!(matches!(setup_stage(&host, &ready.devices), SetupStage::Ready));
+        assert!(matches!(setup_stage(&host, &[]), SetupStage::NoSimulators));
+    }
 
     #[test]
     fn simulator_mjpeg_reads_complete_frames_and_caps_input() {

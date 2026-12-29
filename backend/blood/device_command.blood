@@ -1,0 +1,98 @@
+namespace tot
+
+priv fn device_access(env: str, endpoint: str, adapter: SimAdapter) -> SimAccess {
+    SimAccess { owner:"host",hash:"",endpoint:endpoint.clone(),instance:"",environment:env.clone(),control:true,
+        adapter:digest("${adapter.port}:${adapter.environment}:${adapter.token}") }
+}
+
+priv fn device_enabled(state: str) -> bool {
+    let .Ok(value) = try std.json.decode<std.json.Value>(state) else { return false }
+    flag(value,"agentAccessEnabled") && attr(value,"hostStatus")!="disabled"
+}
+
+priv fn device_granted(tx: Tx, access: SimAccess, hash: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let owner = chat_owner(tx,tx)?
+    if owner=="" || !local_work_enabled(tx)? || chat_access_mode(tx)?!="full-access" { return "" }
+    let session = first(tx,r#"SELECT d.session FROM tot_agent_devices d
+        JOIN orchestration_v2_projection_runs r ON r.run_id=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+        JOIN orchestration_v2_projection_provider_turns v ON v.provider_thread_id=r.provider_thread_id AND v.thread_id=r.thread_id
+        WHERE d.token=?1 AND d.expires>?2+0 AND d.env=?3 AND d.adapter=?4 AND d.session!=''
+          AND d.owner=json_array(?5->>'id',?5->>'epoch',?5->>'environmentId','agent:'||r.thread_id)
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND r.status='running' AND v.status='running'
+          AND v.run_attempt_id=r.payload_json->>'activeAttemptId' AND v.node_id=r.payload_json->>'rootNodeId'
+          AND v.payload_json->>'$.nativeTurnRef.nativeId'=d.turn"#,
+        [hash.clone(),"${window_now(tx)?}",access.environment.clone(),access.adapter.clone(),owner],"")?
+    if session=="" { return "" }
+    let run = scalar(tx,"SELECT run_id FROM tot_agent_devices WHERE token=?",hash,"")?
+    if marked(tx,"stopped-run:$run")? { return "" }
+    session
+}
+
+// The launcher never receives the device-service token. Revalidate both
+// ends on each invocation, including a device that was rebooted in place.
+fn device_lease(db: u64, req: http.Request, endpoint: str) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    let token = req.param(0u64) ?? ""
+    let .Some(adapter) = sim_adapter() else { return http.Response.status(403) }
+    if token.len()!=64 { return http.Response.status(403) }
+    let tx = Tx { db }
+    let access = device_access(connected_environment(tx)?,endpoint,adapter)
+    let hash = digest(token)
+    let session = device_granted(tx,access,hash)?
+    if session=="" { return http.Response.status(403) }
+    provide { LocalSimulator(db,access.clone(),adapter) } {
+        let state = sim_state(tx,access)?
+        if device_enabled(state) && sim_present(tx,state,session)? && device_granted(tx,access,hash)?==session {
+            return http.Response.status(204)
+        }
+        http.Response.status(403)
+    }
+}
+
+priv fn device_word(word: str) -> str {
+    let escaped = word.replace("'","'\\''")
+    "'$escaped'"
+}
+
+priv struct DeviceCommand { binary: str, config: str, curl: str }
+
+priv fn device_command(adapter: SimAdapter, host: std.json.Value) -> Option<DeviceCommand> needs { std.sys.Fs, std.sys.Env } {
+    let id = attr(host,"id")
+    let kind = attr(host,"kind")
+    let config = attr(adapter.configs,id)
+    if kind!="local" && config=="" { return .None }
+    if config!="" {
+        if !config.starts_with("/") || config.contains("\0") { return .None }
+        let .Ok(file) = try std.sys.Fs.lstat(config) else { return .None }
+        if file.kind!=.File || (file.mode & 63u16)!=0 { return .None }
+    }
+    let binary = resolve_codex_binary(if adapter.agent=="" { "agent-device" } else { adapter.agent.clone() },"",std.sys.Env.var("HOME") ?? "")
+    let curl = resolve_codex_binary("curl","","")
+    if binary=="" || curl=="" { return .None }
+    .Some(DeviceCommand { binary,config,curl })
+}
+
+priv fn device_launcher(tx: Tx, cmd: DeviceCommand, device: str, id: str, url: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let value = std.json.decode<std.json.Value>(device)?
+    let platform = attr(value,"platform")
+    let selector = if platform=="android" { "--serial" } else { "--udid" }
+    let target = attr(value,"id")
+    let name = "tot-$id"
+    let bound = first(tx,"SELECT json_array('--platform',?,?,?,'--session',?)",[platform.clone(),selector.clone(),target.clone(),name.clone()],"")?
+    let cli = device_word(cmd.binary)
+    let config = if cmd.config=="" { "" } else { " --config ${device_word(cmd.config)}" }
+    let flags = "--platform $platform $selector ${device_word(target)} --session $name$config"
+    let args = if cmd.config=="" { bound } else {
+        first(tx,"SELECT json_insert(?,'$[#]','--config','$[#]',?)",[bound,cmd.config.clone()],"")?
+    }
+    // Put user arguments in positional parameters. Never interpolate them.
+    let guard = r#"for x do case "$x" in --|--platform*|--udid*|--serial*|--config*|--session*|--device*|--daemon*|--target*|--host*|--remote*|--token*) exit 64;; esac; done; "#
+    let gate = "${device_word(cmd.curl)} -q -fsS --noproxy '*' --max-time 15 -d '' ${device_word(url)} >/dev/null || exit 77; "
+    let script = "$guard${gate}exec $cli \"$$@\" $flags"
+    let command = "/bin/sh -c ${device_word(script)} tot-device"
+    let quick = "Append open <app> to the exact command before snapshot, tap or fill. Append help <command> for options. The device and session are pinned. Reopen for a new turn or after exit 77."
+    first(tx,"SELECT json_object('command',?,'targetArgs',json(?),'session',?,'quickStart',?)",[command,args,name,quick],"")?
+}

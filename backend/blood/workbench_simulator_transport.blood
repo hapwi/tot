@@ -1,6 +1,6 @@
 namespace tot
 
-struct SimAdapter { port: u16, token: str, environment: str }
+struct SimAdapter { port: u16, token: str, environment: str, agent: str, configs: std.json.Value }
 
 fn sim_control(host: Tx, raw: str, orientation: str, portrait: bool) -> (u8,str) needs { SQLite } fails { DbError } {
     let kind = scalar(host,"SELECT ?->>'type'",raw,"")?
@@ -32,6 +32,27 @@ fn sim_control(host: Tx, raw: str, orientation: str, portrait: bool) -> (u8,str)
     (0u8,"")
 }
 
+// The emulator uses a text protocol on its input-only socket. Rebuild
+// packets from the allowlist instead of forwarding caller-supplied JSON.
+priv fn emu_control(host: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
+    let kind = scalar(host,"SELECT ?->>'type'",raw,"")?
+    if kind=="home" || kind=="back" || kind=="recents" { return "{\"type\":\"$kind\"}" }
+    if kind=="text" {
+        let text = scalar(host,"SELECT ?->>'text'",raw,"")?
+        if text=="" || text.len()>300 || text.contains("\0") { return "" }
+        return scalar(host,"SELECT json_object('type','text','text',?)",text,"")?
+    }
+    if kind=="key" {
+        return scalar(host,r#"SELECT json_object('type','key','keycode',?1->>'keycode')
+            WHERE json_type(?1,'$.keycode')='integer' AND ?1->>'keycode' IN (19,20,21,22,61,62,66,67,112,122,123)"#,raw,"")?
+    }
+    if kind!="touch" { return "" }
+    let (tag,point) = sim_control(host,raw,"portrait",true)?
+    if tag!=3 { return "" }
+    scalar(host,r#"SELECT json_object('type','touch','action',CASE ?1->>'type'
+        WHEN 'begin' THEN 'down' WHEN 'move' THEN 'move' ELSE 'up' END,'x',?1->>'x','y',?1->>'y')"#,point,"")?
+}
+
 priv fn sim_adapter() -> Option<SimAdapter> needs { std.sys.Env, std.sys.Fs } {
     let path = std.sys.Env.var("TOT_SIMULATOR_CONFIG") ?? ""
     if !path.starts_with("/") { return .None }
@@ -43,7 +64,7 @@ priv fn sim_adapter() -> Option<SimAdapter> needs { std.sys.Env, std.sys.Fs } {
     let environment = attr(value,"environmentId")
     if port<1 || port>65535 || token=="" || environment=="" { return .None }
     for b in std.bytes.of_str(token) { if b<33 || b>126 { return .None } }
-    .Some(SimAdapter { port: port.to_u16(), token, environment })
+    .Some(SimAdapter { port:port.to_u16(),token,environment,agent:attr(value,"agentDevicePath"),configs:member(value,"agentConfigs") })
 }
 
 priv fn sim_ticket(adapter: SimAdapter) -> str
@@ -104,11 +125,20 @@ priv fn sim_input(host: Tx, access: SimAccess, adapter: SimAdapter, session: str
     let mac = percent_encode(attr(item,"hostId"))
     let device = percent_encode(attr(item,"deviceId"))
     let id = scalar(host,"SELECT ?->>'sessionId'",raw,"")?
-    let url = "ws://127.0.0.1:${adapter.port}/api/device-hub/vendor/serve-sim/helper/ws?hostId=$mac&device=$device&wsTicket=$ticket"
+    let android = attr(item,"platform")=="android"
+    let path = if android { "serve-emu/ws?video=0&" } else { "serve-sim/helper/ws?" }
+    let url = "ws://127.0.0.1:${adapter.port}/api/device-hub/vendor/${path}hostId=$mac&device=$device&wsTicket=$ticket"
     provide { http.DnsLookup } {
         let socket = http.WsConn.connect(url,[],.None,http.WsDialConfig { allow_private_ips:true,allow_insecure:true })?
         defer http.WsConn.abort(move socket)
         let deadline = std.sys.Clock.now()+8000000000
+        if android {
+            let payload = emu_control(host,raw)?
+            let state = sim_rpc(adapter,"subscribeDeviceState","{}",10)?
+            if payload=="" || !sim_present(host,state,session)? || sim_viewer(host,access,id)?!=session { return false }
+            socket.send_text(payload,deadline)?
+            return true
+        }
         let orientation = "portrait"
         let portrait = true
         while std.sys.Clock.now()<deadline {
@@ -145,7 +175,8 @@ priv fn sim_media_url(adapter: SimAdapter, session: str, stream: bool) -> str fa
     let item = std.json.decode<std.json.Value>(session)?
     let mac = percent_encode(attr(item,"hostId"))
     let device = percent_encode(attr(item,"deviceId"))
-    let base = "http://127.0.0.1:${adapter.port}/api/device-hub/vendor/serve-sim"
+    let service = if attr(item,"platform")=="android" { "serve-emu" } else { "serve-sim" }
+    let base = "http://127.0.0.1:${adapter.port}/api/device-hub/vendor/$service"
     if stream { "$base/helper/$device/stream.mjpeg?hostId=$mac" }
     else { "$base/api/screenshot?hostId=$mac&device=$device&format=png" }
 }
@@ -167,7 +198,7 @@ priv layer LocalSimulator(db: u64, move access: SimAccess, move adapter: SimAdap
         sim_input(Tx { db },access,adapter,session,command) ?? false
     }
     fn media(session: str, stream: bool) -> http.Response {
-        let error = "The Mac could not supply the simulator screen."
+        let error = "The device host could not supply the screen."
         if stream { return denied(503,"Reconnect to Tot for the simulator stream.") }
         let .Some(req) = sim_media_request(adapter,session,false) else { return denied(502,error) }
         provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true,allow_private_ips:true }),http.Call.FromClient } {

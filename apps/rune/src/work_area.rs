@@ -298,7 +298,10 @@ impl SimulatorTab {
         self.notice = inventory.notice;
         self.remote.host = inventory.native;
         self.devices = inventory.devices;
-        // Running simulators first, as T3 lists them, so the default is the one that opens fastest.
+        if let Some(key) = self.remote.opened_key.take() {
+            self.selected_device_id = Some(key);
+        }
+        // Prefer a running device if there is no saved selection.
         self.devices.sort_by(|a, b| {
             (b.state == "Booted").cmp(&(a.state == "Booted")).then_with(|| a.name.cmp(&b.name))
         });
@@ -1107,6 +1110,23 @@ impl WorkAreaState {
         self.load_simulator_inventory(id);
     }
 
+    pub(crate) fn open_device(&mut self, view_id: &str, host: &str, device: &str) {
+        self.picker = None;
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            matches!(&tab.kind, WorkTabKind::Simulator(sim)
+                if sim.remote.view_id.as_deref() == Some(view_id)
+                    && (sim.remote.session.is_some() || sim.remote.pending == Some("open")))
+        }) {
+            self.active = Some(index);
+            return;
+        }
+        let id = crate::browser_engine::next_tab_id();
+        let mut sim = SimulatorTab::default();
+        sim.remote.attach(self.client.clone(), self.wake.clone(), view_id, host, device);
+        self.tabs.push(WorkTab { id, kind: WorkTabKind::Simulator(Box::new(sim)) });
+        self.active = Some(self.tabs.len() - 1);
+    }
+
     pub(crate) fn project_tab_mut(&mut self, tab_id: u64) -> Option<&mut ProjectTab> {
         self.tabs.iter_mut().chain(&mut self.inset_pulls).find_map(|t| {
             if t.id == tab_id
@@ -1598,17 +1618,8 @@ impl WorkAreaState {
         self.sim_screenshot_job.request(
             (tab_id, host_id, device_id, session),
             move |(id, host, dev, session)| {
-                use std::io::Read;
                 let result = if let Some(session) = session {
-                    client.simulator_media(&session, "screenshot").and_then(|response| {
-                        let mut bytes = Vec::new();
-                        response.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)
-                            .map_err(|_| "Could not read the simulator screenshot.".to_owned())?;
-                        if bytes.len() > 16 * 1024 * 1024 {
-                            return Err("The simulator screenshot is too large.".into());
-                        }
-                        Ok(bytes)
-                    })
+                    client.simulator_frame(&session)
                 } else {
                     client.simulator_screenshot(source, &host, &dev)
                 };

@@ -93,6 +93,10 @@ fn window_target(host: Tx, tx: Tx, input: str, endpoint: str) -> str
     if env=="" || first(tx,"SELECT id FROM tot_environment",[],"")?!=env ||
        attr(stored_json(host,"chat-t3-runtime")?,"environmentId")!=env ||
        ((try arg.get("environmentId")) is .Ok(_) && attr(arg,"environmentId")!=env) { return "" }
+    if kind=="device" {
+        return first(host,r#"SELECT json_object('kind','device','viewId',id,'hostId',host,'deviceId',device)
+            FROM tot_agent_devices WHERE id=? AND env=? AND session!=''"#,[attr(arg,"viewId"),env],"")?
+    }
     if kind=="assignment" || kind=="coordinator" {
         let id = attr(arg,"workId")
         if !valid_id(id) || !window_work(host,tx,env,id,"")? { return "" }

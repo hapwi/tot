@@ -52,6 +52,11 @@ pub(crate) enum Target {
         thread_id: String,
         agent: RecordWorker,
     },
+    Device {
+        view_id: String,
+        host_id: String,
+        device_id: String,
+    },
     Preview {
         url: String,
     },
@@ -233,6 +238,7 @@ fn open(s: &mut State, a: &mut Action) -> Result<Surface, String> {
                 _ => return Err("This project view is unavailable.".into()),
             }
         }
+        Target::Device { view_id, host_id, device_id } => wa.open_device(view_id, host_id, device_id),
         Target::Preview { url } => {
             if let browser::Capability::Unsupported(reason) = browser::capability() {
                 return Err(reason);
@@ -346,6 +352,15 @@ fn observed(s: &State, o: &Observing) -> Result<Option<Value>, String> {
             },
         ) if p.target == workspace.id() && p.selected_file.as_ref() == Some(path) => {
             (p.file_loading, &p.file_error)
+        }
+        (WorkTabKind::Simulator(sim), Target::Device { view_id, .. }) => {
+            if sim.remote.view_id.as_ref() != Some(view_id) {
+                return Err(moved());
+            }
+            if let Some(error) = &sim.remote.stream_error {
+                return Err(error.clone());
+            }
+            (sim.remote.screen.is_none(), &sim.action_error)
         }
         (WorkTabKind::Record(r), _) => (false, &r.error),
         (WorkTabKind::Browser, Target::Preview { .. }) => {

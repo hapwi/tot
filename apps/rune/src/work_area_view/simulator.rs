@@ -208,6 +208,9 @@ fn setup_view<S: 'static>(
     };
     let capable = host.hosts.iter().any(|mac| mac.ios().is_none_or(|ios| ios.available));
 
+    if remote.pending == Some("open") && sim.selected().is_none() {
+        return body.child(waiting("device-attaching", "Opening device", "", "Connecting to the screen…", Some(1), c));
+    }
     if remote.pending == Some("open")
         && let Some(device) = sim.selected()
     {
@@ -226,7 +229,7 @@ fn setup_view<S: 'static>(
                 group("simulator-off", c)
                     .child(txt("Simulators are off", LABEL, c.text))
                     .child(para(
-                        "Turn them on to open iOS Simulators from a Mac registered with this Tot host. \
+                        "Turn them on to open iOS simulators and Android emulators on a connected host. \
                          Agent access stays off until you allow it separately.",
                         BODY,
                         c.secondary,
@@ -286,15 +289,17 @@ fn setup_view<S: 'static>(
             body = body.child(card);
         }
         SetupStage::NoSimulators => {
+            let android = host.hosts.iter().any(|h| h.platforms.iter().any(|p| p.platform == "android" && p.available));
             let card = group("simulator-empty", c)
-                .child(txt("No iOS Simulators yet", LABEL, c.text))
+                .child(txt(if android { "No virtual devices yet" } else { "No iOS Simulators yet" }, LABEL, c.text))
                 .child(para(
-                    "Xcode is available, but no iOS Simulator is installed. Install a runtime here or in Xcode Settings > Components, then check again.",
+                    if android { "Create a virtual device in Android Studio’s Device Manager, then refresh devices." }
+                    else { "Install an iOS runtime here or in Xcode Settings > Components, then check again." },
                     BODY,
                     c.secondary,
                 ));
             let mut actions = row().w_full().gap(6.).flex_wrap();
-            for mac in host.hosts.iter().filter(|mac| mac.ios().is_none_or(|ios| ios.available)) {
+            for mac in host.hosts.iter().filter(|mac| mac.platforms.is_empty() || mac.ios().is_some_and(|ios| ios.available)) {
                 let id = mac.id.clone();
                 let state = host.ios_runtime_setup.as_ref().and_then(|setup| setup.get(&id)).map(String::as_str);
                 let label = match state {
@@ -320,7 +325,7 @@ fn setup_view<S: 'static>(
             let mut list = col().w_full().gap(2.);
             for device in &sim.devices {
                 let selected = sim.selected().is_some_and(|d| simulator_key(d) == simulator_key(device));
-                list = list.child(device_row(tab, device, host, selected, !busy, c, get_mut));
+                list = list.child(device_row(tab, device, host, selected, !busy && remote.session.is_none(), c, get_mut));
             }
             let open_label = match sim.selected() {
                 Some(d) if running(d) => format!("Open {}", d.name),
@@ -331,8 +336,8 @@ fn setup_view<S: 'static>(
                 .key("simulator-devices")
                 .w_full()
                 .gap(6.)
-                .child(heading("iOS Simulators", c))
-                .child(well_box(list.padding(3.).role("radiogroup").label("iOS Simulators"), c, 10.))
+                .child(heading("Virtual devices", c))
+                .child(well_box(list.padding(3.).role("radiogroup").label("Virtual devices"), c, 10.))
                 .child(
                     row()
                         .w_full()
@@ -394,14 +399,14 @@ fn setup_view<S: 'static>(
                             .gap(2.)
                             .child(txt("Agent access", LABEL, c.text))
                             .child(para(
-                                "Let new agent sessions open and control these simulators. Leave it off to keep them manual.",
+                                "Allow agents with full access to open and control virtual devices.",
                                 META,
                                 c.secondary,
                             )),
                     )
                     .child(toggle_pill(
                         "simulator-agent-access",
-                        "Allow agents to control simulators",
+                        "Allow agents to control virtual devices",
                         host.agent_access_enabled,
                         !can_control,
                         c,
@@ -440,7 +445,7 @@ fn connect_mac<S: 'static>(
 ) -> El {
     let remote = &sim.remote;
     let busy = remote.setting_up || sim.loading;
-    let macs: Vec<_> = host.hosts.iter().filter(|mac| mac.kind != "local").collect();
+    let macs: Vec<_> = host.hosts.iter().filter(|mac| mac.kind != "local" && (mac.platforms.is_empty() || mac.ios().is_some())).collect();
     let open = needed || remote.connect_open;
     let mut card = group("simulator-connect-mac", c);
     let title = if macs.is_empty() { "Connect a Mac" } else { "Macs" };
@@ -574,13 +579,13 @@ pub fn remote_simulator_view<S: 'static>(
     let device = sim.selected();
     let (title, subtitle) = match device {
         Some(d) if live => (d.name.clone(), format!("{} · {}", mac_label(host, d), d.runtime)),
-        _ => ("iOS Simulator".to_owned(), match &stage {
+        _ => ("Virtual devices".to_owned(), match &stage {
             SetupStage::Ready => {
                 let mut macs: Vec<_> = sim.devices.iter().map(|d| d.host_id.as_str()).collect();
                 macs.sort_unstable();
                 macs.dedup();
                 format!(
-                    "{} simulator{} on {} Mac{}",
+                    "{} device{} on {} host{}",
                     sim.devices.len(),
                     if sim.devices.len() == 1 { "" } else { "s" },
                     macs.len(),
@@ -591,7 +596,7 @@ pub fn remote_simulator_view<S: 'static>(
             SetupStage::Busy(_) => "Getting ready".into(),
             SetupStage::Failed(_) => "Simulator support needs attention".into(),
             SetupStage::NeedsMac(_) => "No Mac with Xcode yet".into(),
-            SetupStage::NoSimulators => "No iOS Simulators installed".into(),
+            SetupStage::NoSimulators => "No virtual devices installed".into(),
         }),
     };
     let mut bar = row()
@@ -650,6 +655,7 @@ pub fn remote_simulator_view<S: 'static>(
                 .role("status"),
         );
     }
+    let android = remote.android;
     let screen = if let Some(image) = &remote.screen {
         let [w, h] = image.size().unwrap_or([390, 844]);
         let aspect = w.max(1) as f32 / h.max(1) as f32;
@@ -661,13 +667,18 @@ pub fn remote_simulator_view<S: 'static>(
             .min_h(120.)
             .radius(12.)
             .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-            .label("Live iOS simulator screen");
+            .label(if android { "Android emulator screen" } else { "Live iOS simulator screen" });
         if host.can_control && remote.stream_error.is_none() {
             view = view
                 .focusable(true)
                 .cursor(Cursor::Pointer)
                 .on_drag(move |s: &mut S, drag, _| get_mut(s).simulator_touch(tab, drag, aspect))
                 .on_key(move |s: &mut S, event, _| {
+                    if android {
+                        let Some(packet) = emulator_key(event) else { return false };
+                        get_mut(s).simulator_input(tab, packet);
+                        return true;
+                    }
                     let Some(usage) = hid_usage(event) else {
                         return false;
                     };
@@ -685,14 +696,14 @@ pub fn remote_simulator_view<S: 'static>(
         }
         view
     } else {
-        let (name, detail) = device.map_or(("iOS Simulator".into(), String::new()), |d| {
+        let (name, detail) = device.map_or(("Virtual device".into(), String::new()), |d| {
             (d.name.clone(), format!("{} · {}", mac_label(host, d), d.runtime))
         });
         el().w_full().grow(1.).min_h(120.).center().child(waiting(
             "simulator-connecting",
             &name,
             &detail,
-            "Connecting to the Mac's screen…",
+            "Connecting to the screen…",
             Some(2),
             c,
         ))
@@ -715,11 +726,11 @@ pub fn remote_simulator_view<S: 'static>(
         ))
         .child(action_button(
             "simulator-rotate",
-            "Rotate",
+            if android { "Back" } else { "Rotate" },
             can_control && has_screen,
             false,
             c,
-            move |s: &mut S| get_mut(s).simulator_input(tab, json!({"type":"rotate"})),
+            move |s: &mut S| get_mut(s).simulator_input(tab, json!({"type": if android { "back" } else { "rotate" }})),
         ))
         .child(action_button(
             "sim-screenshot",
@@ -769,6 +780,26 @@ pub fn remote_simulator_view<S: 'static>(
         .min_h(0.)
         .child(bar)
         .child(body)
+}
+
+fn emulator_key(event: &KeyEvent) -> Option<serde_json::Value> {
+    if event.mods.cmd || event.mods.ctrl || event.mods.alt {
+        return None;
+    }
+    let code = match &event.key {
+        Key::Text(text) if !text.is_empty() && text.len() <= 300 => {
+            return Some(json!({"type":"text", "text":text}));
+        }
+        Key::Enter => 66,
+        Key::Backspace => 67,
+        Key::Delete => 112,
+        Key::Right => 22,
+        Key::Left => 21,
+        Key::Down => 20,
+        Key::Up => 19,
+        _ => return None,
+    };
+    Some(json!({"type":"key", "keycode":code}))
 }
 
 fn hid_usage(event: &KeyEvent) -> Option<u8> {

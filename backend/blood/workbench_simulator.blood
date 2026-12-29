@@ -11,12 +11,16 @@ service SimulatorBackend {
 struct SimAccess { owner: str, hash: str, endpoint: str, instance: str, environment: str, control: bool, adapter: str }
 
 fn workbench_simulator_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post,"/api/workbench/simulator/lease/{token}",354u32)?
     b.add(.Get,"/api/workbench/simulator",351u32)?
     b.add(.Post,"/api/workbench/simulator",352u32)?
     b.add(.Get,"/api/workbench/simulator/media",353u32)?
 }
 
 fn init_workbench_simulator(db: u64) needs { SQLite } fails { DbError } {
+    check_db(SQLite.exec(db,r#"DROP TABLE IF EXISTS tot_agent_devices;
+        CREATE TABLE tot_agent_devices(id TEXT PRIMARY KEY,owner TEXT,env TEXT,adapter TEXT,host TEXT,device TEXT,
+            session TEXT,token TEXT,expires INTEGER,opened INTEGER,run_id TEXT,turn TEXT,origin TEXT,UNIQUE(host,device))"#))?
     // Shared with the slow request lanes. A restart invalidates every viewer.
     check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_sim_streams; CREATE TABLE tot_sim_streams(id TEXT PRIMARY KEY); DROP TABLE IF EXISTS tot_sim_viewers; CREATE TABLE tot_sim_viewers(id TEXT PRIMARY KEY,owner TEXT,env TEXT,adapter TEXT,host TEXT,device TEXT,session TEXT,owned INTEGER,UNIQUE(host,device))"))?
 }
@@ -53,9 +57,9 @@ priv fn sim_target_part(part: str, user: bool) -> bool {
 
 fn sim_inventory(host: Tx, state: str, control: bool) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let result = first(host,r#"SELECT json_object('devices',json((SELECT json_group_array(json(value))
-        FROM json_each(?1,'$.devices') WHERE value->>'platform'='ios' AND value->'physical'='false')),
+        FROM json_each(?1,'$.devices') WHERE value->>'platform' IN ('ios','android') AND value->'physical'='false' AND length(value->>'hostId')>0)),
         'hosts',json((SELECT json_group_array(json(h.value)) FROM json_each(?1,'$.hosts') h
-            WHERE EXISTS(SELECT 1 FROM json_each(h.value,'$.platforms') WHERE value->>'platform'='ios'))),
+            WHERE EXISTS(SELECT 1 FROM json_each(h.value,'$.platforms') WHERE value->>'platform' IN ('ios','android')))),
         'hostStatus',?1->>'hostStatus','hostStatusDetail',?1->>'hostStatusDetail',
         'hostStatuses',json(coalesce(?1->'hostStatuses','{}')),'iosRuntimeSetup',json(coalesce(?1->'iosRuntimeSetup','{}')),
         'agentAccessEnabled',json(coalesce(?1->'agentAccessEnabled','false')),'canControl',json(?2))
@@ -69,9 +73,16 @@ fn sim_state(host: Tx, access: SimAccess) -> str needs { SQLite, SimulatorBacken
     let state = SimulatorBackend.rpc("subscribeDeviceState","{}",10)
     if state=="" || !sim_active(host,access)? || scalar(host,"SELECT json_type(?,'$.sessions')",state,"")?!="array" { return "" }
     run_sql(host,r#"DELETE FROM tot_sim_viewers WHERE session!='' AND env=?1 AND adapter=?2 AND NOT EXISTS(
-        SELECT 1 FROM json_each(?3,'$.sessions') s WHERE s.value->>'platform'='ios'
-        AND s.value->>'deviceId'=device AND s.value->>'hostId'=host AND s.value->>'threadId'=session->>'threadId'
-        AND s.value->>'openedAt'=session->>'openedAt')"#,[access.environment.clone(),access.adapter.clone(),state.clone()])?
+        SELECT 1 FROM json_each(?3,'$.sessions') s WHERE s.value->>'platform'=nullif(session,'')->>'platform'
+        AND s.value->>'deviceId'=device AND s.value->>'hostId'=host AND s.value->>'threadId'=nullif(session,'')->>'threadId'
+        AND s.value->>'openedAt'=nullif(session,'')->>'openedAt')"#,[access.environment.clone(),access.adapter.clone(),state.clone()])?
+    run_sql(host,r#"DELETE FROM tot_agent_devices WHERE session!='' AND env=?1 AND adapter=?2 AND NOT EXISTS(
+        SELECT 1 FROM json_each(?3,'$.sessions') s WHERE s.value->>'platform'=nullif(session,'')->>'platform'
+        AND s.value->>'deviceId'=device AND s.value->>'hostId'=host AND s.value->>'threadId'=nullif(session,'')->>'threadId'
+        AND s.value->>'openedAt'=nullif(session,'')->>'openedAt')"#,[access.environment.clone(),access.adapter.clone(),state.clone()])?
+    if scalar(host,"SELECT ?->>'agentAccessEnabled'",state,"")?!="1" {
+        run_sql(host,"UPDATE tot_agent_devices SET token='',expires=0 WHERE adapter=? AND expires>0",[access.adapter.clone()])?
+    }
     state
 }
 
@@ -82,7 +93,7 @@ fn sim_viewer(host: Tx, access: SimAccess, id: str) -> str needs { SQLite, std.s
 }
 
 fn sim_present(host: Tx, state: str, session: str) -> bool needs { SQLite } fails { DbError } {
-    state!="" && first(host,r#"SELECT 1 FROM json_each(?1,'$.sessions') WHERE value->>'platform'='ios'
+    state!="" && first(host,r#"SELECT 1 FROM json_each(?1,'$.sessions') WHERE value->>'platform'=?2->>'platform'
             AND value->>'hostId'=?2->>'hostId' AND value->>'deviceId'=?2->>'deviceId'
             AND value->>'threadId'=?2->>'threadId' AND value->>'openedAt'=?2->>'openedAt'"#,[state.clone(),session.clone()],"")?=="1"
 }
@@ -91,12 +102,18 @@ priv fn sim_open(host: Tx, work: Tx, access: SimAccess, state: str, value: std.j
     needs { SQLite, SimulatorBackend, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let mac = attr(value,"hostId")
     let device = attr(value,"deviceId")
-    if !sim_identifier(mac) || !sim_identifier(device) || first(host,r#"SELECT 1 FROM json_each(?,'$.devices')
-        WHERE value->>'platform'='ios' AND value->'physical'='false' AND value->>'hostId'=? AND value->>'id'=? "#,
-        [state.clone(),mac.clone(),device.clone()],"")?=="" { return denied(400,"Choose a listed iOS simulator.") }
+    let platform = first(host,r#"SELECT value->>'platform' FROM json_each(?,'$.devices')
+        WHERE value->>'platform' IN ('ios','android') AND value->'physical'='false' AND value->>'hostId'=? AND value->>'id'=? "#,
+        [state.clone(),mac.clone(),device.clone()],"")?
+    if !sim_identifier(mac) || !sim_identifier(device) || platform=="" { return denied(400,"Choose a listed simulator or emulator.") }
     let owner = chat_owner(host,work)?
     if owner=="" { return denied(409,"Set up Tot Chat before opening a simulator.") }
     let thread = scalar(host,"SELECT ?->>'threadId'",owner,"")?
+    let view = attr(value,"viewId")
+    let agent = first(host,r#"SELECT session FROM tot_agent_devices WHERE host=?1 AND device=?2 AND env=?3 AND adapter=?4
+        AND (?5='' OR id=?5) AND session!='' AND json_extract(owner,'$[0]')=?6->>'id' AND json_extract(owner,'$[1]')=?6->>'epoch'"#,
+        [mac.clone(),device.clone(),access.environment.clone(),access.adapter.clone(),view.clone(),owner],"")?
+    if view!="" && agent=="" { return denied(409,"That device is no longer open in this conversation.") }
     let id = std.Uuid.v4()?.text()
     let inserted = first(host,r#"INSERT OR IGNORE INTO tot_sim_viewers SELECT ?,?,?,?,?,?,'',0
         WHERE (SELECT count(*) FROM tot_sim_viewers WHERE device!='')<32 RETURNING id"#,
@@ -108,16 +125,21 @@ priv fn sim_open(host: Tx, work: Tx, access: SimAccess, state: str, value: std.j
         return denied(429,"Close a simulator tab before opening another.")
     }
     defer { let _ = run_sql(host,"DELETE FROM tot_sim_viewers WHERE id=? AND session=''",[id.clone()]) ?? () }
-    let existing = first(host,r#"SELECT value FROM json_each(?,'$.sessions') WHERE value->>'platform'='ios'
-        AND value->>'hostId'=? AND value->>'deviceId'=? LIMIT 1"#,[state.clone(),mac.clone(),device.clone()],"")?
+    let existing = first(host,r#"SELECT value FROM json_each(?,'$.sessions') WHERE value->>'platform'=?
+        AND value->>'hostId'=? AND value->>'deviceId'=? LIMIT 1"#,[state.clone(),platform.clone(),mac.clone(),device.clone()],"")?
+    if (existing!="" && scalar(host,"SELECT ?->>'threadId'",existing,"")?!=thread &&
+        (agent=="" || !sim_present(host,state,agent)?)) ||
+        (existing=="" && first(host,"SELECT id FROM tot_agent_devices WHERE host=? AND device=?",[mac.clone(),device.clone()],"")?!="") {
+        return denied(409,"That device belongs to another session.")
+    }
     if !sim_active(host,access)? { return denied(403,"Reconnect to Tot to open a simulator.") }
-    let payload = first(host,"SELECT json_object('threadId',?,'hostId',?,'deviceId',?,'platform','ios','openedBy','user')",
-        [thread.clone(),mac.clone(),device.clone()],"")?
-    let session = if existing=="" { SimulatorBackend.rpc("device.open",payload,240) } else { existing.clone() }
-    let invalid = "The opened simulator session could not be confirmed. Refresh its status."
-    if session=="" || first(host,r#"SELECT 1 WHERE ?1->>'platform'='ios' AND ?1->>'deviceId'=?2 AND ?1->>'hostId'=?3
-        AND length(?1->>'openedAt')>0 AND length(?1->>'threadId')>0 AND (?4!='' OR ?1->>'threadId'=?5)"#,
-        [session.clone(),device,mac,existing.clone(),thread],"")?=="" { return denied(409,invalid) }
+    let payload = first(host,"SELECT json_object('threadId',?,'hostId',?,'deviceId',?,'platform',?,'boot',json('true'))",
+        [thread.clone(),mac.clone(),device.clone(),platform.clone()],"")?
+    let session = if existing=="" { SimulatorBackend.rpc("device.open",payload,240) } else if agent!="" { agent.clone() } else { existing.clone() }
+    let invalid = "The opened device session could not be confirmed. Refresh its status."
+    let target = device_opened(host,session,platform,device,mac,if agent=="" { thread } else { scalar(host,"SELECT ?->>'threadId'",agent,"")? })?
+    if target=="" { return denied(409,invalid) }
+    let latest = state.clone()
     let confirmed = existing!="" && sim_present(host,state,session)?
     for i in 0u64..21 {
         if confirmed { break }
@@ -125,13 +147,17 @@ priv fn sim_open(host: Tx, work: Tx, access: SimAccess, state: str, value: std.j
         let current = sim_state(host,access)?
         if current=="" { break }
         if sim_present(host,current,session)? {
+            latest=current
             confirmed=true
             break
         }
     }
     if !confirmed || !sim_active(host,access)? { return denied(409,invalid) }
-    run_sql(host,"UPDATE tot_sim_viewers SET session=?,owned=? WHERE id=?",[session,if existing=="" { "1" } else { "0" },id.clone()])?
-    parity_json("{\"sessionId\":\"$id\"}")?
+    let .Text(inventory) = sim_inventory(host,latest,access.control)?.body else { return denied(409,invalid) }
+    if first(host,"UPDATE tot_sim_viewers SET session=?1,device=?2,owned=?3 WHERE id=?4 RETURNING id",
+        [session,target.clone(),if existing=="" { "1" } else { "0" },id.clone()],"")?=="" { return denied(409,invalid) }
+    parity_json(first(host,"SELECT json_object('sessionId',?,'platform',?,'deviceId',?,'inventory',json(?))",
+        [id.clone(),platform,target,inventory],"")?)?
 }
 
 priv fn sim_connect(host: Tx, access: SimAccess, value: std.json.Value) -> Option<http.Response>
@@ -236,7 +262,9 @@ fn sim_request(host: Tx, work: Tx, req: http.Request, access: SimAccess) -> http
         }
         return parity_json(r#"{"closed":true}"#)?
     }
-    if sim_control(host,raw,"portrait",true)?.0==0 { return denied(400,"Choose a supported simulator input.") }
+    let platform = scalar(host,"SELECT ?->>'platform'",session,"")?
+    let valid = if platform=="android" { emu_control(host,raw)?!="" } else { platform=="ios" && sim_control(host,raw,"portrait",true)?.0!=0 }
+    if !valid { return denied(400,"Choose a supported device input.") }
     if !SimulatorBackend.input(session,raw) { return denied(503,"The simulator is reconnecting input.") }
     parity_json(r#"{"accepted":true}"#)?
 }

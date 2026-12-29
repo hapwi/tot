@@ -116,7 +116,7 @@ test "simulator screenshot uses POST and the multipart relay stops on paired dev
         let endpoint = "https://fixture.test"
         parallel_apps_seed_device(h,endpoint,"instance","secret",true,1000)?
         let access = SimAccess { owner:"device:dev-ctrl",hash:digest("secret"),endpoint,instance:"instance",environment:"env",control:true,adapter:"local" }
-        let adapter = SimAdapter { port:4321,token:"fixture",environment:"local" }
+        let adapter = SimAdapter { port:4321,token:"fixture",environment:"local",agent:"",configs:.Null }
         let .Some(shot) = sim_media_request(adapter,SIM_SESSION,false) else { assert false; return }
         assert shot.method==.Post && shot.url.ends_with("/api/screenshot?hostId=mac&device=phone&format=png")
         assert shot.headers.get("Authorization")==.Some("Bearer fixture")
