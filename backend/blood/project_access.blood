@@ -50,7 +50,7 @@ fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_complete
     // Each resumed turn replaces the thread's root scope projection.
     // For a completed origin, verify its immutable scope event and checkpoint.
     let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
-        'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
+        'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text','sender',m.payload_json->>'senderThreadId')
         FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
         JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
@@ -77,10 +77,14 @@ fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_complete
               AND e.payload_json->>'providerThreadId'=r.provider_thread_id AND e.payload_json->>'cwd'=?3)))
           AND (r.status IN ('starting','running','waiting') OR (?8='true' AND r.status='completed'))
           AND r.payload_json->>'userMessageId'=b.message_id
-          AND m.role='user' AND m.streaming=0 AND m.payload_json->>'createdBy'='user'
+          AND m.role='user' AND m.streaming=0
+          AND ((m.payload_json->>'createdBy'='user' AND m.payload_json->>'senderThreadId' IS NULL)
+            OR (m.payload_json->>'createdBy'='agent' AND m.payload_json->>'senderThreadId' IS NOT NULL
+                AND EXISTS(SELECT 1 FROM tot_photos a WHERE a.thread_id=m.thread_id AND a.message_id=m.message_id
+                  AND a.owner=json_array(?5->>'id',?5->>'epoch',?4,'agent:'||(m.payload_json->>'senderThreadId')))))
           AND m.payload_json->>'creationSource'='server' AND m.payload_json->>'$.context.totDirectChat'=1
           AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL
-          AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'senderThreadId' IS NULL
+          AND m.payload_json->>'notification' IS NULL
           AND m.payload_json->>'scheduledTaskId' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
             WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')"#,
@@ -111,6 +115,7 @@ fn project_input_authorized(host: Tx, session: str, record: str, thread: str, en
           AND a.value->>'projectId'=?2->>'project' AND a.value->>'threadId'=?4 AND a.value->>'messageId'=?5
           AND a.value->>'dispatch'='act-as-pending:'||(?2->>'bot')
           AND ?3->>0=?1->>'id' AND ?3->>1=?1->>'epoch' AND ?3->>2=?1->>'environmentId'
+          AND (?3->>12 IS ?2->>'sender' OR (?2->>'sender' IS NULL AND ?3->>10!='project-chat'))
           AND ?3->>4=?2->>'bot' AND ?3->>5=?2->>'text' AND coalesce(?3->>10,'')=CASE WHEN ?7='1' THEN 'handoff' WHEN ?3->>10='group' THEN 'group' WHEN json_array_length(?3)=10 THEN '' WHEN ?4 GLOB 'tot-persona:*' THEN 'persona-chat' ELSE 'project-chat' END
           AND (?6='null' OR ?6->>'$'=?2->>'project')"#,
         [session.clone(),record.clone(),input,thread.clone(),message,setting(host,"chat-selected-project:$source","null")?,

@@ -29,7 +29,7 @@ CREATE VIEW IF NOT EXISTS tot_worker_followup_links AS
 "#
 
 struct FollowupAsk {
-    action: str, message: str, mode: str, request: str, selection: str, sender: str, schema: str = ""
+    action: str, message: str, mode: str, request: str, selection: str, sender: str, schema: str = "", uploads: str = "[]"
 }
 
 struct WorkerSwitch {
@@ -152,6 +152,9 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
     }
     let input = first(tx,"SELECT json_array(nullif(?1,''),json(coalesce(nullif(?2,''),'null')),?3)",
         [ask.message.clone(),ask.selection.clone(),ask.mode.clone()],"")?
+    if ask.uploads!="[]" {
+        input=first(tx,"SELECT json_insert(?,'$[#]',NULL,'$[#]',json(?))",[input,ask.uploads.clone()],"")?
+    }
     if ask.schema!="" { input=first(tx,"SELECT json_insert(?,'$[#]',json(?))",[input,ask.schema.clone()],"")? }
     let prior = first(tx,r#"SELECT json_object('input',input_json,'accepted',json(accepted_json)) FROM tot_worker_followups WHERE command_id=?1
         UNION ALL SELECT json_object('input',s.input_json,'accepted',json_set(s.accepted_json,'$.status',
@@ -219,7 +222,7 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
     if mode == "auto-accept-edits" && worker_edit_state(host,tx,env,thread,run)? == "" {
         return denied(409,"The worker's edit access or checkout changed.")
     }
-    if lead && ask.schema=="" && !changed && !waiting && status=="running" {
+    if lead && ask.schema=="" && ask.uploads=="[]" && !changed && !waiting && status=="running" {
         let accepted = steer_worker_followup(tx,env,thread,run,command,text,ask.sender,input,now)?
         if accepted!="" { return http.Response.json(200,std.json.decode<std.json.Value>(accepted)?) }
     }
@@ -237,6 +240,7 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
         message,sender,input_json,status,accepted_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)"#,
         [command.clone(),env.clone(),thread.clone(),run.clone(),delivery,model,if set { CONTINUE_ASSIGNMENT.clone() } else { text.clone() },
          ask.sender.clone(),input,accepted,now])?
+    if ask.uploads!="[]" { claim_photos(tx,ask.uploads,thread,command)? }
     if !waiting || changed && active { let _ = advance_followup(host,tx,command)? }
     let result = scalar(tx,"SELECT accepted_json FROM tot_worker_followups WHERE command_id=?",command,"")?
     http.Response.json(200,std.json.decode<std.json.Value>(result)?)
@@ -395,6 +399,8 @@ priv fn advance_followup(host: Tx, tx: Tx, command: str) -> bool
         'dispatchMode',json_object('type','start_immediately'),'attachments',json_array()),
         CASE WHEN ?4='' THEN '$.createdBy' ELSE '$.senderThreadId' END,CASE WHEN ?4='' THEN 'user' ELSE ?4 END)"#,
         [thread.clone(),command.clone(),attr(row,"message"),attr(row,"sender")],"")?
+    let photos = first(tx,"SELECT attachments FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),command.clone()],"")?
+    if photos!="" { dispatch=first(tx,"SELECT json_set(?,'$.attachments',json(?))",[dispatch,photos],"")? }
     let inst = scalar(tx,"SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
     let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(dispatch)?,
         AdapterTarget { driver: host_provider_driver(host,inst)?, instance: inst, shared_session: true },now)?
@@ -403,7 +409,7 @@ priv fn advance_followup(host: Tx, tx: Tx, command: str) -> bool
     let key = std.text.strip_prefix(command,"tot-worker-follow-up:") ?? command
     let input = scalar(tx,"SELECT input_json FROM tot_worker_followups WHERE command_id=?",command,"")?
     let schema = scalar(tx,"SELECT ?->3",input,"")?
-    if schema!="" { request_output(tx,thread,scalar(tx,"SELECT ?->>'runId'",result,"")?,schema)? }
+    if schema!="" && schema!="null" { request_output(tx,thread,scalar(tx,"SELECT ?->>'runId'",result,"")?,schema)? }
     save_setting(host,"worker-follow-up:$key",first(host,"SELECT json_object('input',?,'accepted',json(?))",[input,result.clone()],"")?)?
     let record = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
     continue_worker_records(host,tx,target,record,std.json.decode<std.json.Value>(attr(row,"binding"))?,result,now,false)?

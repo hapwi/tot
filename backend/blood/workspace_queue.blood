@@ -13,7 +13,7 @@ priv const WORKSPACE_QUEUE: str = r#"WITH items AS (
       AND m.message_id=r.payload_json->>'userMessageId' AND m.payload_json->>'notification' IS NULL
       AND m.payload_json->>'delegatedCompletion' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
     UNION ALL
-    SELECT command_id,command_id,'followup',message,0,created_at,coalesce(accepted_json->>'queuePosition',rowid),rowid
+    SELECT command_id,command_id,'followup',message,coalesce(json_array_length(input_json,'$[4]'),0),created_at,coalesce(accepted_json->>'queuePosition',rowid),rowid
       FROM tot_worker_followups WHERE thread_id=?1 AND environment_id=?2 AND delivery='queue' AND status='pending'),
     ordered AS (SELECT *,row_number() OVER(ORDER BY kind DESC,position,ordinal) pos FROM items)
 "#

@@ -5,6 +5,10 @@ CREATE TABLE IF NOT EXISTS tot_photos (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, uploaded INTEGER NOT NULL, meta TEXT NOT NULL, data TEXT NOT NULL,
     thread_id TEXT, message_id TEXT, position INTEGER, UNIQUE(thread_id,message_id,position)
 );
+CREATE TABLE IF NOT EXISTS tot_upload_tickets (
+    id TEXT PRIMARY KEY, token_hash TEXT UNIQUE, owner TEXT NOT NULL, run_id TEXT NOT NULL, meta TEXT NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_upload_tickets_expires ON tot_upload_tickets(expires);
 CREATE INDEX IF NOT EXISTS tot_pending_photos ON tot_photos(uploaded) WHERE message_id IS NULL;
 -- Keep the stored schema readable by older sqlite3 maintenance tools. They
 -- reject the entire database if a view uses ORDER BY inside an aggregate.

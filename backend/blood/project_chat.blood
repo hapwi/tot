@@ -6,7 +6,7 @@ struct ProjectSend {
     // The verified conversation, or empty to open one. Addressed input also shows in main chat.
     target: str, addressed: bool, origin: str,
     // A group member answers its room. `note` tells it about the room.
-    room: str, note: str
+    room: str, note: str, sender: str = ""
 }
 
 fn intake_id(id: str) -> bool {
@@ -322,10 +322,13 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
         'context',json_object('version',1,'records',json(coalesce(?8->'records','[]')),'totDirectChat',json('true'),'totProjectContext',?4),
         'dispatchMode',json_object('type',?5))"#,[message.clone(),thread.clone(),send.text.clone(),if persona || send.room != "" { direct_brief(host,send,thread,provider_inst)? } else { project_brief(host,send)? },
          if active == "" { "start_immediately" } else { "queue_after_active" },attachments,model.clone(),context],"")?
+    if send.sender!="" {
+        command=first(tx,"SELECT json_set(?,'$.createdBy','agent','$.senderThreadId',?)",[command,send.sender.clone()],"")?
+    }
     let cmd = std.json.decode<std.json.Value>(command)?
     // Each input keeps its own grant and return address, even when several
     // messages reach the same running project lead.
-    let steered = !parked && steer_chat(tx,cmd,active,now)?
+    let steered = send.sender=="" && !parked && steer_chat(tx,cmd,active,now)?
     if !steered {
         run_sql(tx,"INSERT INTO tot_project_models(thread_id,message_id,selection_json) VALUES(?,?,?)",
             [thread.clone(),message.clone(),model])?

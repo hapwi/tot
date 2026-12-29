@@ -13,6 +13,12 @@ Each conversation has its own history, model and draft. Choose it in project act
 - Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
 - Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
+## Share attachments
+
+Ask Tot to show files here or name the project conversation or assignment that should receive them. A different conversation needs your instruction and must be within the sender’s access. Files sent to a busy conversation queue behind the current response. A retry with the same request ID returns the original delivery.
+
+An upload link works once on the host and expires after 15 minutes. Tot can discard pending files. A message can include up to eight files, with a limit of 10 MiB per image and 50 MiB per other file.
+
 ## Use another checkout
 
 Ask for the current branch or a list of checkout paths. A branch search can include matching remote branches. For a new project, give Tot the repository URL and an absolute path to a new or empty folder. Cloning requires full access and leaves project registration up to you.

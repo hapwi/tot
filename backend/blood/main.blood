@@ -40,6 +40,7 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, db: u64, usage
         b.add(.Post, "/api/projects/context", 26u32)?
         b.add(.Post, "/api/chat/interrupt", 37u32)?
         b.add(.Post, "/api/photos", 38u32)?
+        b.add(.Post, "/api/attachments/upload/{token}", 491u32)?
         b.add(.Get, "/api/photo", 39u32)?
         b.add(.Post, "/api/photo/discard", 40u32)?
         b.add(.Post, "/api/project-chat/photo-message", 41u32)?
@@ -217,6 +218,12 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, db: u64, usage
                 return http.Response.status(404)
             }
             return dev_browser_check(req)
+        }
+        if req.route_id()==491 {
+            if endpoint!="http://127.0.0.1:$port" || req.header("Origin").is_some() || req.header("Sec-Fetch-Site").is_some() {
+                return http.Response.status(403)
+            }
+            return (accept_agent_upload(db,req) ?? http.Response.status(503)).with_header("Cache-Control","no-store")
         }
         if req.route_id() != 38 && req.body_bytes().len > 25165824 { return http.Response.status(413) }
         if req.route_id() == 19 {
