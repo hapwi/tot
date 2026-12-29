@@ -1,5 +1,10 @@
 namespace tot
 
+priv fn live_snapshot(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let base = LiveReplyBase {}
+    live_frame(host,tx,false,false,mut base)?
+}
+
 test "live snapshot uses verified current runs and public activity with stable reply identifiers" {
     provide { std.sys.Host, SQLite.Blood } {
         let db = SQLite.open(":memory:")
@@ -66,5 +71,82 @@ test "live snapshot and history keep fact envelopes private while preserving use
         for sample in ["> <tot-facts>[]</tot-facts>","```xml\n<tot-facts>[","\"<tot-facts>[]</tot-facts>\""] {
             assert live_reply_text(sample)==sample
         }
+    }
+}
+
+test "live snapshot appends only a sanitized extension of the same streaming reply" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let base = LiveReplyBase {}
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+            ('answer','tot-chat:s','run','node','assistant',1,'now','now','{"text":"Hi 🌿"}')"#,[])?
+        let start = live_frame(tx,tx,true,false,mut base)?
+        assert start.contains("\"type\":\"snapshot\"") && start.contains("Hi 🌿")
+        assert live_frame(tx,tx,true,false,mut base)?==""
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_messages SET payload_json='{"text":"Hi 🌿 and café <tot-facts>private"}' WHERE message_id='answer'"#,[])?
+        let append = live_frame(tx,tx,true,false,mut base)?
+        assert append==r#"{"type":"append","id":"tot-chat-message:env:answer","base":5,"text":" and café"}"#
+        assert !live_snapshot(tx,tx)?.contains("private")
+        let fresh = LiveReplyBase {}
+        assert live_frame(tx,tx,true,false,mut fresh)?==live_snapshot(tx,tx)?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_messages SET payload_json='{"text":"Hi 🌿"}' WHERE message_id='answer'"#,[])?
+        assert live_frame(tx,tx,true,false,mut base)?==start
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET message_id='second' WHERE message_id='answer'",[])?
+        assert live_frame(tx,tx,true,false,mut base)?==live_snapshot(tx,tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET streaming=0 WHERE message_id='second'",[])?
+        assert live_frame(tx,tx,true,false,mut base)?==live_snapshot(tx,tx)?
+        assert base.text==""
+    }
+}
+
+test "live snapshot bounds the bytes sent while a long answer grows" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+            ('answer','tot-chat:s','run','node','assistant',1,'now','now','{"text":""}')"#,[])?
+        let base = LiveReplyBase {}
+        let chunk = "0123456789abcdef"
+        for _ in 0u64..7 { chunk.push(chunk.clone()) }
+        let body = ""
+        let snapshots = 0u64
+        let compact = 0u64
+        for i in 0u64..32 {
+            body.push(chunk)
+            run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text',?) WHERE message_id='answer'",[body.clone()])?
+            snapshots+=live_snapshot(tx,tx)?.len()
+            let frame = live_frame(tx,tx,true,false,mut base)?
+            compact+=frame.len()
+            if i!=0 {
+                let update = std.json.decode<std.json.Value>(frame)?
+                assert attr(update,"type")=="append" && attr(update,"text")==chunk
+                assert update.get("base")?.as_i64()==.Some((i*chunk.len()).to_i64())
+            }
+        }
+        assert base.text==body && body.len()==65536
+        assert compact<body.len()+4096 && compact*10<snapshots
+        std.sys.Stdio.write_out(std.bytes.of_str("Reply bytes ${body.len()} | snapshots $snapshots | compact $compact\n"))?
+
+        // Escaping can push a series of small increments past the full-frame limit.
+        let escaped = "\n"
+        for _ in 0u64..18 { escaped.push(escaped.clone()) }
+        let close = "${escaped}${escaped[0..180000]}"
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text',?)",[close.clone()])?
+        assert live_frame(tx,tx,true,false,mut base)?.contains("\"type\":\"snapshot\"")
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text',?)",["${close}${escaped[0..10000]}"])?
+        assert live_frame(tx,tx,true,false,mut base)?=="" && base.text==""
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text','Small again')",[])?
+        assert live_frame(tx,tx,true,false,mut base)?==live_snapshot(tx,tx)?
     }
 }

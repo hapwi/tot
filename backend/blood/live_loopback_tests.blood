@@ -69,6 +69,18 @@ priv fn feed_access(local: DeviceClient, host: Tx)
     let _ = device_call(local,"/api/machines/revoke","{\"deviceId\":${reader.get("deviceId")?}}",200)?
     assert feed_block(mut paired,mut a,"\n\n")?=="" && feed_block(mut general,mut b,"\n\n")?==""
     let _ = device_call(auth,CHAT_FEED,"",401)?
+    // An otherwise idle, paired stream closes at credential expiration even
+    // when there are no writes to wake the normal delivery path.
+    let temporary = device_pair(local,"read")?
+    let expires = std.sys.Clock.wall().ns/1000000+1200
+    run_sql(host,r#"UPDATE settings SET value=json_set(value,(SELECT d.fullkey||'.expiresAt' FROM json_each(settings.value) d
+        WHERE d.value->>'deviceId'=?1),CAST(?2 AS INTEGER)) WHERE key='pairing:devices'"#,[attr(temporary,"deviceId"),"$expires"])?
+    let idle = std.bytes.Bytes.new()
+    let expiring = feed_open(DeviceClient { token: attr(temporary,"accessToken"), ..local.clone() },CHAT_FEED,mut idle)?
+    defer std.sys.IoChild.abort(move expiring)
+    assert feed_block(mut expiring,mut idle,"\n\n")?=="data: ready"
+    assert feed_block(mut expiring,mut idle,"\n\n")?==""
+    assert std.sys.Clock.wall().ns/1000000>=expires
     let c = std.bytes.Bytes.new()
     let feed = feed_open(local,"/api/events?userMessages=1&native=1",mut c)?
     defer std.sys.IoChild.abort(move feed)

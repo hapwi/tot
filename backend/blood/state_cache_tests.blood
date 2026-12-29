@@ -23,6 +23,10 @@ test "state reuse respects message limits, cursor validation, rollback and both 
             run_sql(host,"INSERT INTO messages VALUES('1','p','user','first-message',NULL,'1'),('2','p','assistant','second-message',NULL,'2')",[])?
             let one = state_read(host,"messages=1")?
             assert one.contains("second-message") && !one.contains("first-message")
+            assert scalar(host,"SELECT json_type(?1,'$.history.hasOlder')='true' AND ?1->>'$.history.cursor'=?1->>'cursor'",one,"")?=="1"
+            let earlier = state_read(host,"messages=1&before=${attr(std.json.decode<std.json.Value>(one)?,"cursor")}")?
+            assert earlier.contains("first-message") && !earlier.contains("second-message")
+            assert scalar(host,"SELECT json_type(?1,'$.history.hasOlder')='false' AND json_type(?1,'$.history.cursor')='null'",earlier,"")?=="1"
             let writes = first(host,"SELECT total_changes()",[],"")?
             assert state_read(host,"messages=1")?==one
             assert first(host,"SELECT total_changes()",[],"")?==writes

@@ -1,6 +1,8 @@
 namespace tot
 
 priv struct Reader {
+    reply_base: LiveReplyBase = LiveReplyBase {},
+    idle_until: i64 = 0,
     id: http.ConnId, token_hash: str, endpoint: str, origin: str, thread: str, project: str, env: str, view: str,
     user_cursor: str, terminal_hash: str, host_update_hash: str, messages_only: bool, live: bool, chat: bool, fleet: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
 }
@@ -12,12 +14,10 @@ priv fn change_frame(revision: u64, topics: Vec<str>) -> str {
     "{\"revision\":$revision,\"rev\":$revision,\"topics\":$names,\"scopes\":$names}"
 }
 
-priv fn live_content(host: Tx, tx: Tx, reader: Reader) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+priv fn live_content(host: Tx, tx: Tx, mut reader: Reader) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     if reader.thread == "" {
         if reader.live {
-            let data = live_snapshot(host,tx)?
-            // Keep oversized replies available through the paged history read.
-            if data.len() <= 900000 { return data }
+            return live_frame(host,tx,reader.compact,reader.chat && reader.compact,mut reader.reply_base)?
         }
         return ""
     }
@@ -113,7 +113,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     let reader = Reader { id,user_cursor,endpoint: endpoint.clone(),origin: req_origin.clone(),terminal_hash: "",host_update_hash: "",token_hash,thread,project,env: env.clone(),chat,fleet,live: (general && query_arg(req,"native","")!="1") || (chat && query_arg(req,"live","")=="1"),
         view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
         messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(tx)? }
-    let content = if fleet { "" } else { live_content(host,tx,reader)? }
+    let content = if fleet { "" } else { live_content(host,tx,mut reader)? }
     if scoped && content=="" { return .Some(denied(403,"This conversation is unavailable.")) }
     let cookie = browser_session(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)?
     let response = http.begin_response(mut out,200,date)
@@ -291,13 +291,15 @@ priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move i
     }
 }
 
-priv fn valid_reader(host: Tx, reader: Reader, instance: str, now: i64) -> bool
+priv fn valid_reader(host: Tx, mut reader: Reader, instance: str, now: i64) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
     if reader.token_hash == "" { return true }
     for record in devices(host)? {
         if record.hash != reader.token_hash { continue }
         let d = record.device
-        return active_device(d,reader.endpoint,instance,now) && d.origin==reader.origin && d.scopes.contains("read")
+        if !active_device(d,reader.endpoint,instance,now) || d.origin!=reader.origin || !d.scopes.contains("read") { return false }
+        reader.idle_until=std.num.min(d.expires ?? (now+15000),now+15000)
+        return true
     }
     false
 }
@@ -340,13 +342,19 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
         let general = !reader.fleet && reader.thread=="" && !reader.chat
         let terminals = general && (changed || reader.observed.terminals!=current.terminals)
         let host_update = general && (changed || reader.observed.updates!=current.updates)
-        if !changed && !terminals && !host_update && reader.token_hash=="" { keep.push(reader); continue }
+        // Device changes advance activity. Skip the repeated credential read
+        // only on a silent tick, until expiration or the next heartbeat.
+        // Every delivery still validates permissions in its read transaction.
+        if !changed && !terminals && !host_update && (reader.token_hash=="" || wall<reader.idle_until) {
+            keep.push(reader)
+            continue
+        }
         if changed { subs.revision = next_revision }
         reader.observed = current.clone()
         let frames = std.bytes.Bytes.new()
         let valid = try {
             transaction(host.db,false,|mut h: Tx| -> bool {
-                if !valid_reader(h,reader,instance,wall)? { return false }
+                if !valid_reader(h,mut reader,instance,wall)? { return false }
                 if !changed && !terminals && !host_update { return true }
                 transaction(tx.db,false,|mut t: Tx| -> bool {
                     if reader.fleet {
@@ -359,7 +367,7 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
                     }
                     if changed {
                         let refresh = topics.main || topics.projects || topics.activity
-                        let content = if refresh { live_content(h,t,reader)? } else { "" }
+                        let content = if refresh { live_content(h,t,mut reader)? } else { "" }
                         if refresh && reader.thread!="" && content=="" { return false }
                         if topics.main && reader.user_cursor!="" {
                             reader.user_cursor = live_user_messages(h,reader.user_cursor,mut frames)?

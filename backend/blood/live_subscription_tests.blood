@@ -44,7 +44,12 @@ priv fn feed_history(local: DeviceClient, tx: Tx, env: str)
     defer std.sys.IoChild.abort(move chat)
     let worker = feed_open(local,WORKER_FEED,mut b)?
     defer std.sys.IoChild.abort(move worker)
-    let general = feed_open(local,"/api/events",mut c)?
+    let d = std.bytes.Bytes.new()
+    let compact = feed_open(local,"$CHAT_FEED&delta=1",mut d)?
+    defer std.sys.IoChild.abort(move compact)
+    assert feed_block(mut compact,mut d,"\n\n")?=="data: ready"
+    assert attr(feed_event(mut compact,mut d,"thread")?.get("replies")?.at(0)?,"text")=="Hello"
+    let general = feed_open(local,"/api/events?userMessages=1&delta=1",mut c)?
     defer std.sys.IoChild.abort(move general)
     assert feed_block(mut chat,mut a,"\n\n")?=="data: ready"
     assert attr(feed_event(mut chat,mut a,"thread")?.get("replies")?.at(0)?,"text")=="Hello"
@@ -52,11 +57,16 @@ priv fn feed_history(local: DeviceClient, tx: Tx, env: str)
     assert initial.get("v")?.as_i64()==.Some(1) && std.json.encode(initial.get("page")?).contains("worker reply")
     let rev = feed_event(mut general,mut c,"")?.get("revision")?.as_i64() ?? -1i64
     assert rev>=0
+    assert attr(feed_event(mut general,mut c,"thread")?.get("replies")?.at(0)?,"text")=="Hello"
     feed_metadata(feed_event(mut general,mut c,"agent-terminals")?,true)?
     assert attr(device_call(local,"/api/in-flight","",200)?,"environmentId")==env
     run_sql(tx,r#"UPDATE orchestration_v2_projection_messages SET payload_json='{"text":"Hello again <tot-facts>private"}' WHERE message_id='answer'"#,[])?
     run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json='{"text":"new worker reply"}' WHERE turn_item_id='b'"#,[])?
     assert attr(feed_event(mut chat,mut a,"thread")?.get("replies")?.at(0)?,"text")=="Hello again"
+    let append = feed_event(mut compact,mut d,"thread")?
+    assert attr(append,"type")=="append" && attr(append,"text")==" again"
+    assert append.get("base")?.as_i64()==.Some(5) && !std.json.encode(append).contains("private")
+    assert feed_event(mut general,mut c,"thread")?==append
     let patch = feed_event(mut worker,mut b,"thread-history-v1")?
     assert patch.get("base")?==initial.get("sequence")? && patch.get("drop")?.as_i64()==.Some(0) && patch.get("keep")?.as_i64()==.Some(1)
     assert std.json.encode(patch.get("items")?).contains("new worker reply")

@@ -42,7 +42,13 @@ test "live changes track local writes by topic and discard rolled back changes" 
         assert deleted.projects == moved.projects && deleted.main != moved.main
         run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
             VALUES('q','env','worker','run','id','hash','[]','title','now','pending')"#,[])?
-        assert live_changes(tx)?.activity != deleted.activity
+        let attention = live_changes(tx)?
+        assert attention.activity != deleted.activity
+        save_setting(tx,"pairing:devices","[]")?
+        let paired = live_changes(tx)?
+        assert paired.activity != attention.activity
+        save_setting(tx,"pairing:devices",r#"[{"revokedAt":1234}]"#)?
+        assert live_changes(tx)?.activity != paired.activity
         assert first(tx,"SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'live_*'",[],"")? == ""
     }
 }

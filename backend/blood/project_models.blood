@@ -130,6 +130,7 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
         'epoch',?1->>'epoch','phase',?1->>'phase','pauseId',?1->>'pauseId') ELSE 'null' END"#,
         setting(host,"chat-handoff","null")?,"null")?
     first(host,r#"SELECT json_set(?1,'$.instanceId',?5,'$.selection',CASE WHEN ?2!='null' THEN json(?6) END,
+        '$.history',json_object('hasOlder',json(coalesce(?1->'hasOlder','false')),'cursor',?1->>'cursor'),
         '$.discovery',json_object('providers',json(?3)),
         '$.coordinator',json_object('backend',CASE WHEN ?2!='null' THEN coalesce(nullif(?8,''),'tot-t3') END,
           'selection',json(?2->'selection'),'session',CASE WHEN ?2!='null' THEN json_object('id',?2->>'id',
