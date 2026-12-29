@@ -246,6 +246,13 @@ CREATE TABLE IF NOT EXISTS tot_local_captures (effect_id TEXT PRIMARY KEY,thread
 CREATE TABLE IF NOT EXISTS tot_forge_writes (
     id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, result TEXT
 );
+CREATE TABLE IF NOT EXISTS tot_pull_subscriptions (
+    environment_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, ref TEXT NOT NULL,
+    chat_thread TEXT NOT NULL, epoch TEXT NOT NULL, origin TEXT NOT NULL, watch_until TEXT NOT NULL,
+    baseline TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(environment_id,thread_id,ref)
+);
+CREATE INDEX IF NOT EXISTS tot_pull_due ON tot_pull_subscriptions(environment_id,chat_thread,epoch,checked_at);
 CREATE TABLE IF NOT EXISTS tot_forge_guides (
     environment_id TEXT NOT NULL, project_id TEXT NOT NULL, ref TEXT NOT NULL, guide TEXT NOT NULL,
     PRIMARY KEY(environment_id,project_id,ref)
@@ -258,6 +265,7 @@ CREATE TABLE IF NOT EXISTS tot_pending_inputs (
     kind TEXT NOT NULL DEFAULT 'question',rpc_id TEXT NOT NULL DEFAULT 'null',
     native_thread TEXT NOT NULL DEFAULT '',native_turn TEXT NOT NULL DEFAULT '',item TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS tot_action_approvals (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS tot_permission_choices (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE, choices TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_optional_inputs (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS tot_pending_run ON tot_pending_inputs(run_id,status);

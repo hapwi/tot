@@ -102,9 +102,11 @@ fn watch_project_pulls(host: Tx, tx: Tx, active: Vec<LocalProject>, session: str
             FROM tot_review_pulls r JOIN tot_review_projects j USING(project_id)
             JOIN json_each(?1) w ON w.value->>'branch'=r.data->>'headBranch'
             WHERE r.project_id=?2 AND NOT EXISTS(SELECT 1 FROM json_each(w.value,'$.dismissed') x WHERE x.value=r.key)
+            AND NOT EXISTS(SELECT 1 FROM tot_pull_subscriptions s WHERE s.thread_id=w.value->>'thread'
+                AND s.ref=r.key AND s.environment_id=?5)
             AND j.error='' AND r.observed>(unixepoch()-90)*1000
             AND r.data->>'state'='open' AND r.data->>'$.ref.host'=?3 AND lower(r.data->>'$.ref.repository')=lower(?4)"#,
-            [workers.clone(),project.clone(),origin.0.clone(),origin.1.clone()],"[]")?
+            [workers.clone(),project.clone(),origin.0.clone(),origin.1.clone(),env.clone()],"[]")?
         let list = std.json.decode<std.json.Value>(matches)?
         for i in 0u64..list.len() {
             let row = list.at(i) ?? continue

@@ -7,7 +7,7 @@ test "compiled project forge tools validate the live owner and deliver issue and
 }
 
 fn forge_scenario(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
     let bin = "${h.root}/bin"
     std.sys.Fs.make_dir_all(bin)?
     let _ = fixture_git(h.repo,["switch","-qc","worker"])?
@@ -35,6 +35,15 @@ case "$1 $2" in
     'pr list') echo '[]';;
     'pr create') echo "$*" | grep -q -- --private || exit 4; cat > pr-body; echo 'https://source.tanstack.com/@acme/demo/pull/1';;
     'pr view') cat pull;;
+    'api repos/acme/demo/pulls/1/stack') echo '{"members":[]}';;
+    'pr merge') echo "$*" >> merged;;
+    'api repos/acme/demo/issues/1') echo '{"kind":"pull","number":1,"htmlUrl":"https://source.tanstack.com/@acme/demo/pull/1","timeline":[{"id":7,"comment":"Already handled"}]}';;
+    'api repos/acme/demo/pulls/1/comments') echo '[{"id":13,"comments":[{"id":14}]}]';;
+    'api repos/acme/demo/pulls/1/reviews') cat > review;;
+    'pr-comment reply') test "$3 $4" = "1 13"; cat > reply;;
+    'pr-comment resolve') test "$3 $4" = "1 13"; echo "$*" > resolved;;
+    'pr edit') echo "$*" > edit; cat > edited-body;;
+    'pr ready') echo "$*" > ready;;
     'pr diff') echo 'diff --git a/src/test.rs b/src/test.rs';;
     'run list') cat runs;;
     'run view') case "$*" in *--log*) echo 'access_token=never-display'; echo 'Build failed';; *) cat detail;; esac;;
@@ -43,7 +52,7 @@ case "$1 $2" in
 esac
 "#)?
     let _ = fixture_git(h.repo,["remote","add","origin","https://source.tanstack.com/@acme/demo.git"])?
-    let request = "File a tracker issue, post a comment, close it, open a private PR and rerun its failed CI job."
+    let request = "File a tracker issue, post a comment, close it, open a private PR and rerun its failed CI job. Edit its title, post a reply and submit a comment review. Merge PR 1 if approved."
     let actions = r#"{"tool":"tot_forge_list_issues","arguments":{},"then":[
         {"tool":"tot_forge_read_issue","arguments":{"number":2}},
         {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"not authorised","clientRequestId":"bad"}},
@@ -65,7 +74,20 @@ esac
         {"tool":"tot_forge_list_thread_pull_requests","arguments":{}},
         {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","clientRequestId":"stale"}},
         {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}},
-        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}}
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}},
+        {"tool":"tot_forge_link_pull_requests","arguments":{"urls":["https://source.tanstack.com/@acme/demo/pull/1","https://other.invalid/pull/2"]}},
+        {"tool":"tot_forge_link_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_watch_pull_request","arguments":{"number":1,"until":"merged"}},
+        {"tool":"tot_forge_list_thread_pull_requests","arguments":{"states":["open"]}},
+        {"tool":"tot_forge_unwatch_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_pull_request_update","arguments":{"number":1,"title":"Review this","body":"edited","addLabels":["test"],"ready":false,"evidence":"Edit its title","clientRequestId":"edit"}},
+        {"tool":"tot_forge_pull_request_respond","arguments":{"number":1,"reviewThreadId":"13","body":"reply","resolved":true,"evidence":"post a reply","clientRequestId":"reply"}},
+        {"tool":"tot_forge_pull_request_review","arguments":{"number":1,"verdict":"comment","comments":[{"path":"src/test.rs","line":12,"startLine":10,"body":"Check this"}],"evidence":"submit a comment review","clientRequestId":"review"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"No merge","clientRequestId":"no-merge"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"Merge PR 1 if approved","clientRequestId":"decline"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"Merge PR 1 if approved","clientRequestId":"merge"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"Merge PR 1 if approved","clientRequestId":"merge"}},
+        {"tool":"tot_forge_watch_pull_request","arguments":{"number":1}}
     ]}"#.replace("\n","").replace("CURRENT",head)
     let calls: Vec<str> = [
         "{\"match\":\"Probe project operations.\",\"reply\":\"Verified.\",\"call\":$actions}",
@@ -74,10 +96,27 @@ esac
     ]
     std.sys.write_text("${h.root}/turns.jsonl",std.text.join(calls,"\n"))?
     let _ = wh_call(h,"message","{\"id\":\"forge-work-00001\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
-    let _ = wh_event(h,"tool",23)?
+    let _ = wh_event(h,"tool",32)?
+    for choice in ["decline","accept"] {
+        let deadline = wh_deadline()
+        loop {
+            let requests = wh_call(h,"coordinator/status","",200)?.get("workerPermissions")?
+            if requests.len()==0 { wh_pause(deadline); continue }
+            let card = requests.at(0)?
+            assert attr(card,"summary").contains("acme/demo") && attr(card,"summary").contains(head)
+            let answer = std.json.object()
+            for key in ["key","environmentId","projectId","threadId","runId"] { answer.push(key,card.get(key)?) }
+            answer.push("decision",json_text(choice))
+            let reply = std.json.encode(std.json.ObjectBuilder.finish(move answer))
+            let _ = wh_call(h,"worker-permission/answer",reply,200)?
+            let _ = wh_call(h,"worker-permission/answer",reply,409)?
+            break
+        }
+    }
+    let _ = wh_event(h,"tool",36)?
     let events = wh_events(h,"tool")?
-    for i in 0..24 {
-        let ok = i!=4 && i!=12 && i!=21
+    for i in 0..37 {
+        let ok = i!=4 && i!=12 && i!=21 && i!=32 && i!=33
         if flag(events[i],"ok")!=ok { std.sys.Stdio.eprintln("forge step $i: ${attr(events[i],"text")}") }
         assert flag(events[i],"ok")==ok
     }
@@ -95,5 +134,28 @@ esac
     assert attr(events[20],"text").contains("\"pullRequests\":[]")
     assert attr(events[21],"text").contains("head or state changed")
     assert attr(events[22],"text").contains("requested") && attr(events[22],"text")==attr(events[23],"text")
+    assert attr(events[24],"text").contains("other.invalid") && attr(events[24],"text").contains("\"linkedCount\":1")
+    assert attr(events[25],"text").contains("\"alreadyLinked\":true")
+    assert attr(events[26],"text").contains("\"watching\":true") && attr(events[27],"text").contains("\"watching\":\"merged\"")
+    assert attr(events[28],"text").contains("\"wasWatching\":true")
+    assert attr(events[34],"text")==attr(events[35],"text")
+    assert std.sys.Fs.read_text("${h.repo}/merged")?=="pr merge 1 --squash --match-head-commit $head --repo acme/demo\n"
+    assert std.sys.Fs.read_text("${h.repo}/edited-body")?=="edited"
+    assert std.sys.Fs.read_text("${h.repo}/ready")?.contains("--undo")
+    assert std.sys.Fs.read_text("${h.repo}/reply")?=="reply" && std.sys.Fs.read_text("${h.repo}/resolved")?.contains("resolve 1 13")
+    let review = std.sys.Fs.read_text("${h.repo}/review")?
+    assert review.contains(head) && review.contains("commented") && review.contains("\"startLine\":10")
     assert std.sys.Fs.read_text("${h.repo}/reruns")?=="run rerun $run --job build --repo acme/demo\n"
+    wh_idle(h)?
+    let session = chat_owner(h.tx,h.tx)?
+    run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
+    refresh_pull_subscriptions(h.tx,session,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
+    assert first(h.tx,"SELECT 1 FROM tot_pull_subscriptions WHERE checked_at>0 AND watch_until='checks'",[],"")?=="1"
+    let changed = std.sys.Fs.read_text("${h.repo}/pull")?.replace("FAILURE","SUCCESS")
+    std.sys.write_text("${h.repo}/pull",changed)?
+    run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
+    refresh_pull_subscriptions(h.tx,chat_owner(h.tx,h.tx)?,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
+    assert first(h.tx,"SELECT 1 FROM tot_pull_subscriptions WHERE baseline->>'checks'='passed'",[],"")?=="1"
+    assert first(h.tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages
+        WHERE payload_json->>'text' LIKE 'A watched pull request changed.%checks passed%'"#,[],"")?=="1"
 }

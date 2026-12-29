@@ -2,7 +2,7 @@ namespace tot
 
 priv fn forge_pull_view(f: ForgeScope, n: str, extra: str="") -> std.json.Value
     needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
-    let fields = "number,url,title,state,isDraft,headRefName,baseRefName,headRefOid,baseRefOid$extra"
+    let fields = "number,url,title,state,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,baseRefOid$extra"
     let item = forge_json(f,["pr","view",n.clone(),"--json",fields])?
     if !forge_valid_item(f,"pull",item,n) || !full_commit(attr(item,"headRefOid")) || !full_commit(attr(item,"baseRefOid")) {
         fail GitHubError { status:502, error:"Cannot verify that pull request and its revisions in the registered repository." }

@@ -18,7 +18,7 @@ fn background_recovery(host: Tx, tx: Tx) needs { SQLite, std.sys.Random } fails 
     })?
 }
 
-fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if environment=="" || channel_environment(host,tx)?!=environment { return }
     let active: Vec<LocalProject> = []
     let session = chat_owner(host,tx)?
@@ -33,6 +33,7 @@ fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sy
         }
     }
     refresh_reviews(host,active,55000)?
+    if session!="" { refresh_pull_subscriptions(tx,session)? }
     if session!="" { watch_project_pulls(host,tx,active,session)? }
 }
 

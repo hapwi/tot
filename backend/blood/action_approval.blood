@@ -1,0 +1,34 @@
+namespace tot
+
+// The card and answer stay on this host. The caller rechecks the resource
+// and grant after acceptance, before reserving its one external operation.
+fn confirm_action(tx: Tx, plan: CodexStart, started: CodexStarted, id: str, title: str) -> bool
+    needs { SQLite, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if title=="" || units(title)>4000 || plan.mode!="full-access" { return false }
+    let key = digest("action:${plan.run}:$id:$title:${std.Uuid.v4()?.text()}")
+    let live = transaction(tx.db,true,|mut t: Tx| -> bool {
+        let _ = active_provider_run(t,plan,started)?
+        if !decision_authorized(t,t,plan)? || chat_access_mode(t)?!="full-access" { return false }
+        let added = first(t,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,
+            schema_hash,questions,title,created_at,status,kind,native_thread,native_turn)
+            SELECT ?1,id,?2,?3,?1,?4,'[]',?5,?6,'pending','permission',?7,?8 FROM tot_environment
+            WHERE (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+            [key.clone(),plan.thread.clone(),plan.run.clone(),digest(title),title.clone(),worker_now(t)?,
+             started.native_thread.clone(),started.native_turn.clone()],"")?
+        if added!=key { return false }
+        run_sql(t,"INSERT INTO tot_action_approvals VALUES(?)",[key.clone()])?
+        run_sql(t,r#"INSERT INTO tot_permission_choices VALUES(?,'["accept","decline"]')"#,[key.clone()])?
+        true
+    })?
+    if !live { return false }
+    let end = std.sys.Clock.now()+300_000_000_000
+    while std.sys.Clock.now()<end {
+        let answer = scalar(tx,r#"SELECT CASE WHEN status='answered' THEN response->>'decision' ELSE status END
+            FROM tot_pending_inputs WHERE key=?"#,key,"")?
+        if answer!="pending" { return answer=="accept" && decision_authorized(tx,tx,plan)? }
+        if !decision_authorized(tx,tx,plan)? || chat_access_mode(tx)?!="full-access" { break }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    run_sql(tx,"UPDATE tot_pending_inputs SET status='cancelled',title='' WHERE key=? AND status='pending'",[key])?
+    false
+}

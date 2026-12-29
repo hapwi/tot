@@ -1,0 +1,111 @@
+namespace tot
+
+// REST paths are assembled from verified project identities and positive
+// numbers. Send user text on stdin. GraphQL variables never enter the query.
+priv fn forge_api(tx: Tx, f: ForgeScope, path: str, body: str="", write: bool=false) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let graph = path=="graphql" && f.domain=="github.com"
+    let route = if graph { path.clone() } else { "repos/${f.repo}/$path" }
+    let argv: Vec<str> = ["api",route]
+    let input: Option<str> = .None
+    if body!="" {
+        argv.push("--method"); argv.push("POST"); argv.push("--input"); argv.push("-")
+        input = .Some(body.clone())
+    }
+    let result = run_tool(f.program,argv.view_of(),f.cwd,input,
+        [("NO_COLOR","1"),("GH_PROMPT_DISABLED","1"),("GH_NO_UPDATE_NOTIFIER","1")],20000000000,8388608)
+    let bad = GitHubError { status:502,error:if write { "The change could not be confirmed. Check the PR before retrying." }
+        else { "The forge did not return this PR's discussion. Check sign-in and repository access." } }
+    if !result.found || result.code!=0 || result.timed_out { fail bad }
+    if write && !graph && result.out.trim()=="" { return "{}" }
+    if scalar(tx,"SELECT json_valid(?)",result.out,"")?!="1" ||
+       (graph && scalar(tx,"SELECT 1 WHERE ?1->'errors' IS NULL AND json_type(?1,'$.data')='object'",result.out,"")?!="1") { fail bad }
+    result.out
+}
+
+priv fn forge_review_payload(tx: Tx, f: ForgeScope, args: std.json.Value, head: str) -> str
+    needs { SQLite } fails { DbError, GitHubError } {
+    let source = f.domain=="source.tanstack.com"
+    let comments = member(args,"comments")
+    let verdict = attr(args,"verdict")
+    let body = attr(args,"body")
+    let invalid = GitHubError { status:400,error:"Supply a review body or valid inline comments with file paths and line ranges." }
+    if verdict!="approve" && body.trim()=="" && comments.len()==0 { fail invalid }
+    let out = std.json.object()
+    if source {
+        out.push("verdict",json_text(match verdict { "approve" => "approved", "request-changes" => "changes_requested", _ => "commented" }))
+    } else {
+        out.push("commit_id",json_text(head))
+        out.push("event",json_text(match verdict { "approve" => "APPROVE", "request-changes" => "REQUEST_CHANGES", _ => "COMMENT" }))
+    }
+    if body!="" { out.push("body",json_text(body)) }
+    let notes: Vec<std.json.Value> = []
+    for i in 0..comments.len() {
+        let note = comments.at(i) ?? fail invalid
+        let path = attr(note,"path")
+        let line = member(note,"line").as_i64() ?? 0i64
+        let start = if note.get_view("startLine").is_some() { member(note,"startLine").as_i64() ?? 0i64 } else { line }
+        let side = if note.get_view("side").is_some() { attr(note,"side") } else { "new" }
+        let text = attr(note,"body")
+        if path.trim()=="" || units(path)>2048 || path.starts_with("/") || "/$path/".contains("/../") ||
+           start<1 || start>line || line>2147483647 || (side!="old" && side!="new") ||
+           text.trim()=="" || units(text)>16384 || scalar(tx,"SELECT 1 FROM json_each(?) WHERE key NOT IN ('path','line','startLine','side','body') LIMIT 1",
+               std.json.encode(note),"")?=="1" { fail invalid }
+        let item = std.json.object()
+        let lr = if side=="new" { "RIGHT" } else { "LEFT" }
+        item.push("path",json_text(path))
+        item.push("line",member(note,"line"))
+        item.push("body",json_text(text))
+        item.push("side",json_text(if source { side } else { lr.clone() }))
+        if source { item.push("commitId",json_text(head)) }
+        if start<line {
+            item.push(if source { "startLine" } else { "start_line" },member(note,"startLine"))
+            if !source { item.push("start_side",json_text(lr)) }
+        }
+        notes.push(std.json.ObjectBuilder.finish(move item))
+    }
+    if !notes.is_empty() { out.push("comments",std.json.decode<std.json.Value>(std.json.encode(notes)) ?? fail invalid) }
+    std.json.encode(std.json.ObjectBuilder.finish(move out))
+}
+
+priv fn forge_thread_exists(tx: Tx, f: ForgeScope, n: str, id: str) -> bool
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    if f.domain=="source.tanstack.com" {
+        let num = std.num.parse_u64(id) ?? 0u64
+        if num==0 || "$num"!=id { return false }
+        let rows = forge_api(tx,f,"pulls/$n/comments")?
+        return first(tx,"SELECT 1 FROM json_each(?) WHERE CAST(value->>'id' AS TEXT)=?",[rows,id.clone()],"")?=="1"
+    }
+    let query = r#"query($id:ID!) {node(id:$id){... on PullRequestReviewThread {id pullRequest{url}}}}"#
+    let payload = first(tx,"SELECT json_object('query',?,'variables',json_object('id',?))",[query,id.clone()],"")?
+    let row = forge_api(tx,f,"graphql",payload)?
+    first(tx,r#"SELECT 1 WHERE ?1->>'$.data.node.id'=?2 AND lower(?1->>'$.data.node.pullRequest.url')=lower(?3)"#,
+        [row,id.clone(),forge_url(f,"pull",n)],"")?=="1"
+}
+
+priv fn forge_reply(tx: Tx, f: ForgeScope, n: str, id: str, args: std.json.Value, reply: bool)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let body = attr(args,"body")
+    let resolved = flag(args,"resolved")
+    if id=="" {
+        let _ = forge_cli(f,["pr","comment",n.clone(),"--body-file","-"],.Some(body),true)?
+        return
+    }
+    if f.domain=="source.tanstack.com" {
+        if reply {
+            let _ = forge_cli(f,["pr-comment","reply",n.clone(),id.clone(),"--body-file","-"],.Some(body),true)?
+        } else {
+            let cmd: Vec<str> = ["pr-comment","resolve",n.clone(),id.clone()]
+            if !resolved { cmd.push("--unresolve") }
+            let _ = forge_cli(f,cmd.view_of(),.None,true)?
+        }
+        return
+    }
+    let query = if reply {
+        r#"mutation($id:ID!,$body:String!) {addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}"#
+    } else if resolved { r#"mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}"# }
+        else { r#"mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id}}}"# }
+    let payload = first(tx,r#"SELECT json_object('query',?1,'variables',json_patch(json_object('id',?2),
+        CASE WHEN ?3!='' THEN json_object('body',?3) ELSE '{}' END))"#,[query,id.clone(),if reply { body } else { "" }],"")?
+    let _ = forge_api(tx,f,"graphql",payload,true)?
+}

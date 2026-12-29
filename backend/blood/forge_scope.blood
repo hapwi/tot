@@ -6,7 +6,7 @@ priv struct ForgeScope {
 
 priv fn forge_write(op: str) -> bool {
     op=="create_issue" || op=="comment_on_issue" || op=="set_issue_state" ||
-        op=="pull_request_create" || op=="ci_rerun"
+        op.starts_with("pull_request_") || op=="ci_rerun"
 }
 
 priv fn forge_target_thread(tx: Tx, plan: CodexStart, args: std.json.Value, project: str, env: str) -> str

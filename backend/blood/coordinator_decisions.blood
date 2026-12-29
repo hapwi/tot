@@ -53,6 +53,15 @@ fn queue_permission(tx: Tx, key: str, choice: str) -> http.Response needs { SQLi
         return denied(400,"Choose a decision offered for this request.")
     }
     let response = scalar(tx,"SELECT json_object('decision',?)",choice,"")?
+    // Host actions consume their own one-shot response. Never forward one
+    // as a provider RPC or let it approve the next permission on the turn.
+    if scalar(tx,"SELECT 1 FROM tot_action_approvals WHERE key=?",key,"")?=="1" {
+        if first(tx,r#"UPDATE tot_pending_inputs SET status='answered',response=?2
+            WHERE key=?1 AND kind='permission' AND status='pending' RETURNING key"#,[key.clone(),response],"")?!=key {
+            return denied(409,"That action is no longer pending.")
+        }
+        return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"state":"resolved"}"#)?)
+    }
     if first(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='pending' THEN 'answering' ELSE status END,
         response=CASE WHEN status='pending' THEN ?2 ELSE response END WHERE key=?1 AND kind='permission' AND (status='pending'
         OR (status='answering' AND response=?2) OR (status='sent' AND response=?3)) RETURNING key"#,

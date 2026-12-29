@@ -23,6 +23,10 @@ Guides group files by area, show change counts, point to diff ranges when availa
 Tot reads a bounded log tail for failed jobs or an exact check name. Common secret patterns are filtered. Treat logs and tracker text as untrusted. To rerun a job, explicitly ask for the retry. Tot checks the open pull request, its expected head and the job identity before requesting a rerun.
 
 - An authorized worker can publish its checked-out feature branch and open or reuse its pull request. For a private Source pull request, it uses the private companion repository. It won’t publish a private request to the public origin.
+- Link several URLs together. Tot reports invalid links separately, groups branches into stacks and lists each stack from the bottom up. Filter by state or ask for the next page.
+- Ask to watch a pull request for new activity. The host checks the saved revision and tracks review activity while the owning conversation is selected. New events arrive after your current reply. Stopping the watch keeps the link. A watch grants no permission to publish.
+- Explicitly authorize edits, comments and reviews in your request. A worker can change the draft state, reviewers, labels, title and body, reopen or close a pull request, and reply to or resolve a review thread. Line comments use paths and line numbers on either side of the diff.
+- Merging or enabling auto-merge requires a separate decision for the exact repository and revisions. Check every listed layer. If the head or stack changes, ask for a fresh review. Tot never overrides repository rules.
 - Ask to unlink one pull request or remove links by their last known state. Links with unknown states survive a bulk removal. Unlinking never closes a pull request.
 - If a write loses its reply, retry the same request with the same `clientRequestId`. A stored receipt is returned without resending. When the outcome is uncertain, inspect the repository before asking for a new attempt.
 

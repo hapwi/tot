@@ -83,7 +83,7 @@ priv fn forge_link_pull(tx: Tx, f: ForgeScope, n: str, pull: str) -> str
     let link = first(tx,r#"SELECT json_set(?1,'$.host',?2,'$.repository',?3,'$.number',?4->>'number',
         '$.source','explicit','$.url',?4->>'url','$.linkedAt',coalesce(?1->>'linkedAt',?5),
         '$.snapshot',json_object('title',substr(?4->>'title',1,1024),'state',lower(?4->>'state'),
-            'headSha',?4->>'headRefOid','baseSha',?4->>'baseRefOid','headBranch',?4->>'headRefName',
+            'fork',json(coalesce(?4->'isCrossRepository','false')),'headSha',?4->>'headRefOid','baseSha',?4->>'baseRefOid','headBranch',?4->>'headRefName',
             'baseBranch',?4->>'baseRefName','isDraft',json(coalesce(?4->'isDraft','false'))))"#,
         [old.clone(),f.domain.clone(),f.repo.clone(),pull.clone(),worker_now(tx)?],"")?
     if link!=old {
@@ -91,10 +91,12 @@ priv fn forge_link_pull(tx: Tx, f: ForgeScope, n: str, pull: str) -> str
             (SELECT json_group_array(json(value) ORDER BY key) FROM json_each(?1,'$.pullRequests') WHERE value IS NOT ?2),
             '$[#]',json_set(?3,'$.observedAt',CAST(unixepoch('now','subsec')*1000 AS INTEGER))),
             '$.dismissedPullRequests',json((SELECT json_group_array(value) FROM json_each(?1,'$.dismissedPullRequests')
-                WHERE value!=?4)))"#,[previous.clone(),old,link.clone(),key],"")?
+                WHERE value!=?4)))"#,[previous.clone(),old.clone(),link.clone(),key],"")?
         forge_save_links(tx,f,previous,next,true)?
     }
-    first(tx,"SELECT json_object('threadId',?,'linked',json('true'),'pullRequest',json(?))",[f.thread.clone(),link],"")?
+    first(tx,r#"SELECT json_object('threadId',?1,'linked',json('true'),'alreadyLinked',json(?2),
+        'host',?3->>'host','repository',?3->>'repository','number',?3->>'number','url',?3->>'url',
+        'pullRequest',json(?3))"#,[f.thread.clone(),"${old!="{}"}",link],"")?
 }
 
 priv fn forge_unlink_pulls(tx: Tx, f: ForgeScope, n: str, states: str) -> str
@@ -111,6 +113,8 @@ priv fn forge_unlink_pulls(tx: Tx, f: ForgeScope, n: str, states: str) -> str
               SELECT value FROM json_each(?1,'$.dismissedPullRequests') UNION SELECT value FROM json_each(?2)))))"#,
             [previous.clone(),selected.clone()],"")?
         forge_save_links(tx,f,previous,next,true)?
+        run_sql(tx,"DELETE FROM tot_pull_subscriptions WHERE environment_id=? AND thread_id=? AND ref IN (SELECT value FROM json_each(?))",
+            [f.environment.clone(),f.thread.clone(),selected.clone()])?
     }
     first(tx,"SELECT json_object('threadId',?1,'removed',json_array_length(?2),'keys',json(?2))",
         [f.thread.clone(),selected],"")?

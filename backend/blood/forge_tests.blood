@@ -7,8 +7,8 @@ test "project forge catalog enforces target shapes, write grants and bounded inp
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         let all = forge_schemas(tx,true)?
-        assert scalar(tx,"SELECT json_array_length(?)",all,"")?=="17"
-        assert scalar(tx,"SELECT json_array_length(?)",forge_schemas(tx,false)?,"")?=="12"
+        assert scalar(tx,"SELECT json_array_length(?)",all,"")?=="24"
+        assert scalar(tx,"SELECT json_array_length(?)",forge_schemas(tx,false)?,"")?=="15"
         let issue = std.json.decode<std.json.Value>(r#"{"title":"Report it","body":"one\ntwo","labels":["fix"],"clientRequestId":"abc","evidence":"File it"}"#)?
         assert forge_arguments(tx,"create_issue",issue,true)?
         assert !forge_arguments(tx,"create_issue",issue,false)?

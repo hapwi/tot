@@ -1,0 +1,102 @@
+namespace tot
+
+test "project forge orders stack siblings before their children and keeps stable filtered pages" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        initialize(db)?
+        forge_thread_fixture(db)?
+        init_reviews(db)?
+        let f = forge_fixture("/dev","github.com")
+        for (n,head,base) in [("9","feature","main"),("2","left","feature"),("5","right","feature"),("1","tip","left")] {
+            let row = first(tx,r#"SELECT json_object('number',CAST(?1 AS INTEGER),'url',?2,'headRefName',?3,'baseRefName',?4,
+                'state','OPEN','title','PR')"#,[n.clone(),forge_url(f,"pull",n),head.clone(),base.clone()],"")?
+            let _ = forge_link_pull(tx,f,n,row)?
+        }
+        let page = forge_pull_page(tx,f,std.json.decode<std.json.Value>(r#"{"states":["open"],"limit":2}"#)?)?
+        assert scalar(tx,"SELECT ?->'$.chains[0].numbers'",page,"")?=="[9,2,5,1]"
+        assert scalar(tx,"SELECT ?->>'$.pullRequests[1].stack.position'",page,"")?=="2"
+        let more = scalar(tx,r#"SELECT json_object('cursor',?->>'nextCursor','states',json_array('open'))"#,page,"")?
+        let next = forge_pull_page(tx,f,std.json.decode<std.json.Value>(more)?)?
+        assert scalar(tx,"SELECT ?->>'$.pullRequests[0].stack.position'",next,"")?=="2"
+        assert scalar(tx,"SELECT ?->>'$.pullRequests[1].number'",next,"")?=="1"
+        assert scalar(tx,"SELECT ?->'nextCursor'",next,"")?=="null"
+        let _ = forge_unlink_pulls(tx,f,"9","[]")?
+        assert !forge_pull_page(tx,f,std.json.decode<std.json.Value>(more)?)?.starts_with("{")
+    }
+}
+
+test "project forge watch ignores history and reports changed checks, discussion and terminal state" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let base = r#"{"state":"open","head":"abc","checks":"pending","activity":[{"kind":"comment","id":"1"}]}"#
+        assert forge_watch_delta(tx,base,base)?==""
+        let next = scalar(tx,r#"SELECT json_set(?,'$.activity[#]',json_object('kind','review','id','2'),
+            '$.checks','failed','$.conflict',1)"#,base,"")?
+        let delta = forge_watch_delta(tx,base,next)?
+        assert delta.contains("new review") && delta.contains("checks failed") && !delta.contains("new comment")
+        assert delta.contains("merge conflict")
+        let passed = next.replace("failed","passed")
+        assert forge_watch_delta(tx,next,passed)?=="checks passed"
+        assert forge_watch_delta(tx,passed,passed)?==""
+        assert forge_watch_delta(tx,passed,passed.replace("open","merged"))?=="merged"
+    }
+}
+
+test "project forge pins review ranges and refuses stale or implicit stack approvals" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-review-scope", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let base = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            let args = std.json.decode<std.json.Value>(r#"{"number":1,"verdict":"comment","comments":[{"path":"src/test.rs","line":12,
+                "startLine":10,"body":"Check this"}],"evidence":"submit a comment review","clientRequestId":"review"}"#)?
+            assert forge_arguments(tx,"pull_request_review",args,true)?
+            for domain in ["github.com","source.tanstack.com"] {
+                let f = forge_fixture(root,domain)
+                let payload = forge_review_payload(tx,f,args,head)?
+                assert payload.contains(head) && payload.contains("Check this")
+                assert payload.contains(if domain=="github.com" { "start_line" } else { "startLine" })
+            }
+            let f = forge_fixture(root,"source.tanstack.com")
+            let raw = fake_pull(f,head,base)
+            std.sys.write_text("$root/pull",raw)?
+            std.sys.write_text("$root/lower",raw.replace("1","2").replace(head,base))?
+            forge_peer(root,"src",r#"#!/bin/sh
+set -eu
+case "$1 $2" in
+ 'pr view') if test "$3" = 2; then cat lower; else cat pull; fi;;
+ 'api repos/acme/demo/pulls/1/reviews') cat > posted;;
+ 'api repos/acme/demo/pulls/1/stack') echo '{"members":[{"number":2},{"number":1}]}';;
+ 'pr merge') echo "$*" > merge;;
+ *) exit 2;;
+esac
+"#)?
+            let prepared = forge_prepare_change(tx,f,"pull_request_review",args,"1")?
+            let result = forge_change(tx,f,"pull_request_review",args,"1",prepared,|| -> bool { true })?
+            assert result.contains("pull_request_review") && std.sys.Fs.read_text("$root/posted")?.contains("Check this")
+            let single = std.json.decode<std.json.Value>("{\"number\":1,\"expectedHeadSha\":\"$head\"}")?
+            assert (forge_prepare_change(tx,f,"pull_request_merge",single,"1") catch { GitHubError { .. } => "refused", _ => ? })=="refused"
+            let stack = std.json.decode<std.json.Value>(r#"{"number":1,"expectedHeadSha":"HEAD","stack":true,
+                "stackHeads":[{"number":2,"headSha":"BASE"}]}"#.replace("HEAD",head).replace("BASE",base))?
+            let scope = forge_prepare_change(tx,f,"pull_request_merge",stack,"1")?
+            assert scope.contains("#2 at $base") && scope.contains("#1 at $head")
+            std.sys.write_text("$root/pull",raw.replace(head,base))?
+            assert (forge_change(tx,f,"pull_request_merge",stack,"1",scope,|| -> bool { true }) catch {
+                GitHubError { .. } => "refused", _ => ?
+            })=="refused"
+            std.sys.write_text("$root/pull",raw)?
+            let _ = forge_change(tx,f,"pull_request_merge",stack,"1",scope,|| -> bool { true })?
+            assert std.sys.Fs.read_text("$root/merge")?.contains("--match-head-commit $head")
+        })?
+    }
+}
