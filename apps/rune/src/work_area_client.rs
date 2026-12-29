@@ -214,7 +214,8 @@ impl WorkAreaClient {
         target: &str,
         filter: &str,
         offset: usize,
-    ) -> Result<FilesResponse, String> {
+        etag: Option<&str>,
+    ) -> Result<Option<(FilesResponse, Option<String>)>, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
@@ -226,7 +227,7 @@ impl WorkAreaClient {
         if !filter.is_empty() {
             query.push(("filter", filter));
         }
-        self.get_json("/api/workbench/files", &query)
+        self.refresh_json("/api/workbench/files", &query, etag, "folder listing")
     }
 
     pub fn is_office_viewer(&self, address: &str) -> bool {

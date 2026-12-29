@@ -230,8 +230,23 @@ fn bench_files(host: Tx, req: http.Request, workspace: str) -> http.Response
     let .Some(page) = bench_directory(attr(selected,"root"),path,filter,offset) else {
         return bench_unavailable(attr(selected,"root"),path,true)
     }
-    http.Response.json(200,BenchListing { project: attr(selected,"projectId"), path, workspace: selected,
+    // Only visible names and kinds affect this page. A directory timestamp
+    // can miss replacements or disclose changes to excluded files.
+    let project = attr(selected,"projectId")
+    let owner = attr(selected,"threadId")
+    let root = attr(selected,"root")
+    let stamp = "folder-v1\0$project\0$owner\0$root\0$path\0$filter\0${page.offset}\0${page.total}"
+    for entry in page.entries {
+        stamp.push("\0")
+        stamp.push(entry.kind)
+        stamp.push("\0")
+        stamp.push(entry.name)
+    }
+    let etag = "W/\"${digest(stamp)}\""
+    if req.header("If-None-Match")==.Some(etag.clone()) { return http.Response.empty(304).with_header("ETag",etag) }
+    http.Response.json(200,BenchListing { project, path, workspace: selected,
         entries: page.entries, truncated: page.truncated, offset: page.offset, total: page.total, next: page.next })
+        .with_header("ETag",etag)
 }
 
 // Rune passes either an absolute local path or a file URL. Return JSON text,

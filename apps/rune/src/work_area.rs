@@ -73,7 +73,7 @@ pub enum PickerKind {
     Branch,
 }
 
-type FolderResult = (u64, String, String, Result<FilesResponse, String>);
+type FolderResult = (u64, String, String, Result<Option<(FilesResponse, Option<String>)>, String>);
 
 #[derive(Default)]
 pub(crate) struct FolderPage {
@@ -82,6 +82,8 @@ pub(crate) struct FolderPage {
     pub total: Option<usize>,
     pub paged: bool,
     filter: String,
+    etag: Option<String>,
+    open_on_arrival: bool,
 }
 
 #[derive(Default)]
@@ -1182,6 +1184,20 @@ impl WorkAreaState {
         }
     }
 
+    pub(crate) fn open_folder_match(&mut self, tab_id: u64) {
+        let Some(p) = self.project_tab_mut(tab_id) else { return };
+        let query = p.file_filter.text.trim().to_lowercase();
+        if p.files_loading && p.entries.is_empty() && !query.is_empty() {
+            p.folder.open_on_arrival = true;
+            return;
+        }
+        if let Some(entry) = p.entries.iter().find(|e| e.name.to_lowercase().contains(&query)) {
+            let path = entry.path.clone();
+            if entry.kind == "directory" { self.load_files(tab_id, &path); }
+            else { self.open_file(tab_id, &path); }
+        }
+    }
+
     pub(crate) fn folder_page(&mut self, tab_id: u64, offset: usize, typing: bool) {
         let client = self.client.clone();
         let Some(p) = self.project_tab_mut(tab_id) else { return };
@@ -1189,9 +1205,14 @@ impl WorkAreaState {
         if p.folder.offset != offset || p.folder.filter != filter {
             p.entries = Default::default();
             p.files_error = None;
+            p.folder.etag = None;
+            p.folder.next = None;
+            p.folder.total = None;
         }
+        p.folder.open_on_arrival = false;
         p.folder.offset = offset;
         p.folder.filter = filter.clone();
+        let etag = p.folder.etag.clone();
         p.files_loading = true;
         p.local.last_files_read = Some(std::time::Instant::now());
         let (job, other) = if typing {
@@ -1203,7 +1224,7 @@ impl WorkAreaState {
         job.request(
             (tab_id, p.project_id.clone(), p.target.clone(), p.path.clone()),
             move |(id, pid, tgt, dir)| {
-                let res = client.files(&pid, &dir, &tgt, &filter, offset);
+                let res = client.files(&pid, &dir, &tgt, &filter, offset, etag.as_deref());
                 (id, tgt, dir, res)
             },
         );
@@ -1686,11 +1707,19 @@ impl WorkAreaState {
         false
     }
 
-    /// Polls all in-flight workbench and simulator requests.
-    fn poll_local_project(&mut self, id: u64) -> bool {
+    // The poll loop already has the tab index. Reuse that borrow for every
+    // job, then start any follow-up requests after updating the tab.
+    fn poll_local_project(&mut self, index: usize, visible: bool) -> bool {
+        let tab = &mut self.tabs[index];
+        let id = tab.id;
+        let (WorkTabKind::Project(p) | WorkTabKind::File(p)) = &mut tab.kind else { return false };
         let mut changed = false;
-        if let Some((tab_id, res)) = self.project_tab_mut(id).and_then(|p| p.local.targets_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id) {
+        let mut open_match = false;
+        if !visible || p.view != ProjectSubView::Files {
+            p.folder.open_on_arrival = false;
+        }
+        if let Some((tab_id, res)) = p.local.targets_job.take() {
+            if tab_id == id {
                 p.targets_loading = false;
                 match res {
                     Ok(resp) => {
@@ -1702,38 +1731,43 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if let Some((tab_id, target, dir, res)) = self.project_tab_mut(id)
-            .and_then(|p| p.local.files_job.take().or_else(|| p.local.files_filter_job.take())) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, target, dir, res)) = p.local.files_job.take()
+            .or_else(|| p.local.files_filter_job.take()) {
+            if tab_id == id
                 && p.target == target
                 && p.path == dir
             {
                 p.files_loading = false;
+                let open = std::mem::take(&mut p.folder.open_on_arrival);
                 match res {
-                    Ok(resp) => {
+                    Ok(None) => changed |= p.entries.is_empty(),
+                    Ok(Some((resp, etag))) => {
                         changed |= p.entries.as_ref() != resp.entries || p.entries_truncated != resp.truncated
                             || p.folder.total != resp.total || p.folder.next != resp.next_offset
                             || p.entries.is_empty() || p.files_error.is_some();
                         p.entries = resp.entries.into();
                         p.entries_truncated = resp.truncated;
                         p.folder.total = resp.total;
+                        p.folder.etag = etag;
                         p.folder.next = resp.next_offset;
                         if p.folder.offset == 0 && p.folder.filter.is_empty() {
                             p.folder.paged = resp.next_offset.is_some();
                         }
                         p.files_error = None;
+                        open_match = open;
                     }
                     Err(err) => {
+                        p.folder.etag = None;
                         p.files_error = Some(err);
                         changed = true;
                     }
                 }
             }
         }
-        if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.file_job.take()) {
+        if let Some((tab_id, target, path, res)) = p.local.file_job.take() {
             let mut fetch_image = None;
             let client = self.client.clone();
-            if let Some(p) = self.project_tab_mut(tab_id)
+            if tab_id == id
                 && p.target == target
                 && p.selected_file.as_deref() == Some(path.as_str())
             {
@@ -1768,21 +1802,19 @@ impl WorkAreaState {
             }
             if let Some((pid, tgt, pth, mime)) = fetch_image {
                 let client = self.client.clone();
-                if let Some(p) = self.project_tab_mut(id) {
-                    p.local.image_job.request((tab_id, pid, tgt, pth, mime), move |(id, pid, tgt, pth, mime)| {
-                        let res = client.content_bytes(&pid, &pth, &tgt).and_then(|bytes| {
-                            let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-                            let image = cache.load_mime(bytes, &mime, 640., 1.);
-                            image.wait().map_err(|_| "This image format cannot be previewed.".to_owned())?;
-                            Ok(image)
-                        });
-                        (id, tgt, pth, res)
+                p.local.image_job.request((tab_id, pid, tgt, pth, mime), move |(id, pid, tgt, pth, mime)| {
+                    let res = client.content_bytes(&pid, &pth, &tgt).and_then(|bytes| {
+                        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+                        let image = cache.load_mime(bytes, &mime, 640., 1.);
+                        image.wait().map_err(|_| "This image format cannot be previewed.".to_owned())?;
+                        Ok(image)
                     });
-                }
+                    (id, tgt, pth, res)
+                });
             }
         }
-        if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.image_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, target, path, res)) = p.local.image_job.take() {
+            if tab_id == id
                 && p.target == target
                 && p.selected_file.as_deref() == Some(path.as_str())
             {
@@ -1794,8 +1826,8 @@ impl WorkAreaState {
             changed = true;
         }
         let mut prefer_branch = false;
-        for (tab_id, target, scope, path, res) in [self.project_tab_mut(id).and_then(|p| p.local.changes_job.take()), self.project_tab_mut(id).and_then(|p| p.local.diff_job.take())].into_iter().flatten() {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        for (tab_id, target, scope, path, res) in [p.local.changes_job.take(), p.local.diff_job.take()].into_iter().flatten() {
+            if tab_id == id
                 && p.target == target
                 && p.changes_scope == scope
             {
@@ -1839,12 +1871,9 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if prefer_branch {
-            self.set_changes_scope(id, ChangesScope::Branch);
-        }
-        if let Some((tab_id, target, res)) = self.project_tab_mut(id).and_then(|p| p.local.changelogs_job.take()) {
-            let mut first_changelog = None;
-            if let Some(p) = self.project_tab_mut(tab_id)
+        let mut first_changelog = None;
+        if let Some((tab_id, target, res)) = p.local.changelogs_job.take() {
+            if tab_id == id
                 && p.target == target
             {
                 p.changelogs_loading = false;
@@ -1863,13 +1892,10 @@ impl WorkAreaState {
                     Err(err) => p.changelogs_error = Some(err),
                 }
             }
-            if let Some(path) = first_changelog {
-                self.select_changelog(tab_id, &path);
-            }
             changed = true;
         }
-        if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.changelog_file_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, target, path, res)) = p.local.changelog_file_job.take() {
+            if tab_id == id
                 && p.target == target
                 && p.selected_changelog.as_deref() == Some(path.as_str())
             {
@@ -1884,17 +1910,18 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if let Some((tab_id, res)) = self.project_tab_mut(id).and_then(|p| p.local.servers_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, res)) = p.local.servers_job.take() {
+            if tab_id == id
                 && let Ok(resp) = res
             {
                 p.servers = resp.servers;
             }
             changed = true;
         }
-        if let Some(p) = self.project_tab_mut(id) {
-            changed |= p.extra.document.poll();
-        }
+        changed |= p.extra.document.poll();
+        if open_match { self.open_folder_match(id); }
+        if prefer_branch { self.set_changes_scope(id, ChangesScope::Branch); }
+        if let Some(path) = first_changelog { self.select_changelog(id, &path); }
         changed
     }
 
@@ -1946,7 +1973,7 @@ impl WorkAreaState {
         for index in 0..self.tabs.len() {
             if matches!(self.tabs[index].kind, WorkTabKind::Project(_) | WorkTabKind::File(_)) {
                 let id = self.tabs[index].id;
-                changed |= self.poll_local_project(id);
+                changed |= self.poll_local_project(index, active == Some(index));
                 if active == Some(index) {
                     self.refresh_visible_files(id);
                 }

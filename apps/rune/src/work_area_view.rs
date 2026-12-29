@@ -960,12 +960,7 @@ fn list_filter<S: 'static>(
                     wa.select_change(tab_id, &path);
                 }
             } else {
-                let q = p.file_filter.text.trim().to_lowercase();
-                if let Some(entry) = p.entries.iter().find(|e| e.name.to_lowercase().contains(&q)) {
-                    let path = entry.path.clone();
-                    if entry.kind == "directory" { wa.load_files(tab_id, &path); }
-                    else { wa.open_file(tab_id, &path); }
-                }
+                wa.open_folder_match(tab_id);
             }
             true
         });

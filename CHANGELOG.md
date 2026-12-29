@@ -10,7 +10,7 @@
 - Reopen a closed Work area tab from the launcher or with Ctrl+Shift+T (⇧⌘T on Mac). Project files reopen from their original checkout. The project picker also reuses unchanged lists.
 - Tool timeouts now cover input, output and exit. Commands that stop reading or close their output early no longer hold up project checks past their deadline.
 - Open Source pull requests from desktop chat and the Review list on both devices. Inspect changed files on iPhone and see commits and discussion on desktop. Tot keeps reviews from different forges separate and asks you to refresh if a diff changed.
-- On Mac hosts, project files and folders open using the Mac’s own file checks. In Files, filter the entire folder and page past the first 500 entries. Project reviews can reach those files too. Unchanged previews no longer download again every five seconds on updated hosts.
+- Files and folder listings work on Mac hosts. Filter the whole folder, press Enter while matches load and page past the first 500 entries. Project reviews can reach those files too. Updated hosts skip repeat downloads for unchanged folder pages and previews.
 - Long replies use less bandwidth on desktop and iPhone. Tot recovers missing text after a disconnect and keeps delayed updates from replacing completed answers. Idle paired connections also do less database work.
 - Search earlier messages on desktop and iPhone. Project and message searches match both curly and straight quotes. Find skips pages without matches, stops at the closest earlier result and lets you stop or continue after eight pages.
 - Scroll up to load older messages without losing your place. Switching conversations on desktop keeps the selection and undo history in your unsent draft, including in Mini Chat.

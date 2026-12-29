@@ -185,10 +185,15 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
             .is_ok_and(|body| body == json!({"action":"comment","body":"Verified\nlocally","projectId":"demo","number":17}))
             => detail.to_string(),
         "/api/workbench/files" if paired && query.contains("path=large") => {
-            if query.contains("filter=zebra") || query.contains("offset=500") {
+            if headers.contains("if-none-match: \"large\"") {
+                status = "304 Not Modified";
+                extra = "ETag: \"large\"\r\n";
+                String::new()
+            } else if query.contains("filter=zebra") || query.contains("offset=500") {
                 json!({"entries":[{"name":"zebra.rs","path":"large/zebra.rs","kind":"file"}],
                     "total": if query.contains("filter=") { 1 } else { 501 }}).to_string()
             } else {
+                extra = "ETag: \"large\"\r\n";
                 json!({"entries": (0..500).map(|i| json!({"name":format!("item{i}"),"path":format!("large/item{i}"),"kind":"file"})).collect::<Vec<_>>(),
                     "truncated":true, "total":501, "nextOffset":500}).to_string()
             }

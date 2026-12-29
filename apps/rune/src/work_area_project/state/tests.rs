@@ -173,6 +173,15 @@ fn large_folder_paging_and_filter_keep_the_next_file_reachable() {
         for _ in 0..30 { rt.frame(1. / 60.); }
     };
     show(&mut rt, "files-next");
+    let first = rt.state.wa.project_tab_mut(id).unwrap().entries.clone();
+    rt.state.wa.load_files(id, "large");
+    let until = Instant::now() + Duration::from_secs(4);
+    while rt.state.wa.project_tab_mut(id).unwrap().files_loading {
+        assert!(Instant::now() < until, "folder refresh did not settle");
+        rt.state.wa.poll(&Catalog::default(), true);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert!(std::rc::Rc::ptr_eq(&first, &rt.state.wa.project_tab_mut(id).unwrap().entries));
     let (x, y) = rt.find("files-next").unwrap();
     assert!((0. ..1000.).contains(&x) && (0. ..850.).contains(&y), "Next is offscreen at {x}, {y}");
     click(&mut rt, "files-next");
@@ -193,10 +202,28 @@ fn large_folder_paging_and_filter_keep_the_next_file_reachable() {
     assert!(rt.find("files-next").is_some());
     click(&mut rt, "files-filter");
     key(&mut rt, Key::Text("zebra".into()));
+    key(&mut rt, Key::Enter);
     rt.state.wa.load_files(id, "src");
     show(&mut rt, "file-entry-src/first.rs");
     let project = rt.state.wa.project_tab_mut(id).unwrap();
     assert!(project.file_filter.text.is_empty() && !project.folder.paged);
+    assert!(project.selected_file.is_none());
+}
+
+#[test]
+fn enter_during_a_large_folder_filter_opens_the_matching_result_once() {
+    let fixture = Fixture::start();
+    let (mut rt, id) = runtime(&fixture);
+    rt.state.wa.load_files(id, "large");
+    wait_for(&mut rt, "files-next");
+    for _ in 0..30 { rt.frame(1. / 60.); }
+    click(&mut rt, "files-filter");
+    key(&mut rt, Key::Text("zebra".into()));
+    assert!(rt.state.wa.project_tab_mut(id).unwrap().files_loading);
+    key(&mut rt, Key::Enter);
+    wait_for(&mut rt, "file-entry-large/zebra.rs");
+    let project = rt.state.wa.project_tab_mut(id).unwrap();
+    assert_eq!(project.selected_file.as_deref(), Some("large/zebra.rs"));
 }
 
 #[test]

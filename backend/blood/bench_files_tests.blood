@@ -65,7 +65,16 @@ test "workbench files filter all allowed entries, page and revalidate previews" 
             std.sys.write_text("$root/Zebra.txt","large")?
             std.sys.write_text("$root/.env.zebra","x")?
             std.sys.Fs.symlink("$root/Zebra.txt","$root/linked-zebra")?
-            let .Text(page) = bench_request(tx,ws,69,"")?.body else { assert false; return }
+            let initial = bench_request(tx,ws,69,"")?
+            let .Some(folder) = initial.header("ETag") else { assert false; return }
+            assert bench_request(tx,ws,69,"",folder)?.status==304
+            assert bench_request(tx,ws,69,"&offset=500",folder)?.status==200
+            assert bench_request(tx,ws,69,"&filter=ZeBrA",folder)?.status==200
+            std.sys.write_text("$root/.env.hidden","hidden")?
+            assert bench_request(tx,ws,69,"",folder)?.status==304
+            std.sys.Fs.rename("$root/item0","$root/item-replaced")?
+            assert bench_request(tx,ws,69,"",folder)?.status==200
+            let .Text(page) = initial.body else { assert false; return }
             assert scalar(tx,"SELECT ?1->>'nextOffset' WHERE ?1->>'total'=501 AND json_array_length(?1,'$.entries')=500",page,"")?=="500"
             let .Text(last) = bench_request(tx,ws,69,"&offset=500")?.body else { assert false; return }
             assert scalar(tx,"SELECT ?1->>'$.entries[0].path' WHERE ?1->>'nextOffset' IS NULL",last,"")?=="Zebra.txt"
