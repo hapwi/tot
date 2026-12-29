@@ -1,10 +1,10 @@
 namespace tot
 
-struct ToolResult { found: bool, timed_out: bool, code: i32, out: str, error: str }
+struct ToolResult { found: bool, timed_out: bool, code: i32, out: str, error: str, truncated: bool = false }
 
 // Runs one program to completion. Stopping Tot or passing the deadline ends it
 // and everything it started.
-fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(str, str)], timeout_ns: u64, limit: u64) -> ToolResult
+fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(str, str)], timeout_ns: u64, limit: u64, log_tail: bool = false) -> ToolResult
     needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
@@ -45,6 +45,7 @@ fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(st
     // buffered read can be much larger than the prefix.
     let out = std.bytes.Bytes.new()
     let error = std.bytes.Bytes.new()
+    let truncated = false
     let stdout_done = false
     let stderr_done = false
     while !stdout_done || !stderr_done {
@@ -55,7 +56,15 @@ fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(st
                 .Ok(n) => { stdout_done = n==0 },
                 .Err(e) => if e.kind!=.TimedOut { return failed }
             }
-            if out.len()>limit { return failed }
+            if out.len()>limit {
+                if !log_tail || limit<2 { return failed }
+                // Only CI log reads opt in. Drop the incomplete first line
+                // before disclosure, including any split UTF-8 character.
+                let tail = std.bytes.Bytes.new()
+                tail.push_bytes(out.view_of()[out.len()-limit/2..out.len()])
+                out = move tail
+                truncated = true
+            }
         }
         if !stderr_done {
             let at = std.sys.Clock.now()
@@ -77,5 +86,11 @@ fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(st
         _ => -1i32
     }
     if !sent && code==0 { return failed }
-    ToolResult { code, out: out.to_str() ?? "", error: error.to_str() ?? "", ..failed }
+    let output = if truncated {
+        let bytes = out.view_of()
+        let start = 0u64
+        while start<bytes.len && bytes[start]!=10 { start += 1 }
+        if start<bytes.len { std.text.from_utf8_lossy(bytes[start+1..bytes.len]) } else { "" }
+    } else { out.to_str() ?? "" }
+    ToolResult { code, out:output, truncated, error: error.to_str() ?? "", ..failed }
 }

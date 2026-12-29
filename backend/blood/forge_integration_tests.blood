@@ -1,0 +1,82 @@
+namespace tot
+
+test "compiled project forge tools validate the live owner and deliver issue and PR receipts" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-forge-live", |dir: str| -> () { wh_case(dir,"project_forge")? })?
+    }
+}
+
+fn forge_scenario(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let bin = "${h.root}/bin"
+    std.sys.Fs.make_dir_all(bin)?
+    let _ = fixture_git(h.repo,["switch","-qc","worker"])?
+    let head = integration_head(h.repo)
+    let f = forge_fixture(h.repo,"source.tanstack.com")
+    let extras = r#","files":[{"path":"src/test.rs","additions":2,"deletions":1}],"changedFiles":1,"statusCheckRollup":[]"#
+    std.sys.write_text("${h.repo}/pull",fake_pull(f,head,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",extras))?
+    forge_peer(bin,"src",r#"#!/bin/sh
+set -eu
+issue='{"number":2,"state":"OPEN","title":"Track","url":"https://source.tanstack.com/@acme/demo/issues/2"}'
+case "$1 $2" in
+    'repo view') echo '{"nameWithOwner":"acme/demo","defaultBranchRef":{"name":"main"}}';;
+    'issue list') echo "[$issue]";;
+    'issue view') echo "$issue";;
+    'issue create') cat > body; echo filed >> changes; echo 'https://source.tanstack.com/@acme/demo/issues/2';;
+    'issue comment') cat >> changes;;
+    'issue close') echo closed >> changes;;
+    'pr list') echo '[]';;
+    'pr create') echo "$*" | grep -q -- --private || exit 4; cat > pr-body; echo 'https://source.tanstack.com/@acme/demo/pull/1';;
+    'pr view') cat pull;;
+    'pr diff') echo 'diff --git a/src/test.rs b/src/test.rs';;
+    *) exit 3;;
+esac
+"#)?
+    let _ = fixture_git(h.repo,["remote","add","origin","https://source.tanstack.com/@acme/demo.git"])?
+    let request = "File a tracker issue, post a comment, close it and open a private PR."
+    let actions = r#"{"tool":"tot_forge_list_issues","arguments":{},"then":[
+        {"tool":"tot_forge_read_issue","arguments":{"number":2}},
+        {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"not authorised","clientRequestId":"bad"}},
+        {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"File a tracker issue","clientRequestId":"file"}},
+        {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"File a tracker issue","clientRequestId":"file"}},
+        {"tool":"tot_forge_comment_on_issue","arguments":{"number":2,"body":"comment\n","evidence":"post a comment","clientRequestId":"comment"}},
+        {"tool":"tot_forge_set_issue_state","arguments":{"key":"acme/demo#2","state":"closed","evidence":"close it","clientRequestId":"close"}},
+        {"tool":"tot_forge_list_thread_issues","arguments":{}},
+        {"tool":"tot_forge_unlink_issue","arguments":{"number":2}},
+        {"tool":"tot_forge_link_issue","arguments":{"number":2}},
+        {"tool":"tot_forge_list_thread_issues","arguments":{"threadId":"another"}},
+        {"tool":"tot_forge_pull_request_create","arguments":{"title":"Change","body":"To review","private":true,"clientRequestId":"create"}},
+        {"tool":"tot_forge_unlink_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_link_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_unlink_pull_requests","arguments":{"states":["open"]}},
+        {"tool":"tot_forge_write_pull_request_guides","arguments":{"pullRequests":[{"number":1},{"number":1}]}},
+        {"tool":"tot_forge_read_pull_request_guide","arguments":{"number":1}},
+        {"tool":"tot_forge_ci_logs","arguments":{"number":1}},
+        {"tool":"tot_forge_list_thread_pull_requests","arguments":{}}
+    ]}"#.replace("\n","")
+    let calls: Vec<str> = [
+        "{\"match\":\"Probe project operations.\",\"reply\":\"Verified.\",\"call\":$actions}",
+        r#"{"match":"Project coordination context supplied by Tot","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Track","task":"Probe project operations.","clientRequestId":"job","isolation":"shared","readOnly":false}}}"#,
+        "{\"match\":\"$request\",\"reply\":\"Passed on.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Follow the original request.\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(calls,"\n"))?
+    let _ = wh_call(h,"message","{\"id\":\"forge-work-00001\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let _ = wh_event(h,"tool",20)?
+    let events = wh_events(h,"tool")?
+    for i in 0..21 {
+        let ok = i!=4 && i!=12
+        if flag(events[i],"ok")!=ok { std.sys.Stdio.eprintln("forge step $i: ${attr(events[i],"text")}") }
+        assert flag(events[i],"ok")==ok
+    }
+    let starts = wh_events(h,"thread/start")?
+    assert !std.json.encode(starts[0].get("tools")?).contains("tot_forge_")
+    assert std.json.encode(starts[1].get("tools")?).contains("tot_forge_list_issues")
+    assert !std.json.encode(starts[1].get("tools")?).contains("tot_forge_create_issue")
+    assert std.json.encode(starts[2].get("tools")?).contains("tot_forge_create_issue")
+    assert attr(events[5],"text")==attr(events[6],"text")
+    assert std.sys.Fs.read_text("${h.repo}/changes")?=="filed\ncomment\nclosed\n"
+    assert std.sys.Fs.read_text("${h.repo}/pr-body")?=="To review"
+    assert attr(events[9],"text").contains("closed")
+    assert attr(events[18],"text").contains("src/test.rs")
+    assert attr(events[20],"text").contains("\"pullRequests\":[]")
+}

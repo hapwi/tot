@@ -89,7 +89,7 @@ fn context_tool_group(name: str) -> str {
        name.starts_with("tot_act_as") || name.starts_with("delegate_task") || name.starts_with("task_") {
         return "Coordination"
     }
-    if name.starts_with("tot_pr_") || name.starts_with("tot_pull_requests") ||
+    if name.starts_with("tot_forge_") || name.starts_with("tot_pr_") || name.starts_with("tot_pull_requests") ||
        word_prefixed(name, "pull_request") || word_prefixed(name, "issue") {
         return "Code review"
     }

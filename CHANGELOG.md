@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask a project lead to find issues, keep issue and pull request links with a thread, or prepare a review guide for the current changes. Authorized workers can create, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs.
+
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.

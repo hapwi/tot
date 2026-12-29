@@ -26,3 +26,11 @@ test "tool output limits keep errors separate and never return partial stdout" {
         assert noisy.code==0 && noisy.out=="done" && noisy.error.len()==65536
     }
 }
+
+test "CI log tails retain complete final lines without changing ordinary command limits" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let cmd = "head -c 200000 /dev/zero | tr '\\000' x; printf '\\nlast line\\n'"
+        let result = run_tool("/bin/sh",["-c",cmd],"/",.None,[],3000000000,1024,true)
+        assert result.code==0 && result.truncated && result.out=="last line\n"
+    }
+}

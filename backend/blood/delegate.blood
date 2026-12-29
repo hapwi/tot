@@ -48,6 +48,8 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
             if granted != "[]" { tools.push(granted) }
         }
     }
+    if thread.starts_with("tot-project-bot:") { tools.push(FORGE_TOOLS) }
+    tools.push(BROWSER_TOOLS)
     digest("${coordinator_instructions(thread)}\n$tools")
 }
 
@@ -366,7 +368,8 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
             return original_tools_json.clone()
         }
         let scoped_tools = advertise_skills(host,plan.cwd,original_tools_json) ?? original_tools_json.clone()
-        let base_tools_json = provider_browser_tools(host,tx,plan,scoped_tools)?
+        let project = forge_tools(tx,plan,scoped_tools)?
+        let base_tools_json = provider_browser_tools(host,tx,plan,project)?
         let env = connected_environment(host)?
         if env == "" { return base_tools_json.clone() }
         let now = std.sys.Clock.wall().ns / 1000000
@@ -451,6 +454,11 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
     }
     let result = try {
         if req_tool.starts_with("tot_browser_") { provider_browser_call(db,plan,started,params)? }
+        else if req_tool.starts_with("tot_forge_") && current {
+            provider_forge_call(Tx { db },plan,started,params) catch {
+                GitHubError { error, .. } => error, _ => ?
+            }
+        }
         else { dispatch_tool(db,plan,started,params)? }
     } catch {
         DbError { .. } => "Cannot confirm storage of this request. Retry with the same clientRequestId.",
@@ -469,6 +477,9 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
     }
     let ok = result.starts_with("{") || (terminal && result.starts_with("["))
     let text = if req_tool.starts_with("tot_browser_") && !ok { "This browser action is unavailable. Check the tab on the requesting desktop." }
+    else if req_tool.starts_with("tot_forge_") && result=="" {
+        "Check the registered origin, live assignment and arguments. Publishing requires an authorised full-access worker. Issue writes require the user's exact instruction."
+    }
     else if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
         else if result=="" && attr(params,"tool")=="tot_project_apply_worker" {
             "Check full access, the accepted worker run, clean checkouts, the current branch and both commit IDs. Inspect Git state before retrying."

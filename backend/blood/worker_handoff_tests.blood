@@ -176,6 +176,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     let initial = if name == "skills" { skills_prepare(root)? } else { "" }
     let cmd = if name == "skills" { skills_command(root)? } else if name == "github" { gh_command(root)? } else { wh_start(root)? }
     if name=="eval_provider" { cmd = eval_command(root)? }
+    if name=="project_forge" { cmd = offline_command(root,"$root/bin:/usr/bin:/bin","")? }
     let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
     defer std.sys.IoChild.abort(move child)
     let origin = read_origin(mut child)?
@@ -193,13 +194,14 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
         ("workers:other-request",r#"[{"environmentId": "other","threadId":"worker-x","runId":"run-x","status":"running"}]"#)]
     for (key,value) in foreign { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,?)",[key.clone(),value.clone()])? }
     let mode = if name == "mid_turn" || name == "storage" || name=="eval_provider" { "auto-accept-edits" } else { "approval-required" }
-    if name=="project_return" || name=="project_recheck" || name=="project_queues" { mode="full-access" }
+    if name=="project_return" || name=="project_recheck" || name=="project_queues" || name=="project_forge" { mode="full-access" }
     let model=if name=="eval_provider" { std.sys.Env.var("TOT_EVAL_MODEL") ?? "gpt-5.4" } else { "gpt-5.4" }
     let _ = wh_call(h,"chat/selection","{\"providerId\":\"codex\",\"modelId\":${std.json.encode(model)},\"runtimeMode\":\"$mode\"}",0)?
     let _ = wh_call(h,"projects/add","{\"title\":\"Demo\",\"workspaceRoot\":\"$repo\"}",0)?
     h.project = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",repo,"")?
     assert h.project != ""
     if name.starts_with("eval_") { eval_scenario(mut h,name)? }
+    else if name == "project_forge" { forge_scenario(h)? }
     else if name == "tool_loop" { loop_scenario(h)? }
     else if name == "skills" { skills_scenario(mut h,initial,mut child)? }
     else if name == "project_catalog" { project_catalog_case(mut h)? }

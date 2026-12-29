@@ -1,0 +1,123 @@
+namespace tot
+
+// A provider can name the checked-out branch to assert its intent. It cannot
+// choose a different ref or redirect publication to another clone or remote.
+priv fn forge_branch(cwd: str, name: str) -> bool needs { std.sys.Process } {
+    name!="" && name!="HEAD" && name.len()<=255 && !name.starts_with("-") && !name.starts_with("refs/") &&
+        !name.contains("\0") && checkout_git(cwd,["check-ref-format","refs/heads/$name"]).is_some()
+}
+
+priv fn forge_checkout(cwd: str, branch: str, sha: str) -> bool needs { std.sys.Process } {
+    full_commit(sha) && forge_branch(cwd,branch) &&
+        checkout_git(cwd,["symbolic-ref","-q","HEAD"])==.Some("refs/heads/$branch\n") && integration_head(cwd)==sha
+}
+
+priv fn forge_push(cwd: str, url: str, branch: str, sha: str) -> bool
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if url=="" || worktree_origin(cwd)!=url || !forge_checkout(cwd,branch,sha) { return false }
+    let protocol = worktree_transport(cwd,url)
+    if protocol=="" || origin_command(cwd,protocol,["remote","get-url","--push","--all","origin"])!=.Some("$url\n") ||
+       checkout_git(cwd,["config","--get","remote.origin.receivepack"]).is_some() ||
+       checkout_git(cwd,["config","--get","remote.origin.mirror"]).is_some() ||
+       (checkout_git(cwd,["config","--get","branch.$branch.pushRemote"]) ?? "origin\n")!="origin\n" { return false }
+    // Push one pinned object. Do not allow configured refspecs, tag pushes,
+    // local hooks or a newly checked-out branch to add work to the request.
+    let dest = "refs/heads/$branch"
+    if origin_command(cwd,protocol,["push","--quiet","--no-verify","--no-follow-tags",
+        "--recurse-submodules=no","--no-signed","--",url.clone(),"$sha:$dest"]).is_none() { return false }
+    origin_command(cwd,protocol,["ls-remote","--refs","--",url.clone(),dest.clone()])==.Some("$sha\t$dest\n")
+}
+
+priv fn forge_default_branch(f: ForgeScope) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let result = run_tool(f.program,["repo","view",f.repo.clone(),"--json","nameWithOwner,defaultBranchRef"],
+        f.cwd,.None,[("NO_COLOR","1"),("GH_PROMPT_DISABLED","1"),("GH_NO_UPDATE_NOTIFIER","1")],15000000000,65536)
+    let data = std.json.decode<std.json.Value>(result.out) ?? std.json.Value.Null
+    let name = attr(member(data,"defaultBranchRef"),"name")
+    if result.code!=0 || std.text.lower(attr(data,"nameWithOwner"))!=std.text.lower(f.repo) || !forge_branch(f.cwd,name) {
+        fail GitHubError { status:502,error:"Cannot verify this repository's default branch." }
+    }
+    name
+}
+
+priv fn forge_open_pull(f: ForgeScope, branch: str, private_pull: bool) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let source = f.domain=="source.tanstack.com"
+    let fields = "number,url,state,headRefName,baseRefName,headRefOid"
+    if !source { fields.push(",isCrossRepository") }
+    let argv: Vec<str> = ["pr","list","--state","open","--head",branch.clone(),"--limit","2","--json",fields]
+    if source && private_pull { argv.push("--visibility"); argv.push("private") }
+    let pulls = forge_json(f,argv.view_of())?
+    let invalid = GitHubError { status:409,error:"Cannot identify one open pull request for this branch." }
+    if !pulls.is_array() || pulls.len()>1 { fail invalid }
+    if pulls.len()==0 { return "" }
+    let pull = pulls.at(0) ?? .Null
+    if !forge_valid_item(f,"pull",pull) || attr(pull,"headRefName")!=branch || std.text.lower(attr(pull,"state"))!="open" ||
+       (!source && member(pull,"isCrossRepository").as_bool()!=.Some(false)) { fail invalid }
+    std.json.encode(pull)
+}
+
+priv fn forge_prepare_create(tx: Tx, f: ForgeScope, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let private_pull = member(args,"private").as_bool() ?? false
+    if private_pull && f.domain!="source.tanstack.com" {
+        fail GitHubError { status:400,error:"This repository does not support private pull requests." }
+    }
+    let branch = (checkout_git(f.cwd,["branch","--show-current"]) ?? "").trim()
+    let head = integration_head(f.cwd)
+    if !forge_checkout(f.cwd,branch,head) || (attr(args,"head")!="" && attr(args,"head")!=branch) ||
+       branch=="main" || branch=="master" || branch=="trunk" ||
+       (f.root!=f.cwd && scalar(tx,"SELECT payload_json->>'branch' FROM orchestration_v2_projection_threads WHERE thread_id=?",f.thread,"")?!=branch) {
+        fail GitHubError { status:400,error:"Check out the intended feature branch in this worker first." }
+    }
+    let default_branch = forge_default_branch(f)?
+    let base = if attr(args,"base")=="" { default_branch.clone() } else { attr(args,"base") }
+    if branch==default_branch || branch==base || !forge_branch(f.cwd,base) {
+        fail GitHubError { status:400,error:"Choose a feature branch and a different valid base branch." }
+    }
+    let existing = forge_open_pull(f,branch,false)?
+    let hidden = if f.domain=="source.tanstack.com" { forge_open_pull(f,branch,true)? } else { "" }
+    if (private_pull && existing!="" && hidden=="") || (!private_pull && hidden!="") {
+        fail GitHubError { status:409,error:"The branch has a pull request with different visibility. No branch was pushed." }
+    }
+    let current = if private_pull { hidden } else { existing }
+    if current!="" && attr(args,"base")!="" && scalar(tx,"SELECT ?->>'baseRefName'",current,"")?!=base {
+        fail GitHubError { status:409,error:"The open pull request targets a different base." }
+    }
+    if current!="" && private_pull && scalar(tx,"SELECT ?->>'headRefOid'",current,"")?!=head {
+        fail GitHubError { status:409,error:"Update the existing private companion branch before linking it. The origin was left unchanged." }
+    }
+    first(tx,r#"SELECT json_object('branch',?1,'head',?2,'base',?3,'number',?4->>'number',
+        'published',json(CASE WHEN ?4->>'headRefOid'=?2 THEN 'true' ELSE 'false' END))"#,
+        [branch,head,base,if current=="" { "{}" } else { current }],"")?
+}
+
+priv fn forge_create_pull(tx: Tx, f: ForgeScope, args: std.json.Value, data: str, allow: || -> bool fails E) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError, std.json.Bad, E } {
+    let row = std.json.decode<std.json.Value>(data)?
+    let branch = attr(row,"branch")
+    let head = attr(row,"head")
+    let private_pull = member(args,"private").as_bool() ?? false
+    let n = scalar(tx,"SELECT coalesce(?->>'number','')",data,"")?
+    let existed = n!=""
+    let invalid = GitHubError { status:409,error:"The worker, checkout or remote branch changed. Check the forge before retrying." }
+    if !forge_checkout(f.cwd,branch,head) || !allow()? { fail invalid }
+    if !private_pull && member(row,"published").as_bool()!=.Some(true) {
+        let origin = worktree_origin(f.root)
+        if !forge_push(f.cwd,origin,branch,head) { fail invalid }
+    }
+    if !existed {
+        if !forge_checkout(f.cwd,branch,head) || !allow()? { fail invalid }
+        let argv: Vec<str> = ["pr","create","--title",attr(args,"title"),"--body-file","-","--base",attr(row,"base")]
+        // Only the Source private command may push to the private companion.
+        if private_pull { argv.push("--private") } else { argv.push("--head"); argv.push(branch.clone()) }
+        if member(args,"draft").as_bool()==.Some(true) { argv.push("--draft") }
+        forge_names(mut argv,args)
+        let output = forge_cli(f,argv.view_of(),.Some(attr(args,"body")),true)?
+        n = forge_created_number(f,"pull",output)?
+        if n=="" { fail invalid }
+    }
+    let result = forge_pull_view(f,n)?
+    if attr(result,"headRefOid")!=head || attr(result,"headRefName")!=branch || std.text.lower(attr(result,"state"))!="open" ||
+       ((!existed || attr(args,"base")!="") && attr(result,"baseRefName")!=attr(row,"base")) { fail invalid }
+    first(tx,"SELECT json_object('reused',json(?),'pull',json(?))",["$existed",std.json.encode(result)],"")?
+}

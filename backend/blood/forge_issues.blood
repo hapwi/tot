@@ -1,0 +1,101 @@
+namespace tot
+
+priv fn forge_valid_item(f: ForgeScope, kind: str, item: std.json.Value, expected: str = "") -> bool {
+    let n = member(item,"number").as_i64() ?? 0i64
+    let state = std.text.lower(attr(item,"state"))
+    if n<=0 || n>999999999999999 || (expected!="" && expected!="$n") ||
+       (state!="open" && state!="closed" && (kind!="pull" || state!="merged")) { return false }
+    let url = std.text.lower(attr(item,"url"))
+    let canonical = std.text.lower(forge_url(f,kind,"$n"))
+    url==canonical || (f.domain=="source.tanstack.com" && url==canonical.replace("/@","/"))
+}
+
+priv fn forge_issue_page(tx: Tx, f: ForgeScope, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Clock, std.sys.Env } fails { DbError, GitHubError } {
+    let state = if attr(args,"state")=="" { "open" } else { attr(args,"state") }
+    let query = attr(args,"query")
+    let count = member(args,"limit").as_i64() ?? 25i64
+    let cursor = attr(args,"cursor")
+    let prefix = digest("${f.domain}\n${f.repo}\n$state\n$query")
+    let offset = if cursor=="" { 0i64 } else { std.num.parse_i64(std.text.strip_prefix(cursor,"$prefix:") ?? "") ?? -1i64 }
+    if offset<0 || offset>=10000 { fail GitHubError { status:400, error:"Use this issue search's nextCursor or start a new search." } }
+    let fields = "number,url,title,author,state,labels,assignees,createdAt,updatedAt"
+    let argv: Vec<str> = ["issue","list","--state",state.clone(),"--limit","${offset+count+1}","--json",fields]
+    let search = if f.domain=="github.com" { "$query sort:updated-desc".trim() } else { query.clone() }
+    if search!="" { argv.push("--search"); argv.push(search) }
+    let items = forge_json(f,argv.view_of())?
+    let invalid = GitHubError { status:502, error:"The tracker returned an unexpected issue or repository." }
+    if !items.is_array() { fail invalid }
+    for i in 0..items.len() {
+        let issue = items.at(i) ?? .Null
+        if !forge_valid_item(f,"issues",issue) || (state!="all" && std.text.lower(attr(issue,"state"))!=state) { fail invalid }
+    }
+    first(tx,r#"WITH rows AS (SELECT json_set(value,'$.key',?2||'#'||(value->>'number'),'$.state',lower(value->>'state')) item
+        FROM json_each(?1) ORDER BY value->>'updatedAt' DESC,value->>'number' DESC LIMIT CAST(?3 AS INTEGER) OFFSET CAST(?4 AS INTEGER))
+        SELECT json_object('repository',?2,'issues',json((SELECT json_group_array(json(item)) FROM rows)),
+            'nextCursor',CASE WHEN json_array_length(?1)>?3+?4 AND ?3+?4<10000 THEN ?5||':'||(?3+?4) END,
+            'truncated',json(CASE WHEN json_array_length(?1)>?3+?4 AND ?3+?4>=10000 THEN 'true' ELSE 'false' END))"#,
+        [std.json.encode(items),f.repo.clone(),"$count","$offset",prefix],"")?
+}
+
+priv fn forge_issue_read(tx: Tx, f: ForgeScope, n: str, detail: bool) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let fields = "number,title,url,state"
+    if detail { fields.push(",author,body,createdAt,labels,assignees,comments,closedByPullRequestsReferences") }
+    let item = forge_json(f,["issue","view",n.clone(),"--json",fields])?
+    if !forge_valid_item(f,"issues",item,n) {
+        fail GitHubError { status:502, error:"This is not an issue in the registered repository." }
+    }
+    let row = first(tx,r#"SELECT json_set(?1,'$.key',?2||'#'||(?1->>'number'),'$.state',lower(?1->>'state'))"#,
+        [std.json.encode(item),f.repo.clone()],"")?
+    if !detail { return row }
+    scalar(tx,r#"SELECT json_object('issue',json_set(json_remove(?1,'$.closedByPullRequestsReferences'),
+        '$.body',substr(coalesce(?1->>'body',''),1,65536),
+        '$.linkedPullRequests',json(coalesce(?1->'closedByPullRequestsReferences','[]')),
+        '$.comments',json((SELECT json_group_array(json(comment) ORDER BY position) FROM (
+          SELECT key position,json_set(value,'$.body',substr(coalesce(value->>'body',''),1,4096)) comment
+          FROM json_each(?1,'$.comments') WHERE type='object' ORDER BY key DESC LIMIT 20)))),
+        'states',json_array('open','closed'),'truncated',json(CASE WHEN length(?1->>'body')>65536
+          OR json_array_length(?1,'$.comments')>20 OR EXISTS(SELECT 1 FROM json_each(?1,'$.comments')
+          WHERE type='object' AND length(value->>'body')>4096) THEN 'true' ELSE 'false' END))"#,row,"")?
+}
+
+// The create commands print a URL, sometimes after informational lines.
+// Resolve only an exact resource in this checkout before linking anything.
+priv fn forge_created_number(f: ForgeScope, kind: str, stdout: str) -> str fails { GitHubError } {
+    let found = ""
+    for line in stdout.lines() {
+        let url = line.trim()
+        if !url.starts_with("https://") { continue }
+        let target = std.json.object()
+        target.push("url",.Str(url))
+        let n = forge_number(f,kind,std.json.ObjectBuilder.finish(move target))
+        if n=="" || (found!="" && found!=n) { return "" }
+        found = n
+    }
+    if found=="" { fail GitHubError { status:502, error:"Check the forge before retrying. Creation returned no verified link." } }
+    found
+}
+
+priv fn forge_issue_write(tx: Tx, f: ForgeScope, op: str, args: std.json.Value, n: str, before: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let result = before.clone()
+    if op=="create_issue" {
+        let argv: Vec<str> = ["issue","create","--title",attr(args,"title"),"--body-file","-"]
+        forge_names(mut argv,args)
+        let output = forge_cli(f,argv.view_of(),.Some(attr(args,"body")),true)?
+        let number = forge_created_number(f,"issues",output)?
+        if number=="" { fail GitHubError { status:502, error:"Unexpected issue URL. Check the forge before retrying." } }
+        result = first(tx,r#"SELECT json_object('number',CAST(?1 AS INTEGER),'key',?2||'#'||?1,
+            'title',?3,'state','open','url',?4)"#,[number.clone(),f.repo.clone(),attr(args,"title"),forge_url(f,"issues",number)],"")?
+    } else if op=="comment_on_issue" {
+        let _ = forge_cli(f,["issue","comment",n.clone(),"--body-file","-"],.Some(attr(args,"body")),true)?
+    } else if op=="set_issue_state" {
+        let state = attr(args,"state")
+        if scalar(tx,"SELECT ?->>'state'",before,"")?!=state {
+            let _ = forge_cli(f,["issue",if state=="open" { "reopen" } else { "close" },n.clone()],.None,true)?
+        }
+        result = first(tx,"SELECT json_set(?,'$.state',?)",[before.clone(),state],"")?
+    } else { fail GitHubError { status:400, error:"Choose a supported issue action." } }
+    first(tx,"SELECT json_object('action',?,'issue',json(?))",[op.clone(),result],"")?
+}

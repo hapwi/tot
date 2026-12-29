@@ -1,0 +1,212 @@
+namespace tot
+
+priv fn forge_pull_view(f: ForgeScope, n: str, extra: str="") -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let fields = "number,url,title,state,isDraft,headRefName,baseRefName,headRefOid,baseRefOid$extra"
+    let item = forge_json(f,["pr","view",n.clone(),"--json",fields])?
+    if !forge_valid_item(f,"pull",item,n) || !full_commit(attr(item,"headRefOid")) || !full_commit(attr(item,"baseRefOid")) {
+        fail GitHubError { status:502, error:"Cannot verify that pull request and its revisions in the registered repository." }
+    }
+    item
+}
+
+priv fn same_pull_revision(a: std.json.Value, b: std.json.Value) -> bool {
+    attr(a,"headRefOid")==attr(b,"headRefOid") && attr(a,"baseRefOid")==attr(b,"baseRefOid")
+}
+
+priv fn forge_stored_guide(tx: Tx, f: ForgeScope, n: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT guide FROM tot_forge_guides WHERE environment_id=? AND project_id=? AND ref=?",
+        [f.environment.clone(),f.project.clone(),forge_key(f,n)],"")?
+}
+
+@derive(std.Json)
+priv struct GuideExcerpt { path: str, side: str, start: u64, end: u64, caption: str }
+
+// Keep line ranges, never the patch. Anchor each stop to the first verified
+// hunk in a listed file. Pure deletions refer to the old side of the diff.
+priv fn guide_ranges(patch: str) -> Vec<GuideExcerpt> {
+    let excerpts: Vec<GuideExcerpt> = []
+    let previous = ""
+    let path = ""
+    let header = false
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            path = ""; previous = ""; header = true
+        } else if header && line.starts_with("--- a/") {
+            previous = line[6..line.len()].trim()
+        } else if header && line.starts_with("+++ ") {
+            if line.starts_with("+++ b/") { path = line[6..line.len()].trim() }
+            else if line=="+++ /dev/null" { path = previous.clone() }
+            header = false
+        } else if path!="" && line.starts_with("@@ -") {
+            let file = path.clone()
+            path = ""
+            let fields = line.split(" ")
+            if fields.len()<4 || fields[3]!="@@" || !fields[2].starts_with("+") || file.len()>1024 { continue }
+            let added = fields[2][1..fields[2].len()].clone().split(",")
+            let deleted = added.len()==2 && added[1]=="0"
+            let span = if deleted { fields[1][1..fields[1].len()].clone().split(",") } else { added }
+            if span.len()>2 { continue }
+            let start = std.num.parse_u64(span[0]) ?? 0u64
+            let count = if span.len()==1 { 1u64 } else { std.num.parse_u64(span[1]) ?? 0u64 }
+            if start==0 || count==0 || start>100000000 || count>100000000 { continue }
+            excerpts.push(GuideExcerpt { path:file, side:if deleted { "old" } else { "new" },
+                start, end:start+std.num.min(count,40u64)-1, caption:if deleted { "Removed lines" } else { "First changed section" } })
+            if excerpts.len()>=256 { break }
+        }
+    }
+    excerpts
+}
+
+priv fn guide_section(path: str) -> str {
+    let p = std.text.lower(path)
+    if p.contains("tests/") || p.contains("test.") || p.contains("tests.") || p.contains(".spec.") || p.contains("fixture") { return "Verification" }
+    if p.contains("auth") || p.contains("permission") || p.contains("access") || p.contains("session") { return "Access and identity" }
+    if p.contains("schema") || p.contains("migration") || p.ends_with(".sql") || p.contains("/storage/") { return "Storage and upgrades" }
+    if p.contains("contract") || p.contains("protocol") || p.contains("/api/") { return "Interfaces" }
+    if p.starts_with(".github/") || p.starts_with(".source/") || p.contains("docker") || p.contains("release") || p.contains("deploy") { return "Delivery" }
+    if p.ends_with(".md") || p.starts_with("docs/") { return "Documentation" }
+    if p.ends_with(".tsx") || p.ends_with(".css") || p.contains("view") || p.contains("component") || p.ends_with(".swift") { return "User experience" }
+    "Implementation"
+}
+
+priv fn guide_question(section: str) -> str {
+    match section {
+        "Verification" => "Which regression would these checks catch, and what failure path is still uncovered?",
+        "Access and identity" => "What prevents reuse of an expired grant or a request from another account?",
+        "Storage and upgrades" => "Can an existing installation read its data after an interrupted upgrade?",
+        "Interfaces" => "How do older clients handle a missing field or an unexpected reply?",
+        "Delivery" => "Which branches, jobs and environments can this change affect?",
+        "User experience" => "What happens when the user navigates away, loses the connection or uses only a keyboard?",
+        "Documentation" => "Do the documented steps still match the default behaviour?",
+        _ => "What happens on the first failed or interrupted operation, and is a retry safe?"
+    }
+}
+
+// Generate the tour locally from the pinned diff and file statistics. No
+// checkout, extra agent, model credentials or upload of private code needed.
+priv fn build_forge_guide(tx: Tx, pull: std.json.Value, patch: str) -> str needs { SQLite } fails { DbError, GitHubError } {
+    let files = member(pull,"files")
+    let ranges = guide_ranges(patch)
+    let rows: Vec<std.json.Value> = []
+    let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { fail DbError { code:20 } }
+    let bytes = 0u64
+    for i in 0..files.len() {
+        let file = files.at(i) ?? continue
+        let path = attr(file,"path")
+        if path=="" || path.len()>1024 || path.contains("\n") || path.contains("\r") ||
+           bench_checked_path(path,filter)!=.Some(path.clone()) { continue }
+        let section = guide_section(path)
+        let row = std.json.object()
+        row.push("section",.Str(section.clone()))
+        row.push("question",.Str(guide_question(section)))
+        row.push("path",.Str(path.clone()))
+        row.push("added",member(file,"additions"))
+        row.push("deleted",member(file,"deletions"))
+        rows.push(std.json.ObjectBuilder.finish(move row))
+        bytes += path.len()
+        if rows.len()>=256 || bytes>32768 { break }
+    }
+    if rows.len()==0 { fail GitHubError { status:422,error:"No reviewable files were returned for this revision." } }
+    first(tx,r#"WITH files AS (
+        SELECT a.key pos,a.value->>'section' section,a.value->>'question' question,a.value->>'path' path,
+          coalesce(a.value->>'added',0) added,coalesce(a.value->>'deleted',0) deleted,b.value excerpt
+        FROM json_each(?1) a LEFT JOIN json_each(?2) b ON a.value->>'path'=b.value->>'path'),
+      groups AS (
+        SELECT section,question,min(pos) pos,count(*) total,sum(added) added,sum(deleted) deleted,
+          json_group_array(json_object('path',path,'note','+'||added||' / -'||deleted) ORDER BY added+deleted DESC,pos) paths,
+          json_group_array(json(excerpt) ORDER BY pos) FILTER(WHERE excerpt IS NOT NULL) spans
+        FROM files GROUP BY section,question)
+      SELECT json_object('headSha',?3->>'headRefOid','baseSha',?3->>'baseRefOid','generatedAt',?4,
+        'title',substr(?3->>'title',1,1024),'url',?3->>'url','number',?3->>'number','method','diff',
+        'fileCount',?3->>'changedFiles','covered',json_array_length(?1),'truncated',json(CASE
+          WHEN json_array_length(?1)<?3->>'changedFiles' THEN 'true' ELSE 'false' END),
+        'stops',json_group_array(json_object('title',section,'summary',total||CASE total WHEN 1 THEN ' file' ELSE ' files' END||
+            ', +'||added||' / -'||deleted,'files',json(paths),'excerpts',json(spans),
+            'attention',json_object('kind',CASE section WHEN 'Interfaces' THEN 'contract' WHEN 'User experience'
+                THEN 'accessibility' WHEN 'Documentation' THEN 'product' ELSE 'risk' END,'note',question),
+            'questions',json_array(question),'notes',json_array()) ORDER BY pos)) FROM groups"#,
+        [std.json.encode(rows),std.json.encode(ranges),std.json.encode(pull),worker_now(tx)?],"")?
+}
+
+priv fn forge_guide_one(tx: Tx, f: ForgeScope, n: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let pull = forge_pull_view(f,n,",files,changedFiles")?
+    let stored = forge_stored_guide(tx,f,n)?
+    if stored!="" && first(tx,"SELECT 1 WHERE ?1->>'headSha'=?2 AND ?1->>'baseSha'=?3",
+        [stored.clone(),attr(pull,"headRefOid"),attr(pull,"baseRefOid")],"")?=="1" {
+        return scalar(tx,"SELECT json_object('number',?1->>'number','headSha',?1->>'headSha','outcome','reused')",stored,"")?
+    }
+    let patch = forge_cli(f,["pr","diff",n.clone(),"--color","never"],.None,false,2097152) ?? ""
+    let guide = build_forge_guide(tx,pull,patch)?
+    if !same_pull_revision(pull,forge_pull_view(f,n)?) {
+        fail GitHubError { status:409,error:"The PR changed while reading the diff. Request the guide again." }
+    }
+    first(tx,r#"SELECT json_object('number',?1->>'number','headSha',?1->>'headSha','outcome','ready',
+        'previous',?2,'guide',json_set(?1,'$.diffAvailable',json(?3)))"#,[guide,digest(stored),"${patch!=""}"],"")?
+}
+
+priv fn forge_guide_batch(tx: Tx, f: ForgeScope, args: std.json.Value, plan: CodexStart, started: CodexStarted) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let targets = member(args,"pullRequests")
+    let seen = std.Set.new<str>()
+    let numbers: Vec<str> = []
+    for i in 0..targets.len() {
+        let target = targets.at(i) ?? .Null
+        let n = forge_number(f,"pull",target)
+        if n=="" || scalar(tx,r#"SELECT count(*) FROM json_each(?) HAVING count(*)=1 AND
+            min((key='number' AND type='integer') OR (key='url' AND type='text'))=1"#,std.json.encode(target),"")?!="1" {
+            return ""
+        }
+        if seen.insert(n.clone()) { numbers.push(n) }
+    }
+    let results: Vec<std.json.Value> = []
+    for n in numbers {
+        if !forge_same(f) || !forge_live(tx,plan,started,"write_pull_request_guides",args,f)? { return "" }
+        let row = forge_guide_one(tx,f,n) catch {
+            GitHubError { error, .. } => first(tx,"SELECT json_object('number',CAST(? AS INTEGER),'outcome','failed','detail',?)",
+                [n.clone(),error],"")?, _ => ?
+        }
+        results.push(std.json.decode<std.json.Value>(row)?)
+    }
+    std.json.encode(results)
+}
+
+priv fn forge_store_guides(tx: Tx, f: ForgeScope, batch: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if batch=="" { return "" }
+    let entries = std.json.decode<std.json.Value>(batch)?
+    let outcomes: Vec<std.json.Value> = []
+    for i in 0..entries.len() {
+        let entry = entries.at(i) ?? continue
+        let n = std.json.encode(member(entry,"number"))
+        let receipt = scalar(tx,"SELECT json_remove(?,'$.previous','$.guide')",std.json.encode(entry),"")?
+        if attr(entry,"outcome")=="ready" {
+            let prior = forge_stored_guide(tx,f,n)?
+            let guide = member(entry,"guide")
+            if digest(prior)==attr(entry,"previous") {
+                run_sql(tx,r#"INSERT INTO tot_forge_guides(environment_id,project_id,ref,guide) VALUES(?,?,?,?)
+                    ON CONFLICT(environment_id,project_id,ref) DO UPDATE SET guide=excluded.guide"#,
+                    [f.environment.clone(),f.project.clone(),forge_key(f,n),std.json.encode(guide)])?
+            } else if prior!="" && first(tx,"SELECT 1 WHERE ?1->>'headSha'=?2 AND ?1->>'baseSha'=?3",
+                [prior,attr(guide,"headSha"),attr(guide,"baseSha")],"")?=="1" {
+                receipt = scalar(tx,"SELECT json_set(?,'$.outcome','reused')",receipt,"")?
+            } else {
+                receipt = scalar(tx,"SELECT json_set(?,'$.outcome','failed','$.detail','A newer guide was saved. Read it before retrying.')",receipt,"")?
+            }
+        }
+        outcomes.push(std.json.decode<std.json.Value>(receipt)?)
+    }
+    scalar(tx,"SELECT json_object('guides',json(?))",std.json.encode(outcomes),"")?
+}
+
+priv fn forge_read_guide(tx: Tx, f: ForgeScope, n: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let saved = forge_stored_guide(tx,f,n)?
+    let current = forge_pull_view(f,n) ?? std.json.Value.Null
+    if current.is_null() && saved=="" { fail GitHubError { status:502,error:"No saved guide and the current PR could not be verified." } }
+    first(tx,r#"SELECT json_object('guide',json(?1),'run',NULL,'currentHeadSha',?2->>'headRefOid',
+        'currentBaseSha',?2->>'baseRefOid','stale',json(CASE WHEN ?2='null' THEN 'null'
+          WHEN ?1!='null' AND (?1->>'headSha'!=?2->>'headRefOid' OR ?1->>'baseSha'!=?2->>'baseRefOid')
+          THEN 'true' ELSE 'false' END),'verified',json(CASE WHEN ?2='null' THEN 'false' ELSE 'true' END))"#,
+        [if saved=="" { "null" } else { saved },std.json.encode(current)],"")?
+}

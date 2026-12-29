@@ -12,6 +12,7 @@ fn recent_pull_worker(tx: Tx, p: LocalProject, session: str) -> bool needs { SQL
 
 priv fn pull_watch_workers(tx: Tx, p: LocalProject, session: str, origin: str) -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_group_array(json_object('branch',t.payload_json->>'branch','thread',d.thread_id,
+            'dismissed',json(coalesce(t.payload_json->'$.dismissedPullRequests','[]')),
             'binding',json(coalesce(c.binding,d.binding))))
         FROM tot_worker_results u JOIN tot_delegations d ON d.run_id=u.worker_run
         LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
@@ -100,7 +101,8 @@ fn watch_project_pulls(host: Tx, tx: Tx, active: Vec<LocalProject>, session: str
         let matches = first(host,r#"SELECT json_group_array(json_object('key',r.key,'pull',json(r.data),'worker',json(w.value)))
             FROM tot_review_pulls r JOIN tot_review_projects j USING(project_id)
             JOIN json_each(?1) w ON w.value->>'branch'=r.data->>'headBranch'
-            WHERE r.project_id=?2 AND j.error='' AND r.observed>(unixepoch()-90)*1000
+            WHERE r.project_id=?2 AND NOT EXISTS(SELECT 1 FROM json_each(w.value,'$.dismissed') x WHERE x.value=r.key)
+            AND j.error='' AND r.observed>(unixepoch()-90)*1000
             AND r.data->>'state'='open' AND r.data->>'$.ref.host'=?3 AND lower(r.data->>'$.ref.repository')=lower(?4)"#,
             [workers.clone(),project.clone(),origin.0.clone(),origin.1.clone()],"[]")?
         let list = std.json.decode<std.json.Value>(matches)?

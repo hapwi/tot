@@ -7,10 +7,11 @@ namespace tot
 
 // Workers whose branch is the pull request's branch, plus links saved earlier.
 priv fn review_workers(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT json_group_array(json_object('project',project,'thread',thread,'branch',branch,'key',key,'at',at)) FROM (
-        SELECT project_id project,thread_id thread,payload_json->>'branch' branch,NULL key,payload_json->>'updatedAt' at
+    first(tx,r#"SELECT json_group_array(json_object('project',project,'thread',thread,'branch',branch,'key',key,'at',at,'dismissed',json(dismissed))) FROM (
+        SELECT project_id project,thread_id thread,payload_json->>'branch' branch,NULL key,payload_json->>'updatedAt' at,
+            coalesce(payload_json->'$.dismissedPullRequests','[]') dismissed
           FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND coalesce(payload_json->>'branch','')!='' AND payload_json->>'worktreePath' IS NOT NULL
-        UNION ALL SELECT t.project_id,t.thread_id,NULL,lower((p.value->>'host')||'/'||(p.value->>'repository')||'#'||(p.value->>'number')),coalesce(p.value->>'linkedAt',t.payload_json->>'updatedAt')
+        UNION ALL SELECT t.project_id,t.thread_id,NULL,lower((p.value->>'host')||'/'||(p.value->>'repository')||'#'||(p.value->>'number')),coalesce(p.value->>'linkedAt',t.payload_json->>'updatedAt'),'[]'
           FROM orchestration_v2_projection_threads t,json_each(t.payload_json,'$.pullRequests') p
           WHERE t.deleted_at IS NULL AND json_type(t.payload_json,'$.pullRequests')='array' AND coalesce(p.value->>'source','')!='stack-dismissed')"#,[],"[]")?
 }
@@ -18,7 +19,8 @@ priv fn review_workers(tx: Tx) -> str needs { SQLite } fails { DbError } {
 // ?1 workers, ?2 one key or nothing for the whole queue.
 priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_each(coalesce((SELECT value FROM settings WHERE key='review-decisions'),'{}'))),
     helpers AS (SELECT p.key,w.value->>'thread' AS thread FROM tot_review_pulls p JOIN json_each(?1) w
-        ON w.value->>'key'=p.key OR (w.value->>'branch'=p.data->>'headBranch' AND w.value->>'project'=p.project_id)),
+        ON w.value->>'project'=p.project_id AND (w.value->>'key'=p.key OR (w.value->>'branch'=p.data->>'headBranch'
+          AND instr(coalesce(w.value->'dismissed','[]'),json_quote(p.key))=0))),
     assignments AS (SELECT key,value FROM settings WHERE key>='workers:' AND key<'workers;'),
     tasks AS (SELECT p.key,l.value->>'taskId' AS task,l.value->>'linkedAt' AS at FROM tot_review_pulls p,
           json_each((SELECT value FROM settings WHERE key='task-pr-links')) l WHERE lower(l.value->>'prId')=p.key
@@ -53,10 +55,12 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
 // key by index. Calling json_array in the join loads the entire settings table.
 priv const REVIEW_EVENTS: str = r#"event_projects AS (SELECT value AS project,json_array(?4,value) AS suffix FROM json_each(?3)),
     events AS (SELECT p.project,e.value AS event FROM event_projects p JOIN settings s ON s.key='pull-events:'||p.suffix,json_each(s.value,'$.events') e),
-    event_workers AS (SELECT value->>'project' project,value->>'thread' thread,value->>'key' link,value->>'branch' branch FROM json_each(?1)),
+    event_workers AS (SELECT value->>'project' project,value->>'thread' thread,value->>'key' link,value->>'branch' branch,value->'dismissed' dismissed FROM json_each(?1)),
     event_links AS (SELECT project,link,json_group_array(thread ORDER BY thread) threads FROM (
         SELECT project,link,thread FROM event_workers WHERE link IS NOT NULL
-        UNION SELECT w.project,p.key,w.thread FROM event_workers w JOIN tot_review_pulls p ON w.branch=p.data->>'headBranch'
+        UNION SELECT w.project,p.key,w.thread FROM event_workers w JOIN tot_review_pulls p
+          ON w.project=p.project_id AND w.branch=p.data->>'headBranch'
+            AND instr(coalesce(w.dismissed,'[]'),json_quote(p.key))=0
     ) GROUP BY project,link),
     shared AS (SELECT CASE WHEN l.threads IS NULL THEN e.event ELSE json_set(e.event,'$.threadIds',json(l.threads)) END AS event
         FROM events e LEFT JOIN event_links l ON l.project=e.project AND l.link=e.event->>'key')"#

@@ -1,0 +1,117 @@
+namespace tot
+
+// Every link change is a normal V2 thread snapshot, so replay, review,
+// settlement and checkout retention agree. The caller holds the write lock.
+priv fn forge_save_links(tx: Tx, f: ForgeScope, previous: str, next: str, pulls: bool)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if next==previous { return }
+    if next=="" || previous=="" || thread_record(tx,f.thread)?!=previous ||
+       first(tx,"SELECT 1 WHERE ?1->>'id'=?2 AND ?1->>'projectId'=?3 AND ?1->>'deletedAt' IS NULL",
+            [previous.clone(),f.thread.clone(),f.project.clone()],"")?!="1" { fail DbError { code:19 } }
+    let now = worker_now(tx)?
+    let id = std.Uuid.v4()?.text()
+    let cmd = first(tx,"SELECT json_object('threadId',?,'commandId',?)",[f.thread.clone(),"tot:links:$id"],"")?
+    let data = first(tx,"SELECT json_set(?,'$.updatedAt',?)",[next.clone(),now.clone()],"")?
+    let _ = emit_thread(tx,std.json.decode<std.json.Value>(cmd)?,
+        if pulls { "thread.pull-request-synced" } else { "thread.metadata-updated" },data,
+        scalar(tx,"SELECT ?->>'providerInstanceId'",previous,"")?,"",now)?
+}
+
+priv fn forge_linked_issues(tx: Tx, f: ForgeScope) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object('threadId',?1,'issues',json_group_array(json(value) ORDER BY key))
+        FROM json_each(?2,'$.issues') WHERE value->>'host'=?3 AND lower(value->>'repository')=lower(?4)"#,
+        [f.thread.clone(),thread_record(tx,f.thread)?,f.domain.clone(),f.repo.clone()],"")?
+}
+
+priv fn forge_issue_link(tx: Tx, f: ForgeScope, n: str, issue: str, remove: bool) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let previous = thread_record(tx,f.thread)?
+    let prior = first(tx,r#"SELECT value FROM json_each(?1,'$.issues') WHERE value->>'host'=?2
+        AND lower(value->>'repository')=lower(?3) AND value->>'number'=CAST(?4 AS INTEGER)"#,
+        [previous.clone(),f.domain.clone(),f.repo.clone(),n.clone()],"")?
+    if remove && prior=="" { return r#"{"removed":false}"# }
+    let others = first(tx,r#"SELECT json_group_array(json(value) ORDER BY key) FROM json_each(?1,'$.issues')
+        WHERE value IS NOT ?2"#,[previous.clone(),prior.clone()],"[]")?
+    let result = ""
+    if !remove {
+        if !forge_valid_item(f,"issues",std.json.decode<std.json.Value>(issue)?,n) { fail DbError { code:19 } }
+        let link = first(tx,r#"SELECT json_object('host',?1,'repository',?2,'number',?3->>'number','url',?3->>'url',
+            'title',substr(?3->>'title',1,1024),'key',?2||'#'||(?3->>'number'),'state',lower(?3->>'state'),
+            'linkedAt',coalesce(?4->>'linkedAt',?5))"#,
+            [f.domain.clone(),f.repo.clone(),issue.clone(),if prior=="" { "{}" } else { prior.clone() },worker_now(tx)?],"")?
+        if prior!=link { others = first(tx,"SELECT json_insert(?,'$[#]',json(?))",[others,link.clone()],"")? }
+        result = first(tx,"SELECT json_object('threadId',?,'issue',json(?),'linked',json('true'))",[f.thread.clone(),link.clone()],"")?
+        if prior==link { return result }
+    } else { result = r#"{"removed":true}"# }
+    let next = first(tx,"SELECT json_set(?,'$.issues',json(?))",[previous.clone(),others],"")?
+    forge_save_links(tx,f,previous,next,false)?
+    result
+}
+
+// A verified branch can also surface a PR without an explicit link. Keep the
+// per-thread suppression across refreshes without hiding the PR from Review
+// or changing the ownership of any other checkout.
+priv fn forge_linked_pulls(tx: Tx, f: ForgeScope) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH saved AS (
+        SELECT lower(?2||'/'||?3||'#'||(value->>'number')) k,value v FROM json_each(?1,'$.pullRequests')
+        WHERE value->>'host'=?2 AND lower(value->>'repository')=lower(?3)
+          AND coalesce(value->>'source','')!='stack-dismissed'),
+        recent AS (
+          SELECT key k,data d,observed FROM tot_review_pulls WHERE project_id=?4 AND data->>'$.ref.host'=?2
+            AND lower(data->>'$.ref.repository')=lower(?3)
+            AND key=lower(?2||'/'||?3||'#'||(data->>'$.ref.number'))),
+        all_links AS (
+          SELECT s.k k,CASE WHEN r.observed>coalesce(s.v->>'observedAt',0) AND r.d->>'state' IN ('open','closed','merged')
+              THEN json_set(s.v,'$.snapshot',json(r.d),'$.observedAt',r.observed) ELSE s.v END item
+            FROM saved s LEFT JOIN recent r USING(k)
+          UNION ALL SELECT k,json_object('host',?2,'repository',?3,'number',d->>'$.ref.number','url',d->>'url',
+                'source','branch','snapshot',json(d),'observedAt',observed)
+            FROM recent WHERE ?1->>'worktreePath' IS NOT NULL AND ?1->>'branch'=d->>'headBranch'
+              AND k NOT IN (SELECT k FROM saved) AND k NOT IN (SELECT value FROM json_each(?1,'$.dismissedPullRequests')))
+        SELECT json_object('threadId',?1->>'id','pullRequests',json_group_array(json_set(item,'$.key',k)
+            ORDER BY item->>'number' DESC)) FROM all_links"#,
+        [thread_record(tx,f.thread)?,f.domain.clone(),f.repo.clone(),f.project.clone()],"")?
+}
+
+priv fn forge_link_pull(tx: Tx, f: ForgeScope, n: str, pull: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !forge_valid_item(f,"pull",std.json.decode<std.json.Value>(pull)?,n) { fail DbError { code:19 } }
+    let previous = thread_record(tx,f.thread)?
+    let key = forge_key(f,n)
+    let old = first(tx,r#"SELECT value FROM json_each(?1,'$.pullRequests') WHERE lower((value->>'host')||'/'||
+        (value->>'repository')||'#'||(value->>'number'))=?2"#,[previous.clone(),key.clone()],"{}")?
+    let link = first(tx,r#"SELECT json_set(?1,'$.host',?2,'$.repository',?3,'$.number',?4->>'number',
+        '$.source','explicit','$.url',?4->>'url','$.linkedAt',coalesce(?1->>'linkedAt',?5),
+        '$.snapshot',json_object('title',substr(?4->>'title',1,1024),'state',lower(?4->>'state'),
+            'headSha',?4->>'headRefOid','baseSha',?4->>'baseRefOid','headBranch',?4->>'headRefName',
+            'baseBranch',?4->>'baseRefName','isDraft',json(coalesce(?4->'isDraft','false'))))"#,
+        [old.clone(),f.domain.clone(),f.repo.clone(),pull.clone(),worker_now(tx)?],"")?
+    if link!=old {
+        let next = first(tx,r#"SELECT json_set(?1,'$.pullRequests',json_insert(
+            (SELECT json_group_array(json(value) ORDER BY key) FROM json_each(?1,'$.pullRequests') WHERE value IS NOT ?2),
+            '$[#]',json_set(?3,'$.observedAt',CAST(unixepoch('now','subsec')*1000 AS INTEGER))),
+            '$.dismissedPullRequests',json((SELECT json_group_array(value) FROM json_each(?1,'$.dismissedPullRequests')
+                WHERE value!=?4)))"#,[previous.clone(),old,link.clone(),key],"")?
+        forge_save_links(tx,f,previous,next,true)?
+    }
+    first(tx,"SELECT json_object('threadId',?,'linked',json('true'),'pullRequest',json(?))",[f.thread.clone(),link],"")?
+}
+
+priv fn forge_unlink_pulls(tx: Tx, f: ForgeScope, n: str, states: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let previous = thread_record(tx,f.thread)?
+    let selected = first(tx,r#"SELECT json_group_array(value->>'key') FROM json_each(?1,'$.pullRequests')
+        WHERE (?2!='' AND value->>'number'=CAST(?2 AS INTEGER)) OR (?2='' AND lower(value->>'$.snapshot.state')
+          IN (SELECT value FROM json_each(?3)))"#,[forge_linked_pulls(tx,f)?,n.clone(),states.clone()],"[]")?
+    if selected!="[]" {
+        let next = first(tx,r#"SELECT json_set(?1,'$.pullRequests',json((SELECT json_group_array(json(value) ORDER BY key)
+            FROM json_each(?1,'$.pullRequests') WHERE coalesce(lower((value->>'host')||'/'||(value->>'repository')||'#'||
+                (value->>'number')),'') NOT IN (SELECT value FROM json_each(?2)))),
+            '$.dismissedPullRequests',json((SELECT json_group_array(value) FROM (
+              SELECT value FROM json_each(?1,'$.dismissedPullRequests') UNION SELECT value FROM json_each(?2)))))"#,
+            [previous.clone(),selected.clone()],"")?
+        forge_save_links(tx,f,previous,next,true)?
+    }
+    first(tx,"SELECT json_object('threadId',?1,'removed',json_array_length(?2),'keys',json(?2))",
+        [f.thread.clone(),selected],"")?
+}
