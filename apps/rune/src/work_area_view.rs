@@ -430,7 +430,8 @@ fn top_tab_bar<S: 'static>(
                 if let Some(page) = pages.get(p) {
                     strip = strip.child(strip_tab(
                         format!("work-area-page-{}", page.id),
-                        &if b.office_tab == Some(page.id) { page.title.rsplit_once(" · ").map(|(name,_)| name.to_owned()).unwrap_or_else(|| "Document".into()) } else { page.label() },
+                        &if b.recording_tab(page.id) { format!("● Recording · {}", page.label()) }
+                        else if b.office_tab == Some(page.id) { page.title.rsplit_once(" · ").map(|(name,_)| name.to_owned()).unwrap_or_else(|| "Document".into()) } else { page.label() },
                         &browser::GLOBE,
                         live.iter().find(|item| item.project.is_some() && page.url.strip_prefix(item.url.trim_end_matches('/'))
                             .is_some_and(|tail| tail.is_empty() || tail.starts_with(['/', '?', '#']))),

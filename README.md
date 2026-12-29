@@ -36,7 +36,7 @@ When you’re ready, ask Tot to open a PR in each repository. You can review the
 Tot has a native [Rune desktop](apps/rune) and a single [Blood host](backend/blood). The host keeps your conversations, project history and settings together in `tot.db`. It runs your tools and coordinates agents. You choose where it runs.
 
 - **Use the coding agents you already have.** Sign in to a supported provider such as Codex or Claude Code on the host. Your provider processes the prompts and context you send it.
-- **Keep your workflow.** Work with local repositories, project instructions and [skills](docs/shared-skills.md). Inspect files, diffs and terminals from the desktop.
+- **Keep your workflow.** Work with local repositories, project instructions and [skills](docs/shared-skills.md). Inspect files, diffs and terminals from the desktop. Ask Tot to [track issues, guide a review or record a browser preview](docs/project-tools.md).
 - **Pick up on another machine.** Connect your Mac to a Linux host over a [private network](docs/private-network.md). The same projects, conversations and running work follow you.
 
 ## Get started

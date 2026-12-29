@@ -2,6 +2,7 @@
 //! script world, never remote source, CDP commands, or credentials.
 use serde_json::{Map, Value, json};
 
+#[derive(Clone)]
 pub(crate) struct PageAction { kind: &'static str, input: Value, scope: Option<uuid::Uuid> }
 impl PageAction {
     #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
@@ -10,6 +11,7 @@ impl PageAction {
     }
     pub(crate) fn decode(kind: &str, input: &Map<String, Value>) -> Option<Self> {
         let (kind, fields): (&'static str, &[&str]) = match kind {
+            "set_appearance" => ("set_appearance", &["colorScheme"]),
             "snapshot" => ("snapshot", &["includeImage", "confirm"]),
             "wait_for" => ("wait_for", &["locator", "selector", "text", "urlIncludes", "timeoutMs"]),
             "click" => ("click", &["locator", "selector", "x", "y", "button", "clickCount"]),
@@ -46,9 +48,12 @@ impl PageAction {
             return None;
         }
         let valid = match kind {
+            "set_appearance" => input.get("colorScheme").is_some_and(|v| matches!(v.as_str(), Some("system" | "dark" | "light"))),
             "snapshot" => input.get("includeImage").is_none_or(Value::is_boolean),
             "wait_for" => (locator.is_some() || input.contains_key("text") || input.contains_key("urlIncludes"))
-                && optional_string("text", 1024) && optional_string("urlIncludes", 1024),
+                && optional_string("text", 1024) && optional_string("urlIncludes", 1024)
+                && input.get("timeoutMs").is_none_or(|v| v.as_u64().is_some_and(|n| (1..=30000).contains(&n)))
+                && ["text", "urlIncludes"].iter().all(|k| input.get(*k).is_none_or(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))),
             "click" => (point || locator.is_some())
                 && input.get("button").is_none_or(|v| v == "left")
                 && input.get("clickCount").is_none_or(|v| v == 1),
@@ -68,6 +73,10 @@ impl PageAction {
         Some(Self { kind, input: Value::Object(input.clone()), scope: None })
     }
 
+    pub(crate) fn probe_timeout(&mut self, ms: u64) {
+        self.input["timeoutMs"] = json!(ms);
+    }
+
     pub(crate) fn in_scope(mut self, scope: uuid::Uuid) -> Self {
         self.scope = Some(scope);
         self
@@ -78,7 +87,13 @@ impl PageAction {
         (self.kind, self.input, self.scope)
     }
 
+    pub(super) fn appearance(&self) -> Option<super::PageAppearance> {
+        if self.kind != "set_appearance" { return None; }
+        serde_json::from_value(self.input["colorScheme"].clone()).ok()
+    }
+
     pub(super) fn script(&self, url: &str, request: u64) -> String {
+        if let Some(scheme) = self.appearance() { return appearance_script(scheme); }
         // The script itself is compiled in. Serialize data once at the call boundary.
         let data = json!({ "kind": self.kind, "input": self.input, "url": url,
             "scope": self.scope.map(|scope| scope.to_string()), "refPrefix": format!("r{request}x") });
@@ -92,6 +107,10 @@ impl PageAction {
             _ => None,
         }
     }
+}
+
+pub(super) fn appearance_script(scheme: super::PageAppearance) -> String {
+    format!("({})({})", include_str!("preview_appearance.js"), json!(scheme))
 }
 
 fn allows_named_selector(locator: &str) -> bool {

@@ -437,8 +437,7 @@ impl crate::BrowserHost {
                     if t.prompts.agent_driven {
                         // Defense in depth against older engines where `OpenTab` doesn't carry
                         // `agent_driven` yet and a fast 401 on `TID_IO` races `SetAgentDriven`.
-                        t.prompts.agent_auth_required = Some(challenge.origin);
-                        t.prompts.set_blocked_guard_notice(BlockedGuardReason::Action, now);
+                        t.prompts.agent_auth_notice(challenge.origin, now);
                         (Some(challenge.id), true)
                     } else {
                         let cancel = t.prompts.auth_challenge(challenge, now);
@@ -463,8 +462,7 @@ impl crate::BrowserHost {
             }
             EngineMsg::AuthAgentRequired { tab_id, origin } => {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    t.prompts.agent_auth_required = Some(origin);
-                    t.prompts.set_blocked_guard_notice(BlockedGuardReason::Action, now);
+                    t.prompts.agent_auth_notice(origin, now);
                     true
                 } else {
                     false

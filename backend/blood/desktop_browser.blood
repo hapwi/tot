@@ -59,6 +59,12 @@ priv fn desktop_event(host: Tx, channel: str, event: std.json.Value) -> bool nee
         return true
     }
     if thread=="" || tab=="" || channel=="" { return false }
+    if kind=="recording-ended" {
+        // A user can discard the movie locally without giving up control of the tab.
+        run_sql(session_store(host)?,"DELETE FROM desktop_recordings WHERE channel=? AND thread=? AND tab=? AND id=?",
+            [channel.clone(),thread,tab,attr(event,"recordingId")])?
+        return true
+    }
     let owner = scalar(session_store(host)?,"SELECT coalesce(c.channel,'') FROM desktop_tabs t JOIN desktop_clients c ON t.client=c.id WHERE t.tab=?",tab,"")?
     if owner=="" { return kind=="closed" || kind=="detached" || kind=="control-changed" || kind=="attached" }
     if owner!=channel || scalar(session_store(host)?,"SELECT thread FROM desktop_tabs WHERE tab=?",tab,"")?!=thread { return false }

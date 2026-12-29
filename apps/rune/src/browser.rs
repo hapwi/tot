@@ -1035,6 +1035,10 @@ impl Browser {
                 false
             }
             Event::AnnotationImage { request, bytes } => {
+                if request & crate::browser_engine::RECORD_CAPTURE != 0 {
+                    self.finish_recording_frame(request, bytes);
+                    return false;
+                }
                 if request & device::DEVICE_CAPTURE != 0 {
                     self.finish_device_capture(request & !device::DEVICE_CAPTURE, bytes);
                     return false;
@@ -1668,6 +1672,15 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 .child(text(title).font(HEADING).color(c.text).single_line())
         } else if let Some(label) = b.device_control_label() {
             let id = active.map(|t| t.id);
+            let toolbar = if id.is_some_and(|id| b.recording_tab(id)) {
+                toolbar.child(controls::button("browser-stop-recording", "Stop recording", true, c, move |s: &mut S, _| {
+                    let b = get(s);
+                    if id.is_some_and(|id| b.recording_tab(id)) {
+                        b.discard_recording();
+                        b.notice = Some("Recording stopped and discarded.".into());
+                    }
+                }).help("Stop Tot’s recording of this tab and discard the video."))
+            } else { toolbar };
             toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, tx| {
                 let b = get(s);
                 if b.tab().map(|t| t.id) == id && b.device_control_label() == Some(label) {

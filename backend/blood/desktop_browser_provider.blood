@@ -38,19 +38,29 @@ priv fn desktop_start_call(host: Tx, id: str, client: str, thread: str, op: str,
         run_sql(session_store(host)?,"INSERT INTO desktop_outbox SELECT ?,json_object('type','open','threadId',?,'tabId',?,'url',?->>'url')",
             [channel.clone(),thread.clone(),tab.clone(),args.clone()])?
     } else {
+        let recording = if op=="recording_stop" {
+            let run = scalar(host,"SELECT run FROM tot_browser_calls WHERE id=?",id,"")?
+            first(session_store(host)?,"SELECT id FROM desktop_recordings WHERE channel=? AND tab=? AND thread=? AND run=?",
+                [channel.clone(),tab.clone(),thread.clone(),run],"")?
+        } else if op=="recording_start" { id.clone() } else { "" }
+        if op=="recording_stop" && recording=="" { return "" }
         let command = first(session_store(host)?,r#"SELECT json_object('type','manage-tabs','requestId',?1,'localTabId',t.local,
             'binding',json_object('threadId',t.thread,'tabId',t.tab),
             'operation',CASE WHEN ?2='close' THEN 'close' ELSE 'action' END,
             'expectedOwner',json_object('threadId',t.thread,'tabId',t.tab),
             'action',CASE WHEN ?2='request_sign_in' THEN 'status' ELSE ?2 END,
-            'input',json_remove(?3,'$.tabId'))
+            'controlRevision',t.revision,'recordingId',nullif(?7,''),'input',json_remove(?3,'$.tabId'))
             FROM desktop_tabs t JOIN desktop_owned o USING(client,thread,tab)
             WHERE t.client=?4 AND t.thread=?5 AND t.tab=?6 AND t.local IS NOT NULL
               AND (t.control='tot' OR ?2='status')
               AND (?2 NOT IN ('click','scroll') OR o.observed=t.revision)"#,
-            [id.clone(),op.clone(),args.clone(),client.clone(),thread.clone(),tab.clone()],"")?
+            [id.clone(),op.clone(),args.clone(),client.clone(),thread.clone(),tab.clone(),recording.clone()],"")?
         if command=="" { return "" }
-        if op=="click" || op=="navigate" || op=="scroll" {
+        if op=="recording_start" && !desktop_recording_claim(host,id,channel,tab)? { return "" }
+        if op=="recording_stop" && first(session_store(host)?,
+            "UPDATE desktop_recordings SET pending=? WHERE id=? AND pending IS NULL RETURNING id",
+            [id.clone(),recording],"")?=="" { return "" }
+        if op=="click" || op=="navigate" || op=="scroll" || op=="resize" || op=="dialog" || op=="set_appearance" {
             run_sql(session_store(host)?,"UPDATE desktop_owned SET observed=NULL WHERE tab=?",[tab.clone()])?
         }
         run_sql(session_store(host)?,"INSERT INTO desktop_outbox VALUES(?,?)",[channel.clone(),command])?
@@ -104,19 +114,25 @@ priv fn desktop_finish_call(host: Tx, tx: Tx, id: str, client: str, thread: str,
         run_sql(session_store(host)?,"UPDATE desktop_wait SET card=?,reply=NULL WHERE id=?",[card,id.clone()])?
         return "waiting"
     }
-    if attr(data,"browserError")!="" { return "" }
+    if attr(data,"browserError")!="" {
+        if data.get_view("dialog").is_some() || data.get_view("authChallenge").is_some() {
+            return desktop_observation(host,"status",tab,data)?
+        }
+        return ""
+    }
     if op=="snapshot" {
         run_sql(session_store(host)?,"UPDATE desktop_owned SET observed=(SELECT revision FROM desktop_wait WHERE id=?) WHERE tab=?",[id.clone(),tab.clone()])?
     }
-    // Never return the device envelope, cookies, network logs or URL query.
-    let url = attr(data,"url").split("?")[0].split("#")[0].clone()
-    first(host,r#"SELECT json_object('tabId',?1,'url',?2,'loading',?3->'loading'='true',
-        'title',substr(?3->>'title',1,400),'visibleText',substr(?3->>'visibleText',1,24000),
-        'accessibilityTree',substr(?3->>'accessibilityTree',1,24000))"#,
-        [tab,if url.contains("@") { "" } else { url },std.json.encode(data)],"")?
+    if op=="recording_stop" {
+        let recording = first(session_store(host)?,"SELECT id FROM desktop_recordings WHERE thread=? AND run=? AND tab=?",
+            [thread.clone(),run.clone(),tab.clone()],"")?
+        return desktop_recording_file(host,tab,recording,data)?
+    }
+    desktop_observation(host,op,tab,data)?
 }
 
 fn desktop_provider_tick(host: Tx, tx: Tx, now: i64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    desktop_recording_tick(host,tx,now)?
     if first(host,"SELECT 1 FROM tot_browser_calls LIMIT 1",[],"")?=="" &&
         first(session_store(host)?,"SELECT 1 FROM desktop_wait LIMIT 1",[],"")?=="" { return }
     transaction(host.db,true,|mut h: Tx| { desktop_calls(h,tx,now)? })?
@@ -145,11 +161,21 @@ priv fn desktop_calls(host: Tx, tx: Tx, now: i64) needs { SQLite, std.sys.Random
         else if attr(call,"phase")=="queued" { desktop_start_call(host,id,client,thread,op,attr(call,"args"))? }
         else { desktop_finish_call(host,tx,id,client,thread,run,op,now)? }
         if result!="waiting" {
+            if op=="recording_start" && result!="" && scalar(host,"SELECT ?->'recording'",result,"")?=="true" {
+                if first(session_store(host)?,"UPDATE desktop_recordings SET pending=NULL WHERE id=? AND pending=? RETURNING id",
+                    [id.clone(),id.clone()],"")?=="" { result="" }
+            }
             run_sql(host,"UPDATE tot_browser_calls SET result=? WHERE id=?",[if result=="" {"gone"} else {result},id.clone()])?
         }
     }
     let pending = first(host,"SELECT json_group_array(id) FROM tot_browser_calls WHERE result IS NULL",[],"[]")?
     let local = session_store(host)?
+    // Failed, expired or withdrawn start/stop requests must release their desktop.
+    let abandoned = first(local,"SELECT json_group_array(id) FROM desktop_recordings WHERE pending IS NOT NULL AND pending NOT IN (SELECT value FROM json_each(?))",
+        [pending.clone()],"[]")?
+    if abandoned!="[]" {
+        for recording in std.json.decode<Vec<str>>(abandoned)? { desktop_recording_cancel(local,recording)? }
+    }
     run_sql(local,r#"DELETE FROM desktop_outbox WHERE coalesce(body->>'requestId',body->>'tabId') IN
         (SELECT id FROM desktop_wait WHERE id NOT IN (SELECT value FROM json_each(?)))"#,[pending.clone()])?
     run_sql(local,r#"UPDATE desktop_signins SET status='unavailable' WHERE status IN ('pending','opening') AND id IN

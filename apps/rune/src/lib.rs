@@ -3238,6 +3238,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && matches!(&s.page, Page::Project(id) if s.catalog.project_bots.iter().any(|bot|
             &bot.id == id && s.work_area_state.inset_pull_project().is_some_and(|(_, project)|
                 bot.project_id.as_deref() == Some(project.project_id.as_str()))));
+    if let Some(d) = s.browser.device_wake() {
+        next_wake = next_wake.min(d);
+    }
     if let Some(d) = s.work_area_state.refresh_visible_pulls(inset_seen, project, wall_now) {
         next_wake = next_wake.min(d);
     }

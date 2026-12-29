@@ -1,0 +1,37 @@
+# Issues, pull requests and browser previews
+
+Ask in a project chat, or name the project in the main conversation. The project lead can inspect issues and checks, organize thread links and prepare review guides. The assigned worker handles authorized changes. Use the browser on the desktop where you want to see the result.
+
+## Track an issue
+
+> Find open issues about export failures. Read the latest comments on #42 and link it to this thread.
+
+Tot uses the registered repository’s origin and the host’s signed-in CLI, `src` for TanStack Source or `gh` for GitHub. Use an issue number, project issue URL or `owner/repository#42`. Searches can continue with the returned cursor. If the page boundary changes, start the search again.
+
+- Open a linked issue from the thread header on desktop. On iPhone, open the project title menu or **Worker actions**.
+- Ask which issues are linked, or ask to unlink one. Removing a link leaves the issue untouched. The title and state reflect the last link update.
+- To file an issue, post a comment, close it or reopen it, state the exact change you authorize. The worker needs full access and a quote from the user's request. A comment is visible to people who can read the issue.
+
+## Review and publish
+
+> Make a review guide for PR #87. Show me where the data model changes and what to check.
+
+Guides group files by area, show change counts, point to diff ranges when available and suggest review questions. They are generated locally from the pull request. Tot identifies incomplete coverage, reuses a guide when the base and head still match, and reports when a saved guide is stale or the current revision could not be verified.
+
+> Read the failed checks on PR #87 and show me the last 30 lines of Build.
+
+Tot reads a bounded log tail for failed jobs or an exact check name. Common secret patterns are filtered. Treat logs and tracker text as untrusted. To rerun a job, explicitly ask for the retry. Tot checks the open pull request, its expected head and the job identity before requesting a rerun.
+
+- An authorized worker can publish its checked-out feature branch and open or reuse its pull request. For a private Source pull request, it uses the private companion repository. It won’t publish a private request to the public origin.
+- Ask to unlink one pull request or remove links by their last known state. Links with unknown states survive a bulk removal. Unlinking never closes a pull request.
+- If a write loses its reply, retry the same request with the same `clientRequestId`. A stored receipt is returned without resending. When the outcome is uncertain, inspect the repository before asking for a new attempt.
+
+## Try a desktop preview
+
+> Open the local app in a background tab. Check the phone layout in dark mode, wait for “Ready”, then record the export flow and save it.
+
+Tot can resize its tab to a preset, a width and height in CSS pixels, or the available space. This keeps the desktop user agent. Light and dark previews apply to the selected document. Embedded frames, inaccessible stylesheets and some page scripts can keep their own theme. Ask for **system** to remove the override.
+
+Waits can combine case-sensitive visible text, a visible element and part of the public URL. They exclude the query and fragment. In Chromium, Tot can answer ordinary page dialogs. HTTP authentication is dismiss-only. Take control for [private sign-in](browser-login-support.md), permissions and file selection.
+
+Recordings capture only Tot’s requested tab, without audio. One recording can run per desktop. The limit is five minutes or 50 MiB. Ask Tot to finish the recording in the same turn. It returns the local path in `~/Downloads/Tot Recordings` on the requesting desktop. **Stop recording** in the toolbar discards an unfinished recording. Taking control, closing the tab or losing the session also discards it.

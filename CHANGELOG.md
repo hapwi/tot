@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Ask a project lead to find issues, keep issue and pull request links with a thread, or prepare a review guide for the current changes. Authorized workers can create, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs.
-
+- Ask a project lead to find issues, manage thread links or prepare a review guide for a pull request. Open linked issues from the thread on desktop or iPhone.
+- Authorized workers can file, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs on the current revision.
+- Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.

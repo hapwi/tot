@@ -353,6 +353,17 @@ fn sites() -> String {
                         <label for="password">Password</label>
                         <input id="password" name="password" type="password" autocomplete="current-password">
                         <button>Sign in</button></form>"#.into(),
+                    "/preview" => r#"<title>Preview fixture</title>
+                        <script>
+                        window.systemDark = matchMedia("(prefers-color-scheme: dark)");
+                        window.systemDark.onchange = e => window.lastDark = e.matches;
+                        </script>
+                        <style>body { background: gold }
+                        @media (prefers-color-scheme: dark) { body { background: black } }
+                        @media (prefers-color-scheme: light) { body { background: white } }</style>
+                        <button id="change" onclick="document.body.style.background='purple';setTimeout(()=>document.querySelector('p').textContent='Updated page',200)">Change</button>
+                        <button id="ask" onclick="document.title=prompt('Fixture detail','secret')??'Dismissed'">Ask</button>
+                        <p>Initial page</p>"#.into(),
                     "/agent" => r#"<title>Agent fixture</title>
                         <button id="background" onclick="document.title='Worked in background'">Background</button>
                         <button id="question" onclick="document.title=confirm('Fixture detail')?'Approved':'Declined'">Ask</button>
@@ -771,5 +782,137 @@ fn browser_inline_workflow() {
         true
     );
     assert!(!rt.state.tab().unwrap().shareable());
+    rt.state.send(Cmd::Shutdown);
+}
+
+#[test]
+#[ignore = "real Chromium preview actions on two disposable tabs"]
+fn browser_preview_controls_workflow() {
+    use serde_json::{Value, json};
+    let site = sites();
+    let mut rt = surface(&format!("{site}/"));
+    ready(&mut rt, "Ready");
+    let scheme = "matchMedia('(prefers-color-scheme: dark)').matches";
+    let original = evaluate(&mut rt, scheme);
+    let (session, outgoing) = device_channel::Session::fixture();
+    let receive = |rt: &mut Surface| -> Value {
+        let start = Instant::now();
+        loop {
+            tick(rt);
+            if let Ok(message) = outgoing.try_recv() {
+                return serde_json::from_str(&message).unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(12), "preview action got no response");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    rt.state.device_command(&session, &json!({"type":"open", "threadId":"thread","tabId":"preview",
+        "url":format!("{site}/preview")}),true);
+    let attached = receive(&mut rt);
+    assert_eq!(attached["type"], "attached");
+    let ticket = uuid::Uuid::new_v4().to_string();
+    let action = |rt: &mut Surface, name: &str, input: Value| -> Value {
+        rt.state.device_command(&session, &json!({"type":"manage-tabs","operation":"action","action":name,
+            "localTabId":attached["localTabId"],"binding":{"threadId":"thread","tabId":"preview"},
+            "recordingId":ticket,"controlRevision":0,"requestId":name,"input":input}),true);
+        let reply = receive(rt);
+        assert_eq!(reply["requestId"], name, "{reply}");
+        reply["result"].clone()
+    };
+    wait(&mut rt, "background preview", |rt| rt.state.tabs[1].committed && !rt.state.tabs[1].loading);
+    let sized = action(&mut rt,"resize",json!({"mode":"preset","preset":"iphone-12-pro"}));
+    assert_eq!(sized["data"]["viewport"],json!({"width":390,"height":844}),"{sized}");
+    let screen = action(&mut rt,"snapshot",json!({}));
+    assert_eq!(screen["data"]["layoutViewport"]["widthCssPx"],390,"{screen}");
+    let response = action(&mut rt,"set_appearance",json!({"colorScheme":"light"}));
+    assert_eq!(response["data"]["colorScheme"], "light", "{response}");
+    assert_eq!(rt.state.active, 0);
+    assert_eq!(evaluate(&mut rt, scheme), original);
+    rt.state.select(1);
+    ready(&mut rt, "Preview fixture");
+    assert_eq!(evaluate(&mut rt, "innerWidth"),390);
+    assert_eq!(evaluate(&mut rt, scheme),false);
+    assert_eq!(evaluate(&mut rt, "systemDark.matches"), false);
+    assert_eq!(evaluate(&mut rt,"getComputedStyle(document.body).backgroundColor"),"rgb(255, 255, 255)");
+    assert_eq!(action(&mut rt,"set_appearance",json!({"colorScheme":"dark"}))["data"]["colorScheme"],"dark");
+    assert_eq!(evaluate(&mut rt, scheme),true);
+    assert_eq!(evaluate(&mut rt, "systemDark.matches && lastDark"), true);
+    assert_eq!(evaluate(&mut rt,"getComputedStyle(document.body).backgroundColor"),"rgb(0, 0, 0)");
+    assert_eq!(action(&mut rt,"set_appearance",json!({"colorScheme":"system"}))["data"]["colorScheme"],"system");
+    assert_eq!(evaluate(&mut rt, scheme),original);
+    assert_eq!(evaluate(&mut rt, "systemDark.matches"), original);
+    let recording = action(&mut rt,"recording_start",json!({}));
+    assert_eq!(recording["data"]["recording"],true,"{recording}");
+    assert_eq!(recording["data"]["maxSizeBytes"], 50 * 1024 * 1024);
+    assert!(rect(&rt, "browser-stop-recording").is_some());
+    assert_eq!(action(&mut rt,"click",json!({"selector":"#change"}))["status"],"acted");
+    let waited = action(&mut rt,"wait_for",json!({"selector":"p","urlIncludes":"/preview","text":"Updated","timeoutMs":3000}));
+    assert_eq!(waited["data"]["matched"],true,"{waited}");
+    let timeout = action(&mut rt,"wait_for",json!({"text":"updated","timeoutMs":350}));
+    assert_eq!(timeout["data"]["timedOut"],true,"{timeout}");
+    let mismatch = action(&mut rt,"wait_for",json!({"text":"Updated","selector":"#absent","timeoutMs":400}));
+    assert_eq!(mismatch["data"]["matched"],false,"{mismatch}");
+    let saved = action(&mut rt,"recording_stop",json!({}));
+    let video = &saved["data"];
+    assert_eq!(video["id"],ticket,"{saved}");
+    assert!(video["frames"].as_u64().unwrap() >= 2, "{video}");
+    let path = video["path"].as_str().unwrap();
+    let metadata = std::fs::metadata(path).unwrap();
+    assert_eq!(metadata.len(), video["sizeBytes"].as_u64().unwrap());
+    assert!(metadata.len() <= 50 * 1024 * 1024);
+    assert!(std::path::Path::new(path).starts_with(crate::development_directory().unwrap()));
+    eprintln!("movie {video}");
+    assert_eq!(action(&mut rt,"resize",json!({"mode":"freeform","width":1024,"height":768}))["data"]["viewport"]["width"],1024);
+    settle(&mut rt);
+    assert_eq!(evaluate(&mut rt, "innerWidth"),1024);
+    assert_eq!(action(&mut rt,"resize",json!({"mode":"fill"}))["status"],"acted");
+    action(&mut rt,"click",json!({"selector":"#ask"}));
+    wait(&mut rt,"armed dialog",|rt| rt.state.engine.as_ref().unwrap().chromium.as_ref().unwrap()
+        .prompt(rt.state.tabs[1].id).is_some_and(|p| p.armed));
+    let question = action(&mut rt,"status",json!({}));
+    let dialog = &question["data"]["dialog"];
+    assert_eq!(dialog["kind"],"prompt","{question}");
+    assert!(!question.to_string().contains("secret") && !question.to_string().contains("Fixture detail"));
+    assert_eq!(action(&mut rt,"dialog",json!({"dialogId":"old","accept":true}))["error"],"changed");
+    let answer = json!({"dialogId":dialog["dialogId"],"accept":true,"promptText":"Answered"});
+    assert_eq!(action(&mut rt,"dialog",answer.clone())["data"]["answered"],true);
+    ready(&mut rt, "Answered");
+    assert_eq!(action(&mut rt,"dialog",answer)["error"],"changed");
+    assert_eq!(action(&mut rt,"recording_start",json!({}))["data"]["recording"],true);
+    click(&mut rt, "browser-stop-recording");
+    let ended = receive(&mut rt);
+    assert_eq!(ended, json!({"type":"recording-ended","threadId":"thread","tabId":"preview","recordingId":ticket}));
+    assert!(!rt.state.recording_tab(rt.state.tabs[1].id));
+    assert_eq!(action(&mut rt,"recording_stop",json!({}))["error"],"missing-recording");
+    assert_eq!(action(&mut rt,"recording_start",json!({}))["data"]["recording"],true);
+    click(&mut rt, "browser-device-control");
+    tick(&mut rt);
+    assert!(!rt.state.recording_tab(rt.state.tabs[1].id));
+    assert_eq!(action(&mut rt,"recording_stop",json!({}))["error"],"changed");
+    assert_eq!(std::fs::metadata(path).unwrap().len(), metadata.len());
+
+    // A managed HTTP challenge can only be dismissed, even with the right ID.
+    rt.state.device_command(&session, &json!({"type":"open", "threadId":"thread","tabId":"auth",
+        "url":format!("{site}/cancel")}),true);
+    let auth = receive(&mut rt);
+    assert_eq!(auth["type"], "attached");
+    let challenge = |rt: &mut Surface, op: &str, input: Value| -> Value {
+        rt.state.device_command(&session, &json!({"type":"manage-tabs","operation":"action","action":op,
+            "localTabId":auth["localTabId"],"binding":{"threadId":"thread","tabId":"auth"},
+            "controlRevision":0,"requestId":op,"input":input}),true);
+        receive(rt)["result"].clone()
+    };
+    wait(&mut rt, "managed sign-in notice", |rt| rt.state.engine.as_ref().unwrap().chromium.as_ref().unwrap()
+        .prompt(rt.state.tabs[2].id).is_some_and(|p| p.armed));
+    let status = challenge(&mut rt, "status", json!({}));
+    let notice = &status["data"]["authChallenge"];
+    assert_eq!(notice["dismissOnly"], true, "{status}");
+    assert!(!status.to_string().contains("Test fixture"));
+    let auth_id = &notice["authChallengeId"];
+    assert_eq!(challenge(&mut rt, "dialog", json!({"authChallengeId":auth_id, "accept":true}))["error"],"changed");
+    assert_eq!(challenge(&mut rt, "dialog", json!({"authChallengeId":"stale", "accept":false}))["error"],"changed");
+    let dismissed = challenge(&mut rt, "dialog", json!({"authChallengeId":auth_id, "accept":false}));
+    assert_eq!(dismissed["data"]["answered"],true, "{dismissed}");
+    assert!(challenge(&mut rt, "status", json!({}))["data"]["authChallenge"].is_null());
     rt.state.send(Cmd::Shutdown);
 }

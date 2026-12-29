@@ -118,7 +118,7 @@
             const target = input.locator || input.selector ? lookup() : null;
             return done({ matched: (!(input.locator || input.selector) || visible(target)) &&
                 (!input.text || visibleText(16_000).includes(input.text)) &&
-                (!input.urlIncludes || location.href.includes(input.urlIncludes)) });
+                (!input.urlIncludes || location.href.split(/[?#]/, 1)[0].includes(input.urlIncludes)) });
         }
         const el = lookup();
         if (kind === "scroll") {

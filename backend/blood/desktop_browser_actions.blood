@@ -1,0 +1,91 @@
+namespace tot
+
+// Only return the fields owned by this action. Dialog text, default values,
+// HTTP challenges, URL queries and arbitrary fields never reach providers.
+priv fn desktop_observation(host: Tx, op: str, tab: str, data: std.json.Value) -> str
+    needs { SQLite } fails { DbError } {
+    let url = attr(data,"url").split("?")[0].split("#")[0].clone()
+    first(host,r#"SELECT json_patch(json_object('tabId',?1,'url',?2,'loading',json(CASE WHEN ?3->'loading'='true' THEN 'true' ELSE 'false' END),
+        'title',substr(?3->>'title',1,400)),json_object(
+        'visibleText',CASE WHEN ?4='snapshot' THEN substr(?3->>'visibleText',1,24000) END,
+        'accessibilityTree',CASE WHEN ?4='snapshot' THEN substr(?3->>'accessibilityTree',1,24000) END,
+        'matched',json(CASE WHEN ?4='wait_for' THEN ?3->'matched' END),
+        'timedOut',json(CASE WHEN ?4='wait_for' THEN ?3->'timedOut' END),
+        'answered',json(CASE WHEN ?4='dialog' THEN ?3->'answered' END),
+        'viewport',json(CASE WHEN ?4 IN ('resize','status') AND ?3->>'$.viewport.width' BETWEEN 1 AND 3840 AND ?3->>'$.viewport.height' BETWEEN 1 AND 3840
+            THEN json_object('width',?3->>'$.viewport.width','height',?3->>'$.viewport.height') END),
+        'colorScheme',CASE WHEN ?4 IN ('set_appearance','status') AND ?3->>'colorScheme' IN ('light','dark','system') THEN ?3->>'colorScheme' END,
+        'partial',json(CASE WHEN ?4='set_appearance' AND ?3->'partial'='true' THEN 'true' END),
+        'recording',json(CASE WHEN ?4 IN ('status','recording_start') AND ?3->'recording' IN ('true','false') THEN ?3->'recording' END),
+        'maxSizeBytes',CASE WHEN ?4='recording_start' THEN 52428800 END,
+        'startedAt',CASE WHEN ?4 IN ('status','recording_start') AND ?3->'recording'='true' THEN substr(?3->>'startedAt',1,40) END,
+        'dialog',json(CASE WHEN ?4='status' AND ?3->>'$.dialog.kind' IN ('alert','confirm','prompt','leave')
+            AND length(?3->>'$.dialog.dialogId') BETWEEN 1 AND 64 THEN json_object('dialogId',?3->>'$.dialog.dialogId',
+            'kind',?3->>'$.dialog.kind','ready',json(CASE WHEN ?3->'$.dialog.ready'='true' THEN 'true' ELSE 'false' END)) END),
+        'authChallenge',json(CASE WHEN ?4='status' AND length(?3->>'$.authChallenge.authChallengeId') BETWEEN 1 AND 64 THEN
+            json_object('authChallengeId',?3->>'$.authChallenge.authChallengeId','dismissOnly',json('true'),
+                'ready',json(CASE WHEN ?3->'$.authChallenge.ready'='true' THEN 'true' ELSE 'false' END)) END)))
+        WHERE CASE ?4 WHEN 'dialog' THEN ?3->'answered'='true'
+            WHEN 'wait_for' THEN ?3->'matched' IN ('true','false') AND ?3->'timedOut' IN ('true','false')
+            WHEN 'resize' THEN ?3->>'$.viewport.width' BETWEEN 1 AND 3840 AND ?3->>'$.viewport.height' BETWEEN 1 AND 3840
+            WHEN 'set_appearance' THEN ?3->>'colorScheme' IN ('light','dark','system')
+            WHEN 'recording_start' THEN ?3->'recording'='true' ELSE 1 END"#,
+        [tab.clone(),if url.contains("@") { "" } else { url },std.json.encode(data),op.clone()],"")?
+}
+
+// Bind one recorder per desktop to a live run and control revision. The
+// renderer holds the frames. The host only receives the final file receipt.
+priv fn desktop_recording_claim(host: Tx, id: str, channel: str, tab: str) -> bool needs { SQLite } fails { DbError } {
+    let call = scalar(host,"SELECT json_object('work',work,'run',run) FROM tot_browser_calls WHERE id=?",id,"")?
+    if call=="" { return false }
+    first(session_store(host)?,r#"INSERT OR IGNORE INTO desktop_recordings
+        SELECT ?1,?2,tab,thread,revision,?3->>'work',?3->>'run',unixepoch('now','subsec')*1000+315000,0,?1
+        FROM desktop_tabs WHERE tab=?4 AND control='tot' RETURNING id"#,[id.clone(),channel.clone(),call,tab.clone()],"")?==id
+}
+
+priv fn desktop_recording_cancel(local: Tx, id: str) needs { SQLite } fails { DbError } {
+    run_sql(local,r#"INSERT INTO desktop_outbox SELECT channel,json_object('type','cancel-recording','recordingId',id,
+        'tabId',tab,'threadId',thread) FROM desktop_recordings WHERE id=?"#,[id.clone()])?
+    run_sql(local,"DELETE FROM desktop_recordings WHERE id=?",[id.clone()])?
+}
+
+priv fn desktop_recording_tick(host: Tx, tx: Tx, now: i64) needs { SQLite } fails { DbError, std.json.Bad } {
+    let local = session_store(host)?
+    let rows = statement(local,r#"SELECT r.id,r.thread,r.run,r.work,coalesce(c.id,'') FROM desktop_recordings r
+        LEFT JOIN desktop_tabs t ON t.tab=r.tab AND t.thread=r.thread AND t.control='tot' AND t.revision=r.revision
+        LEFT JOIN desktop_clients c ON c.channel=r.channel AND c.id=t.client AND r.expires>?1
+        WHERE r.check_at<=?1 OR r.check_at>?1+500"#,["$now"])?
+    let cancel: Vec<str> = []
+    let checked = false
+    {
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            checked=true
+            let work = column(rows,3)?
+            let run = column(rows,2)?
+            let client = column(rows,4)?
+            if client=="" || held(host,work)? || marked(host,"stop:$work")? || marked(host,"stopped-run:$run")? ||
+                !desktop_run_live(tx,column(rows,1)?,run)? || desktop_owner(host,work)?!=client {
+                cancel.push(column(rows,0)?)
+            }
+        }
+    }
+    if checked { run_sql(local,"UPDATE desktop_recordings SET check_at=?",["${now+500}"])? }
+    for id in cancel { desktop_recording_cancel(local,id)? }
+}
+
+priv fn desktop_recording_file(host: Tx, tab: str, id: str, data: std.json.Value) -> str
+    needs { SQLite } fails { DbError } {
+    let path = attr(data,"path")
+    if id=="" || id!=attr(data,"id") || !path.starts_with("/") || !path.ends_with("/Tot Recordings/$id.mov") ||
+       path.len()>4096 || path.contains("/../") || path.contains("\n") || path.contains("\r") || path.contains("\0") { return "" }
+    let result = first(host,r#"SELECT json_object('tabId',?1,'recording',json('false'),'id',?2->>'id',
+        'path',?2->>'path','location','requesting-desktop','mimeType','video/quicktime','sizeBytes',?2->>'sizeBytes',
+        'createdAt',substr(?2->>'createdAt',1,40),'durationMs',?2->>'durationMs','frames',?2->>'frames',
+        'truncated',json(CASE WHEN ?2->'truncated'='true' THEN 'true' ELSE 'false' END))
+        WHERE ?2->>'mimeType'='video/quicktime' AND ?2->>'sizeBytes' BETWEEN 1 AND 52428800
+          AND ?2->>'durationMs' BETWEEN 1 AND 300000 AND ?2->>'frames' BETWEEN 1 AND 3000"#,
+        [tab.clone(),std.json.encode(data)],"")?
+    if result!="" { run_sql(session_store(host)?,"DELETE FROM desktop_recordings WHERE id=?",[id.clone()])? }
+    result
+}

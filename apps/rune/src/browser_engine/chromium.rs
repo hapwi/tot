@@ -36,6 +36,7 @@ struct Tab {
     // all the mouse moves a single Browse click generates.
     guard: Arc<Mutex<Option<DeviceCommandGuard>>>,
     action: tokio::sync::Mutex<()>,
+    appearance: Mutex<Option<(super::PageAppearance, Arc<std::sync::atomic::AtomicBool>)>>,
     url: Mutex<String>,
     native: u64,
     waking: tokio::sync::watch::Sender<bool>,
@@ -96,6 +97,7 @@ use std::{
 
 enum Reply {
     Agent(TabId, Value),
+    Appearance(TabId, u64, String, super::PageAppearance, DeviceCommandGuard),
     Capture(TabId, String, Option<u64>),
     Video(TabId),
     StoreClick(TabId, String, Instant),
@@ -162,6 +164,7 @@ pub(crate) struct Engine {
     state: RefCell<State>,
     runtime: tokio::runtime::Runtime,
     shown: Cell<Option<TabId>>,
+    recording: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
     prompt_deadline: Cell<Option<rune::time::Instant>>,
     frame_wake: std::cell::OnceCell<rune::Waker>,
@@ -246,6 +249,7 @@ impl Engine {
             tx,
             runtime,
             shown: Cell::new(None),
+            recording: Cell::new(None),
             floating: Cell::new(None),
             prompt_deadline: Default::default(),
             frame_wake: Default::default(),
@@ -376,6 +380,7 @@ impl Engine {
                 url: Mutex::new(url),
                 state: Default::default(),
                 action: Default::default(),
+                appearance: Default::default(),
             }),
         );
     }
@@ -472,6 +477,15 @@ impl Engine {
         }
     }
 
+    pub(crate) fn set_recording(&self, id: TabId, active: bool) {
+        self.recording.set(active.then_some(id));
+        let mut s = self.state.borrow_mut();
+        if active { Self::awaken(&mut s, id, false); }
+        if let Some(tab) = s.tabs.get(&id).cloned() {
+            s.host.set_tab_unthrottled(tab.native, active || tab.action.try_lock().is_err());
+        }
+    }
+
     fn trim_hidden(&self, s: &mut State) {
         if s.last_idle_check.elapsed() < Duration::from_secs(10) || !s.host.engine_tab_hibernation() {
             return;
@@ -483,7 +497,7 @@ impl Engine {
             let n = t.native;
             let Some(page) = s.host.tab(n) else { continue };
             let residency = page.residency();
-            if residency.inactive_since().is_none() || self.visible(id) || page.loading
+            if residency.inactive_since().is_none() || self.visible(id) || self.recording.get() == Some(id) || page.loading
                 || !page.engine_confirmed() || page.audible || page.inspecting
                 || !matches!(page.context, ContextKind::Default) || page.prompts.waiting_on_user()
                 || !page.prompts.visit_permissions.is_empty() || page.prompts.agent_auth_required.is_some()
@@ -528,6 +542,10 @@ impl Engine {
         }
         s.host.set_visible_tabs(&ids);
     }
+    pub(crate) fn tab_scheme(&self, id: TabId) -> super::PageAppearance {
+        self.tab(id).and_then(|t| t.appearance.lock().unwrap().as_ref().map(|p| p.0)).unwrap_or_default()
+    }
+
     pub(super) fn scheme(&self, dark: bool) {
         self.state.borrow().host.set_color_scheme(dark);
     }
@@ -628,6 +646,16 @@ impl Engine {
                     if !action.is_read() {
                         s.pages.entry(id).or_default().interacted = true;
                     }
+                }
+                if let Some(scheme) = action.appearance() {
+                    if !guard.live() || !super::bot_input(id) || self.tab(id).is_none_or(|t| *t.url.lock().unwrap() != url) {
+                        return self.out.post(Event::DeviceAction { request, result: None });
+                    }
+                    // This is a fixed native page control, like Find. There is
+                    // no model-supplied script, CDP method or execution context.
+                    self.script(id, &super::safe_action::appearance_script(scheme),
+                        Reply::Appearance(id, request, url, scheme, guard));
+                    return;
                 }
                 let (out, tab, tx) = (self.out.clone(), self.tab(id), self.tx.clone());
                 self.runtime.spawn(async move {
@@ -830,7 +858,13 @@ impl Engine {
             self.complete(reply, Err("The page changed before capture.".into()));
             return;
         }
-        self.request(id, "Page.captureScreenshot", json!({"format":"png"}), reply);
+        let params = if request.is_some_and(|n| n & super::RECORD_CAPTURE != 0) {
+            if self.recording.get() != Some(id) || !super::bot_input(id) || self.human_step(id).is_some() {
+                return self.complete(reply, Err("Recording ended".into()));
+            }
+            json!({"format":"jpeg","quality":78,"captureBeyondViewport":false})
+        } else { json!({"format":"png"}) };
+        self.request(id, "Page.captureScreenshot", params, reply);
     }
     fn request(&self, id: u64, method: &str, params: Value, reply: Reply) {
         let result = {
@@ -861,6 +895,21 @@ impl Engine {
     }
     fn complete(&self, reply: Reply, result: Result<Value, String>) {
         match reply {
+            Reply::Appearance(id, request, url, scheme, guard) => {
+                let tab = self.tab(id);
+                let response = result.ok().and_then(|v| {
+                    let data = PageAction::result(v["result"]["value"].as_str()?)?;
+                    let tab = tab.as_ref()?;
+                    if data["colorScheme"] != json!(scheme) || *tab.url.lock().unwrap() != url { return None; }
+                    if !guard.live() || !super::bot_input(id) {
+                        self.script(id, &super::safe_action::appearance_script(super::PageAppearance::System), Reply::Control);
+                        return None;
+                    }
+                    *tab.appearance.lock().unwrap() = (scheme != super::PageAppearance::System).then(|| (scheme, guard.session));
+                    Some(json!({"colorScheme":scheme, "partial":data["partial"] == true}))
+                });
+                self.out.post(Event::DeviceAction { request, result: response });
+            }
             Reply::Agent(id, request) => {
                 if let Some(tab) = self.tab(id) {
                     tab.cdp.receive(match result {
@@ -1033,6 +1082,7 @@ impl Engine {
             ..
         } = &mut *s;
         let mut store_pages = Vec::new();
+        let mut schemes = Vec::new();
         for (&id, t) in tabs.iter() {
             let n = t.native;
             let Some(page) = host.tab(n) else { continue };
@@ -1068,6 +1118,17 @@ impl Engine {
                 let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
             }
             let changed = old.url != page.url;
+            {
+                let mut saved = t.appearance.lock().unwrap();
+                if let Some((scheme, session)) = saved.as_ref() {
+                    if !agent || !session.load(std::sync::atomic::Ordering::Acquire) {
+                        schemes.push((id, super::PageAppearance::System));
+                        *saved = None;
+                    } else if !page.loading && (old.loading || changed) {
+                        schemes.push((id, *scheme));
+                    }
+                }
+            }
             if page.url.starts_with("https://chromewebstore.google.com/") && !page.context.is_isolated() {
                 let action = crate::browser_extensions::listing_id(&page.url).filter(|_| !agent).map(|ext| {
                     if extensions.installed(&ext) { "Manage extension" } else { "Add to Tot" }
@@ -1215,6 +1276,9 @@ impl Engine {
             (self.out.wake)();
         }
         drop(s);
+        for (id, scheme) in schemes {
+            self.script(id, &super::safe_action::appearance_script(scheme), Reply::Control);
+        }
         for (id, action) in store_pages {
             let script = format!("({})({})", include_str!("chromium/store.js"), json!(action));
             self.script(id, &script, Reply::Control);
@@ -1229,7 +1293,7 @@ impl Engine {
             match msg {
                 Work::AgentActive(id, active) => {
                     if let Some(tab) = self.tab(id) {
-                        self.state.borrow_mut().host.set_tab_unthrottled(tab.native, active);
+                        self.state.borrow_mut().host.set_tab_unthrottled(tab.native, active || self.recording.get() == Some(id));
                     }
                 }
                 Work::Save(tab, request, path) => self
@@ -1310,12 +1374,12 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
             options.insert("selector".into(), json!(":focus"));
         }
     }
-    // The host polls unmatched conditions. Avoid a full page query while the
+    // The desktop polls unmatched conditions. Avoid a full page query while the
     // requested URL is still loading, and recheck it after a DOM wait.
     let includes = options.remove("urlIncludes");
     let needle = includes.as_ref().and_then(Value::as_str);
     if kind == "wait_for" && let Some(part) = needle {
-        let matched = url.contains(part);
+        let matched = url.split(['?', '#']).next().unwrap_or_default().contains(part);
         if !matched || !["selector", "text", "ref"].iter().any(|k| options.contains_key(*k)) {
             return Ok(json!({"matched":matched,"url":url}));
         }
@@ -1323,6 +1387,9 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(4800).clamp(1, 4800);
     for ignored in ["clear", "includeImage", "confirm"] {
         options.remove(ignored);
+    }
+    if kind == "wait_for" {
+        options.insert("exact".into(), json!(true));
     }
     if kind == "snapshot" {
         // Keep early navigation refs as well as a useful amount of page structure.
@@ -1431,7 +1498,8 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .unwrap_or_else(|| json!({})));
     if kind == "wait_for" {
-        let on_page = needle.is_none_or(|part| tab.url.lock().unwrap().contains(part));
+        let on_page = needle.is_none_or(|part| tab.url.lock().unwrap()
+            .split(['?', '#']).next().unwrap_or_default().contains(part));
         data["matched"] = json!(data["ok"] == true && on_page);
     }
     Ok(data)

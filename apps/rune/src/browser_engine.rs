@@ -46,6 +46,7 @@ pub(crate) fn chromium_requested() -> bool {
 }
 
 pub(crate) type TabId = u64;
+pub(crate) const RECORD_CAPTURE: u64 = 1 << 62;
 
 pub(crate) struct DeviceCommandGuard {
     pub session: Arc<AtomicBool>,

@@ -17,10 +17,24 @@ impl TabPromptState {
     }
 
     pub fn set_blocked_guard_notice(&mut self, reason: BlockedGuardReason, now: Instant) {
+        self.agent_auth_pending = false;
+        self.agent_auth_required = None;
         self.blocked_guard.show(reason, now);
     }
 
-    pub fn clear_blocked_guard_notice(&mut self) { self.blocked_guard.clear(); }
+    pub(crate) fn agent_auth_notice(&mut self, origin: String, now: Instant) {
+        self.agent_auth_id = self.agent_auth_id.wrapping_add(1);
+        self.agent_auth_pending = true;
+        self.agent_auth_required = Some(origin);
+        self.blocked_guard.clear();
+        self.blocked_guard.show(BlockedGuardReason::Action, now);
+    }
+
+    pub fn clear_blocked_guard_notice(&mut self) {
+        self.agent_auth_pending = false;
+        self.agent_auth_required = None;
+        self.blocked_guard.clear();
+    }
     pub fn blocked_guard_armed(&self) -> bool { self.blocked_guard.is_armed() }
 
     /// Re-arms every open prompt/banner `InputGuard` when a tab is revealed or focused so prompts
@@ -77,13 +91,13 @@ impl TabPromptState {
         self.visit_permissions.clear();
         self.auth_attempts.clear();
         self.auth_dismissed.clear();
-        self.agent_auth_required = None;
         self.clear_blocked_guard_notice();
         self.reset_for_engine();
     }
 
     /// User started a navigation/reload/back/forward: dismissed auth sites ask again (`prompt-machine.ts:182`).
     pub fn on_user_nav(&mut self) {
+        if self.agent_auth_required.is_some() { self.clear_blocked_guard_notice(); }
         self.user_takeovers = self.user_takeovers.wrapping_add(1);
         self.auth_attempts.clear();
         self.auth_dismissed.clear();
@@ -99,9 +113,13 @@ impl TabPromptState {
     pub fn on_document_committed(&mut self, old_url: &str, new_url: &str, new_document: bool) -> (Vec<u64>, Vec<u64>) {
         if new_document { self.dialog.on_document_committed(); }
         self.popup.dismiss();
-        self.agent_auth_required = None;
+        // CEF can report an agent's HTTP challenge just before committing
+        // the denied page. Keep that one notice on its own origin only.
+        let keep = self.agent_driven && self.agent_auth_pending && self.agent_auth_required.is_some()
+            && self.agent_auth_required == crate::policy::destination_origin(new_url);
+        self.agent_auth_pending = false;
+        if !keep { self.clear_blocked_guard_notice(); }
         self.doc = DocumentPromptState::default();
-        self.clear_blocked_guard_notice();
         if crate::policy::destination_origin(old_url) == crate::policy::destination_origin(new_url) {
             return (Vec::new(), Vec::new());
         }
