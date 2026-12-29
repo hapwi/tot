@@ -250,7 +250,7 @@ final class BackendClient {
     }
 
     func events(_ receive: @MainActor (Event, Data) async throws -> Void) async throws {
-        try await events(path: "/api/events?userMessages=1", receive)
+        try await events(path: "/api/events?userMessages=1&delta=1", receive)
     }
 
     enum ThreadUpdate: Sendable {

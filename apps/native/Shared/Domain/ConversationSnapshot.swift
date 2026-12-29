@@ -53,7 +53,7 @@ struct ConversationSnapshot: Codable, Sendable {
                      speakerDevice: String? = nil, speakers: [SpeakerIdentity] = []) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
-        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "service", "routineRuns"]
+        let allowed = ["instanceId", "rev", "messages", "history", "hasOlder", "cursor", "preferences", "service", "routineRuns"]
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
         if let messages {

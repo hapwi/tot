@@ -17,6 +17,7 @@ final class TotStore {
             attachmentPipeline.reset()
             retireConversationSocket()
             snapshotPayload = nil
+            historyRead = nil
             directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
             mainSend = nil
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
@@ -27,10 +28,13 @@ final class TotStore {
         }
     }
     private(set) var state: BackendState?
+    @ObservationIgnored private var stateReads = ConversationReadOrder()
     private(set) var live = LiveThread()
     private(set) var phase = "Disconnected"
     private(set) var draft = ComposerState()
     private(set) var busy = false
+    private var historyRead: UUID?
+    var loadingHistory: Bool { historyRead != nil }
     private(set) var uploading = false
     private(set) var importingAttachments = false
     let attachmentPipeline = ComposerAttachmentPipeline()
@@ -377,7 +381,7 @@ final class TotStore {
     func showProof(_ id: String) async throws {
         let owner = api
         while !messages.contains(where: { $0.id == id || $0.sourceID == id }) {
-            guard owner != nil, api === owner, let before = cursor, !busy else { throw TotError.message("This proof is unavailable in the conversation.") }
+            guard owner != nil, api === owner, let before = cursor, !busy, !loadingHistory else { throw TotError.message("This proof is unavailable in the conversation.") }
             await loadOlder()
             guard cursor != before else { throw TotError.message("Earlier messages could not be loaded.") }
         }
@@ -1547,6 +1551,7 @@ final class TotStore {
 
     func refresh(resetHistory: Bool = false, forFlightDrawer: Bool = false) async throws {
         guard let api = forFlightDrawer ? phoneFlightStateAPI : api else { return }
+        let request = stateReads.begin()
         let query = api.record.fullControl ? "&native=1" : ""
         let restoringUpdateID = restoringHostUpdate ? hostUpdateTracker.current?.id : nil
         let payload = try await api.getData("/api/state?messages=\(Self.recentMessageCount)" + query)
@@ -1554,7 +1559,7 @@ final class TotStore {
         try Task.checkCancellation()
         guard (forFlightDrawer ? phoneFlightStateAPI : self.api) === api,
               next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
-        if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
+        guard stateReads.accept(request, revision: next.rev, current: restoredSnapshot ? nil : state?.rev) else { return }
         let readPersonas = !activityCatalogCurrent || personaWorking || personaWaiting || !loadedPersonas || personaRevision != next.personasRevision
         // The first host state, or one replacing a restored copy, is projected in the same update so the
         // transcript never shows an empty frame between the handshake and its history.
@@ -1766,8 +1771,11 @@ final class TotStore {
     }
 
     func loadOlder() async {
-        guard let api, hasOlder, !busy else { return }
-        busy = true; defer { busy = false }
+        // Paging is a read. Keep sending and dictation available while it runs.
+        guard let api, hasOlder, !busy, !loadingHistory else { return }
+        let request = UUID()
+        historyRead = request
+        defer { if historyRead == request { historyRead = nil } }
         let nativeCursor = threadWindow?.historyCursor
         let channel = conversationSocket
         let feed = threadProjection
@@ -1788,9 +1796,11 @@ final class TotStore {
             let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             let page: Page = try await api.get("/api/messages?limit=100&before=" + encoded)
             guard self.api === api, self.cursor == cursor, !Task.isCancelled else { return nil }
+            guard page.cursor != cursor else { return "Earlier messages could not be loaded. Try again." }
             reconcileOutbox(page.messages)
             retireEchoes(in: page.messages)
-            older = page.messages + older; self.cursor = page.cursor
+            older = ConversationHistory.prepend(page.messages, to: older, recent: state?.messages ?? [])
+            self.cursor = page.cursor
             return nil
         } catch is CancellationError { return nil }
           catch { return error.localizedDescription }

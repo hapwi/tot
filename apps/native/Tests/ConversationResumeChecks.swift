@@ -2,6 +2,60 @@ import Foundation
 
 @main struct ConversationResumeChecks {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--benchmark") {
+            let history = (0..<1000).map { i in
+                ChatMessage(id: "reply-\(i)", role: "assistant", text: "Reply \(i)", work_id: "work-\(i / 3)",
+                            run_id: nil, created_at: String(format: "2026-12-01T08:%02d:%02dZ", i / 120, i / 2 % 60), position: i, photos: nil)
+            }
+            let input = ConversationInput(optimistic: [:], older: history, recent: [], replies: [], thread: [], activity: [:])
+            _ = input.project()
+            let elapsed = ContinuousClock().measure {
+                for _ in 0..<20 {
+                    let result = input.project()
+                    precondition(result.messages.count == 1000 && result.rows.count == 335)
+                }
+            }
+            print("20 projections of 1,000 messages took \(elapsed)")
+        }
+        let flat = try JSONDecoder().decode(BackendState.self, from: Data(#"{"instanceId":"fixture","preferences":{},"messages":[],"hasOlder":true,"cursor":"old"}"#.utf8))
+        precondition(flat.history?.cursor == "old")
+        let nested = try JSONDecoder().decode(BackendState.self, from: Data(#"{"instanceId":"fixture","preferences":{},"messages":[],"hasOlder":true,"cursor":"old","history":{"hasOlder":false,"cursor":null}}"#.utf8))
+        precondition(nested.history?.hasOlder == false && nested.history?.cursor == nil)
+        func row(_ id: String, _ pos: Int) -> ChatMessage {
+            ChatMessage(id: id, role: "assistant", text: "Reply", work_id: nil, run_id: nil,
+                        created_at: "2026-12-01T00:00:00Z", position: pos, photos: nil)
+        }
+        let one = row("one", 1), two = row("two", 2), three = row("three", 3)
+        var reads = ConversationReadOrder()
+        let beforeSend = reads.begin(), afterSend = reads.begin()
+        precondition(reads.accept(afterSend, revision: nil, current: nil))
+        precondition(!reads.accept(beforeSend, revision: nil, current: nil))
+        precondition(reads.accept(beforeSend, revision: 8, current: 7))
+        precondition(!reads.accept(afterSend, revision: 7, current: 8))
+        var delayed = three, current = three
+        delayed.streaming = true
+        current.streaming = true
+        current.text = "Reply with more text"
+        let streaming = ConversationInput(optimistic: [:], older: [], recent: [current], replies: [delayed], thread: [], activity: [:])
+        precondition(streaming.project().messages.first?.text == current.text)
+        current.streaming = false
+        current.text = "Done"
+        let final = ConversationInput(optimistic: [:], older: [], recent: [current], replies: [delayed], thread: [delayed], activity: [:])
+        precondition(final.project().messages.first?.text == "Done")
+        let gap = ConversationHistory.reconcile(previous: [one], recent: [three], older: [], cursor: nil, recentCursor: "c")
+        precondition(gap.cursor == "c", "A gap within a timestamp needs the new cursor")
+        let prepended = ConversationHistory.prepend([one, two, two, three], to: gap.older, recent: [three])
+        let joined = ConversationInput(optimistic: [:], older: prepended, recent: [three], replies: [], thread: [], activity: [:]).project()
+        precondition(prepended.count == 2 && joined.messages.map(\.id) == ["one", "two", "three"])
+        var live = LiveThread()
+        for json in [#"{"type":"snapshot","replies":[{"id":"a","runId":"r","text":"Hi 🌿","streaming":true,"createdAt":"now"}]}"#,
+                     #"{"type":"append","id":"a","base":5,"text":" and café"}"#] {
+            let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: Data(json.utf8))
+            precondition(live.apply(frame))
+        }
+        precondition(live.replies.first?.text == "Hi 🌿 and café")
+        let stale = try JSONDecoder().decode(LiveThread.Frame.self, from: Data(#"{"type":"append","id":"a","base":5,"text":" twice"}"#.utf8))
+        precondition(!live.apply(stale) && live.replies.first?.text == "Hi 🌿 and café")
         let target = ConversationTarget(environmentId: "env", threadId: "chat")
         let origin = "https://resume.invalid"
         let api = BackendClient(record: ConnectionRecord(endpoint: origin, instanceId: "fixture", origin: origin,

@@ -80,7 +80,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
     static func build(messages: [ChatMessage], activityStarts: [String: Date],
                       routines: [ConversationRoutineRun] = [],
-                      personaImages: [PersonaImageRow] = []) -> [ConversationRow] {
+                      personaImages: [PersonaImageRow] = [], timestamps: [String: Date] = [:]) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
         var representedWork: Set<String> = Set(routines.compactMap(\.workId))
@@ -88,8 +88,11 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         // `messages` is already in event order; a timestamp that runs behind it (a reply item started
         // before a queued follow-up was promoted) must not lift the message back above it.
         var floor = Date.distantPast
+        var earliest: Date?
         for (order, message) in messages.enumerated() {
-            let at = max(NativeTimestampParser.parse(message.created_at) ?? .distantPast, floor)
+            let parsed = timestamps[message.created_at] ?? NativeTimestampParser.parse(message.created_at)
+            if earliest == nil { earliest = parsed }
+            let at = max(parsed ?? .distantPast, floor)
             floor = at
             if let card = message.visual {
                 entries.append(Entry(at: at, order: order, row: .visual(id: message.id, card: card)))
@@ -131,7 +134,6 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
             }
         }
         // Executions without replies yet sit at their start; ones older than loaded history wait for paging.
-        let earliest = messages.lazy.compactMap { NativeTimestampParser.parse($0.created_at) }.first
         for run in routines {
             if let group = claimed[run.id] {
                 entries.append(Entry(at: group.at, order: group.order, row: .routine(run, messages: group.messages)))
@@ -140,9 +142,13 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
                 entries.append(Entry(at: start, order: messages.count + entries.count, row: .routine(run, messages: [])))
             }
         }
-        let requests = Set(messages.filter { WorkerResult($0) == nil }.map { $0.work_id ?? $0.id })
-        for (workId, at) in activityStarts.sorted(by: { $0.key < $1.key }) where requests.contains(workId) && !representedWork.contains(workId) {
-            entries.append(Entry(at: at, order: messages.count + entries.count, row: .workLog(workId: workId)))
+        if !activityStarts.isEmpty {
+            let requests = Set(messages.lazy.filter {
+                activityStarts[$0.work_id ?? $0.id] != nil && WorkerResult($0) == nil
+            }.map { $0.work_id ?? $0.id })
+            for (workId, at) in activityStarts.sorted(by: { $0.key < $1.key }) where requests.contains(workId) && !representedWork.contains(workId) {
+                entries.append(Entry(at: at, order: messages.count + entries.count, row: .workLog(workId: workId)))
+            }
         }
         entries.sort { ($0.at, $0.order) < ($1.at, $1.order) }
 
@@ -151,11 +157,15 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         let images = personaImages.filter { !existingVisuals.contains($0.id) }
         let imagesBySource = Dictionary(grouping: images, by: \.sourceMessageId)
         var placedImages: Set<String> = []
-        var previousDay: Date?
+        let calendar = Calendar.current
+        var nextDay = Date.distantPast
         for entry in entries {
-            let day = Calendar.current.startOfDay(for: entry.at)
-            if day != previousDay, entry.at != .distantPast { rows.append(.day(entry.at)) }
-            previousDay = day
+            // Entries are chronological. Look up local day boundaries once per
+            // day, including 23- and 25-hour days, rather than once per message.
+            if entry.at != .distantPast, entry.at >= nextDay {
+                rows.append(.day(entry.at))
+                nextDay = calendar.dateInterval(of: .day, for: entry.at)?.end ?? entry.at
+            }
             rows.append(entry.row)
             if case .workerResult = entry.row { continue }
             if case .user(let message) = entry.row {
@@ -193,14 +203,20 @@ struct ConversationInput: Sendable {
 
     typealias Projection = (messages: [ChatMessage], rows: [ConversationRow], order: [String], speakers: [String: Speaker], confirmed: [String])
 
+    private func staleStream(_ incoming: ChatMessage, after shown: ChatMessage) -> Bool {
+        guard incoming.role == "assistant", incoming.streaming == true else { return false }
+        if shown.streaming == false { return true }
+        // The public read may have overtaken a live frame for the same reply.
+        return shown.streaming == true && shown.text.utf8.count > incoming.text.utf8.count
+            && shown.text.hasPrefix(incoming.text)
+    }
+
     func project() -> Projection {
         var items = optimistic
-        for var message in older + recent + replies {
+        for var message in [older, recent, replies].joined() {
             if let previous = items[message.id] {
                 if message.role == "user" { message.preserveUserContent(from: previous) }
-                if message.role == "assistant", previous.streaming == false, message.streaming == true {
-                    continue
-                }
+                if staleStream(message, after: previous) { continue }
                 message.projectHandoffs = message.projectHandoffs ?? previous.projectHandoffs
                 message.position = message.position ?? previous.position
             }
@@ -217,9 +233,7 @@ struct ConversationInput: Sendable {
             message.createdBy = message.createdBy ?? saved?.createdBy
             message.senderThreadId = message.senderThreadId ?? saved?.senderThreadId
             if let saved {
-                if message.role == "assistant", saved.streaming == false, message.streaming == true {
-                    continue
-                }
+                if staleStream(message, after: saved) { continue }
                 if message.role == "user" && !message.isAgentMessage {
                     message.preserveUserContent(from: saved)
                 } else if let photos = saved.photos, !photos.isEmpty {
@@ -228,9 +242,15 @@ struct ConversationInput: Sendable {
             }
             items[message.id] = message
         }
-        var next = items.values.filter(\.hasContent).map { (at: NativeTimestampParser.parse($0.created_at) ?? .distantPast, message: $0) }
-            .sorted { ($0.at, $0.message.position ?? .max, $0.message.id) <
-                      ($1.at, $1.message.position ?? .max, $1.message.id) }.map(\.message)
+        var timestamps: [String: Date] = [:]
+        var next = items.values.filter(\.hasContent)
+        for message in next where timestamps[message.created_at] == nil {
+            timestamps[message.created_at] = NativeTimestampParser.parse(message.created_at)
+        }
+        next.sort {
+            (timestamps[$0.created_at] ?? .distantPast, $0.position ?? .max, $0.id) <
+            (timestamps[$1.created_at] ?? .distantPast, $1.position ?? .max, $1.id)
+        }
         // The provider's turn-start position for a queued user message is not its send position.
         // Honor native reply order without moving replies across an already visible user message.
         Self.arrangeReplies(&next, by: known)
@@ -238,11 +258,12 @@ struct ConversationInput: Sendable {
         let evidence = Set(known).union(thread.map(\.id))
         let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
         let rows = ConversationRow.build(messages: next, activityStarts: activity,
-                                         routines: routines, personaImages: personaImages)
+                                         routines: routines, personaImages: personaImages, timestamps: timestamps)
         return (next, rows, Array(order), ConversationRow.precedingSpeakers(rows), rows.flatMap(\.confirmedReplyIDs))
     }
 
     private static func arrangeReplies(_ messages: inout [ChatMessage], by order: [String]) {
+        guard order.count > 1 else { return }
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         var slots: [Int] = []
         func place() {
