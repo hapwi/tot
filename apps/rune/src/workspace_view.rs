@@ -3571,6 +3571,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
+    let can_page = s.history_loaded && s.older.is_some() && !s.earlier.is_pending()
+        && s.history_error.is_none() && s.transcript_opening.is_none() && !s.chat_find.open;
+    let wake = s.wake.clone();
     let sliding_split = work_lingering && bench.split() && !bench.dragging;
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     let mut transcript = col()
@@ -3594,7 +3597,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 && (by_hand || previous.is_some_and(|previous|
                         previous.reached_end_by_hand && (previous.end - end).abs() < 1.));
             let moved_by_hand = by_hand || previous.is_some_and(|scroll| scroll.moved_by_hand);
-            transcript_scroll.set(Some(crate::TranscriptScroll { offset, end, moved_by_hand, reached_end_by_hand }));
+            // Only an upward gesture can request a page. Layout, anchor
+            // restoration and search jumps can also move the viewport.
+            let near_top = offset <= (pos.viewport[1] * 0.8).clamp(120., 800.).min(end * 0.5);
+            let request_earlier = can_page && near_top && end > 1. && previous.is_some_and(|last|
+                (by_hand && offset < last.offset) || (last.request_earlier && offset <= last.offset));
+            transcript_scroll.set(Some(crate::TranscriptScroll {
+                offset, end, moved_by_hand, reached_end_by_hand, request_earlier,
+            }));
+            if request_earlier && !previous.is_some_and(|last| last.request_earlier)
+                && let Some(wake) = &wake { wake(); }
             // An intermediate layout can clamp a restored position before Mini Chat mounts.
             if row.is_some() || by_hand {
                 transcript_row.replace(row);

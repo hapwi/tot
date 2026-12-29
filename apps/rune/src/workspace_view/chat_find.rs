@@ -8,6 +8,7 @@ pub(crate) struct Find {
     pub open: bool,
     query: TextEdit,
     pub(crate) current: Option<String>,
+    before: Option<String>,
     return_focus: Option<String>,
 }
 
@@ -23,6 +24,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 pub(crate) fn close(s: &mut State, tx: &mut Tx) {
     s.chat_find.open = false;
     s.chat_find.current = None;
+    s.chat_find.before = None;
     if let Some(key) = s.chat_find.return_focus.take() {
         tx.focus_when_shown(key, false);
     }
@@ -90,10 +92,14 @@ impl Matches {
             .gap(5.)
             .key("chat-find-bar")
             .border_sides([0., 0., 1., 0.], c.edge_soft);
-        if at.is_none()
-            && let Some(key) = keys.last().cloned()
-        {
-            bar = bar.child(el().size(0., 0.).key("chat-find-first").on_mount(move |s: &mut State, tx| {
+        // After an explicit search of an earlier page, move to the closest
+        // new result. Ordinary refreshes leave the current match alone.
+        let earlier = s.chat_find.before.as_ref()
+            .and_then(|first| keys.iter().position(|k| k == first))
+            .and_then(|i| i.checked_sub(1)).map(|i| &keys[i]);
+        let target = earlier.or_else(|| if at.is_none() { keys.last() } else { None });
+        if let Some(key) = target.cloned() {
+            bar = bar.child(el().size(0., 0.).key(format!("chat-find-first/{key}")).on_mount(move |s: &mut State, tx| {
                 if s.chat_find.open && s.chat_find.current.as_ref() != Some(&key) {
                     select(s, tx, &key);
                 }
@@ -112,7 +118,10 @@ impl Matches {
             .fill(c.search)
             .color(c.text)
             .on_edit(|s: &mut State| &mut s.chat_find.query)
-            .on_input_change(|s: &mut State, _| s.chat_find.current = None)
+            .on_input_change(|s: &mut State, _| {
+                s.chat_find.current = None;
+                s.chat_find.before = None;
+            })
             .on_input_key(move |s: &mut State, ev, tx| {
                 match ev.key {
                     Key::Escape => close(s, tx),
@@ -124,6 +133,22 @@ impl Matches {
                 true
             });
         bar = bar.child(field).child(label(&count, META, c.secondary).role("status"));
+        if !self.query.is_empty() && s.older.is_some() {
+            let first = keys.first().cloned();
+            let loading = s.earlier.is_pending();
+            bar = bar.child(el().key("chat-find-earlier")
+                .h(26.).px(7.).center().radius(6.)
+                .hover_fill(c.hover).focus_fill(c.hover).focusable(true)
+                .role("button").label("Search earlier messages")
+                .help("Search the previous page of messages").press_on_return()
+                .cursor(Cursor::Pointer).disabled(loading)
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.chat_find.before = first.clone();
+                    s.load_earlier();
+                    tx.focus_when_shown(FIELD, false);
+                })
+                .child(label(if loading { "Loading…" } else { "Earlier" }, META, c.prose)));
+        }
         for (key, icon, title) in [
             ("chat-find-prev", &icons::CHEVRON_UP, "Previous matching message"),
             ("chat-find-next", &icons::CHEVRON_DOWN, "Next matching message"),
@@ -159,6 +184,7 @@ impl Matches {
 }
 
 fn select(s: &mut State, tx: &mut Tx, key: &str) {
+    s.chat_find.before = None;
     s.chat_find.current = Some(key.to_owned());
     tx.scroll_center_in_instant("transcript", key);
 }

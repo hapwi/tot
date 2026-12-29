@@ -876,7 +876,7 @@ fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
     s.host = state(&endpoint, false).host;
     let project = Page::Project("project".into());
     s.editor = rune::TextEdit::new("Main draft");
-    s.drafts.insert(project.clone(), "Existing project draft".into());
+    s.drafts.insert(project.clone(), rune::TextEdit::new("Existing project draft"));
     let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "attention-retry/blocked");
@@ -887,7 +887,7 @@ fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(rt.state.editor.text, "Existing project draft\n\nReview the saved blocker before retrying.");
-    assert_eq!(rt.state.drafts.get(&Page::Main).map(String::as_str), Some("Main draft"));
+    assert_eq!(rt.state.draft_text(&Page::Main), "Main draft");
     assert!(rt.state.outbox.entries(&project).is_empty());
     server.join().unwrap();
 }

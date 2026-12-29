@@ -215,6 +215,7 @@ struct TranscriptScroll {
     end: f32,
     moved_by_hand: bool,
     reached_end_by_hand: bool,
+    request_earlier: bool,
 }
 
 impl TranscriptScroll {
@@ -278,7 +279,7 @@ struct State {
     editor: TextEdit,
     previous_space: Option<(std::time::Instant, usize)>,
     composer_commands: workspace_view::composer_commands::Commands,
-    drafts: HashMap<Page, String>,
+    drafts: HashMap<Page, TextEdit>,
     references: HashMap<Page, Vec<String>>,
     outbox: outbox::Outbox<Page>,
     /// Files attached to each conversation's unsent draft.
@@ -298,8 +299,6 @@ struct State {
     group_chat: workspace_view::group_chat::Panel,
     /// Paces streamed reply text on the conversation shown so it flows in steadily.
     stream_reveal: stream_reveal::StreamReveal,
-    /// Main chat's streaming replies as the host's live frames extend them.
-    live_replies: live_replies::LiveReplies,
     expanded_snoozed: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
@@ -496,6 +495,7 @@ impl State {
     }
     /// Fetches the page before the oldest message shown.
     fn load_earlier(&mut self) {
+        if self.earlier.is_pending() { return; }
         let Some(cursor) = self.older.clone() else {
             return;
         };
@@ -507,7 +507,7 @@ impl State {
             History::WorkerReference(thread, environment) => (Some(thread), false, environment, false),
             _ => return,
         };
-        self.earlier.request(cursor, move |cursor| {
+        self.earlier.request_if_changed(&cursor, move |cursor| {
             if messages_first && let Some(thread) = thread.as_deref() {
                 return worker_history::history_runtime().ok_or_else(|| "Could not start the history reader.".to_owned())?
                     .block_on(host.read_thread(thread, false, Some(&cursor), None, None, true));
@@ -538,9 +538,16 @@ impl State {
                 changed = true;
             }
         }
+        if self.page == Page::Main && let Some(updates) = &self.chat_updates {
+            updates.overlay(&mut page.messages, true);
+        }
         let mut ids = HashSet::with_capacity(page.messages.len());
         page.messages.retain(|message| message.id.as_ref().is_none_or(|id| ids.insert(id.clone())));
-        if self.older_messages.is_empty() && !(self.page.is_worker() && self.away_from_latest) {
+        // Keep the top row and the cursor that precedes it while reading or
+        // fetching a page. A sliding recent window can otherwise strand a gap.
+        let retain = !self.older_messages.is_empty()
+            || (!self.messages.is_empty() && (self.away_from_latest || self.earlier.is_pending()));
+        if !retain {
             changed |= self.older != page.older || self.messages != page.messages;
             changed |= self.worker_earlier_conversation != page.earlier_conversation;
             self.worker_earlier_conversation = page.earlier_conversation;
@@ -572,6 +579,21 @@ impl State {
             self.messages = page.messages;
             return changed;
         }
+        // Streaming updates usually replace exactly the same bounded suffix.
+        // Comparing it directly avoids indexing every previously loaded page.
+        if !page.messages.is_empty() && self.messages.len() >= page.messages.len() {
+            let start = self.messages.len() - page.messages.len();
+            let suffix = &mut self.messages[start..];
+            if suffix.iter().zip(&page.messages).all(|(a, b)| a.id == b.id) {
+                for (old, new) in suffix.iter_mut().zip(page.messages) {
+                    if *old != new {
+                        *old = new;
+                        changed = true;
+                    }
+                }
+                return changed;
+            }
+        }
         if matches!(self.page, Page::Project(_)) {
             let start = self.older_messages.iter().chain(&self.messages)
                 .position(|row| row.id.as_ref().is_some_and(|id| ids.contains(id)));
@@ -594,8 +616,22 @@ impl State {
             }
             return changed;
         }
-        // Refreshes are frequent while a reply streams. Index this bounded update by ID,
-        // not by repeatedly searching the entire retained tail for each incoming row.
+        // After a burst longer than a window, page back from the fresh edge
+        // until the windows join. Retain what the reader already has on screen.
+        if self.page == Page::Main && page.older.is_some()
+            && let Some(first) = page.messages.first().and_then(Message::chronology)
+            && self.messages.last().and_then(Message::chronology).is_some_and(|last| last < first)
+            && !self.messages.iter().any(|m| m.id.as_ref().is_some_and(|id| ids.contains(id)))
+        {
+            self.earlier.cancel();
+            self.older_messages.append(&mut self.messages);
+            self.messages = page.messages;
+            self.older = page.older;
+            // Repair up to one page immediately. Long outages must not
+            // trigger an unbounded sequence of background reads.
+            self.load_earlier();
+            return true;
+        }
         let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
             .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
         let older_count = if self.page == Page::Main {
@@ -666,7 +702,13 @@ impl State {
             .into_iter()
             .filter(|m| m.id.as_ref().is_none_or(|id| shown.insert(id.clone())))
             .collect();
+        let bridging = self.page == Page::Main && rows.last().and_then(Message::chronology)
+            .zip(self.older_messages.first().and_then(Message::chronology))
+            .is_some_and(|(last, first)| first < last);
         rows.append(&mut self.older_messages);
+        if bridging {
+            rows.sort_by(|a, b| a.chronology().cmp(&b.chronology()));
+        }
         self.older_messages = rows;
         self.older = page.older;
         if self.older.is_none() || self.worker_earlier_conversation.as_ref()
@@ -1054,7 +1096,7 @@ impl State {
         self.transcript_windowed.get_or_insert(
             !self.embedded && self.history_loaded && self.history_error.is_none()
                 && opening.position.is_none() && self.unread_visit.is_none()
-                && self.older_messages.len() + self.messages.len() >= 32,
+                && (self.older.is_some() || self.older_messages.len() + self.messages.len() >= 32),
         );
         // An opened conversation lands at once, as switching threads in T3 Code does: no row
         // grows in and the view doesn't glide to its place.
@@ -1450,6 +1492,11 @@ impl State {
         }
     }
 
+    fn draft_text(&self, page: &Page) -> &str {
+        if &self.page == page { &self.editor.text }
+        else { self.drafts.get(page).map_or("", |draft| draft.text.as_str()) }
+    }
+
     fn switch_conversation(&mut self, page: Page) {
         if self.page == page {
             return;
@@ -1462,13 +1509,20 @@ impl State {
         self.away_from_latest = false;
         #[cfg(not(target_os = "ios"))]
         self.dictation.cancel();
-        self.drafts
-            .insert(self.page.clone(), self.editor.text.clone());
+        // Move the editor with its selection and bounded undo stack. Finish
+        // the old input session before giving the field to another channel.
+        let mut draft = std::mem::take(&mut self.editor);
+        draft.finish_composition();
+        draft.focused = false;
+        draft.break_history_group();
+        if !draft.text.is_empty() {
+            self.drafts.insert(self.page.clone(), draft);
+        }
         self.composer_commands.reset_picker();
         self.surfaces.close_composer_model_picker();
         self.surfaces.composer_model_error = None;
         self.previous_space = None;
-        self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
+        self.editor = self.drafts.remove(&page).unwrap_or_default();
         if let Page::Worker { project, thread } = &page {
             self.worker_title = self
                 .catalog
@@ -2519,6 +2573,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if let Some(mut scroll) = s.transcript_scroll.get() && scroll.request_earlier {
+        scroll.request_earlier = false;
+        s.transcript_scroll.set(Some(scroll));
+        if !scroll.at_end() && s.transcript_opening.is_none() && s.transcript_shown()
+            && !s.chat_find.open && s.history_error.is_none() && s.history_loaded
+            && s.older.is_some() && !s.earlier.is_pending() {
+            s.load_earlier();
+            changed = true;
+        }
+    }
     if let Some(result) = s.earlier.take() {
         match result {
             Ok(page) => {
@@ -2534,6 +2598,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 tx.instant();
             }
             Err(error) => {
+                // A retry may ask for the same cursor again.
+                s.earlier.cancel();
                 if !matches!(s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)) {
                     s.history_error = Some(HistoryNotice::EarlierFailed(format!("Couldn’t load earlier messages. {}", error.message())));
                 }
@@ -2811,8 +2877,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Ok(text) => {
                 let draft = s.drafts.entry(page).or_default();
-                if !draft.trim().is_empty() { draft.push_str("\n\n"); }
-                draft.push_str(&text);
+                let prefix = if draft.text.trim().is_empty() { "" } else { "\n\n" };
+                draft.set_caret(draft.text.len());
+                draft.insert(&format!("{prefix}{text}"));
             }
             Err(message) => s.attachment_note = Some((page, message)),
         }
@@ -2944,7 +3011,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if !main_visible {
             updates.take(MAIN);
         } else if now >= s.next_main_chat_update && !s.history_pending() && updates.take(MAIN) {
-            s.next_main_chat_update = now + if s.live_replies.flowing() { LIVE_MAIN_CHAT_REFRESH_SECONDS } else { MAIN_CHAT_REFRESH_SECONDS };
+            s.next_main_chat_update = now + if updates.flowing() { LIVE_MAIN_CHAT_REFRESH_SECONDS } else { MAIN_CHAT_REFRESH_SECONDS };
             s.load();
         }
     }
@@ -3117,12 +3184,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
-    if let Some(updates) = &s.chat_updates {
-        let frames = updates.live_frames();
-        if !frames.is_empty() { s.live_replies.apply(frames); }
-    }
-    if s.page == Page::Main && !s.live_replies.is_empty() {
-        changed |= s.live_replies.overlay(&mut s.messages);
+    if main_visible && let Some(updates) = &s.chat_updates {
+        changed |= updates.overlay(&mut s.messages, false);
     }
     let (reveal_changed, reveal_wake) = poll_stream_reveal(s, now);
     changed |= reveal_changed;
@@ -3422,7 +3485,6 @@ impl State {
             project_context: Default::default(),
             group_chat: Default::default(),
             stream_reveal: Default::default(),
-            live_replies: Default::default(),
             expanded_snoozed: HashSet::new(),
             expanded_settled: HashSet::new(),
             page: Page::Main,

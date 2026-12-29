@@ -190,7 +190,7 @@ mod tests {
         for (width, dark) in [(1040., true), (390., false)] {
             let page = Page::Project("project".into());
             let mut s = linked_fixture();
-            s.drafts.insert(page.clone(), "keep my draft".into());
+            s.editor = rune::TextEdit::new("keep my draft");
             let mut rt = Runtime::new(s, view, (width, 760.), Env::new(dark, 1.));
             rt.on_key = Some(on_key);
             let link = |rt: &Runtime<State>, url| rt.elements().into_iter()
@@ -241,7 +241,7 @@ mod tests {
             assert!(rt.state.work_area_state.is_browser_visible());
             assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(MERGED));
             assert_eq!(rt.state.page, page);
-            assert_eq!(rt.state.drafts.get(&page).map(String::as_str), Some("keep my draft"));
+            assert_eq!(rt.state.editor.text, "keep my draft");
         }
     }
 

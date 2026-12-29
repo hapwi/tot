@@ -232,7 +232,11 @@ fn drafts_and_deliveries_follow_their_original_channel() {
     assert!(s.send());
     let main_id = s.outbox.entries(&Page::Main)[0].id.clone();
     s.outbox.clear_in_flight(&Page::Main);
-    s.editor = TextEdit::new("Main next draft");
+    s.editor = TextEdit::new("Main draft");
+    s.editor.set_caret(5);
+    s.editor.insert("next ");
+    s.editor.set_selection(9, 5);
+    s.editor.focused = true;
     s.open(project.clone());
     s.editor = TextEdit::new("Project draft");
     s.outbox
@@ -240,10 +244,17 @@ fn drafts_and_deliveries_follow_their_original_channel() {
     assert!(s.outbox.first_error(&project).is_none());
     s.open(Page::Main);
     assert_eq!(s.editor.text, "Main next draft");
+    assert_eq!((s.editor.anchor, s.editor.focus), (9, 5));
+    assert!(!s.editor.focused);
+    s.editor.undo();
+    assert_eq!(s.editor.text, "Main draft");
     assert_eq!(s.messages[0].text, "Last main reply");
     assert_eq!(s.outbox.first_error(&Page::Main), Some("Couldn't send"));
     s.open(project);
     assert_eq!(s.editor.text, "Project draft");
+    s.open(Page::Main);
+    s.editor.redo();
+    assert_eq!(s.editor.text, "Main next draft");
 }
 
 #[test]
@@ -1985,7 +1996,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., moved_by_hand: false, reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., moved_by_hand: false, reached_end_by_hand: false, request_earlier: false }));
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -2098,6 +2109,72 @@ fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "entry/early-progress/earlier-request").is_none(), "same-run steering stays together");
+}
+
+#[test]
+fn recent_refresh_keeps_the_reader_and_repairs_a_missed_window_in_order() {
+    use std::sync::{Arc, Mutex};
+    let message = |i: u64| json!({
+        "id":format!("m{i}"), "role":"assistant", "text":"Message",
+        "created_at":"2026-12-01T12:00:00Z", "position":i,
+    });
+    let page = |range: std::ops::Range<u64>, cursor: &str| HistoryPage {
+        earlier_conversation: None, tracked_send: None, older: Some(HistoryCursor::Main(cursor.into())),
+        messages: range.map(|i| serde_json::from_value(message(i)).unwrap()).collect(),
+    };
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        history: (0..30).map(message).collect(), ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture), false);
+    s.next_read = f64::MAX;
+    s.recent_loaded(page(10..20, "10"));
+    s.away_from_latest = true;
+    s.recent_loaded(page(11..21, "11"));
+    assert_eq!(s.messages.first().unwrap().id.as_deref(), Some("m10"));
+    assert_eq!(s.older, Some(HistoryCursor::Main("10".into())));
+    s.recent_loaded(page(30..40, "30"));
+    assert_eq!(s.older, Some(HistoryCursor::Main("30".into())));
+    let mut rt = Runtime::new(s, view, (980., 650.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    pump(&mut rt, "gap recovery", |s| s.older.is_none());
+    let all: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages)
+        .map(|m| m.chronology().unwrap().1).collect();
+    assert_eq!(all, (0..40).collect::<Vec<_>>());
+    assert!(!rt.state.recent_loaded(page(30..40, "30")));
+    assert!(rt.state.older.is_none());
+}
+
+#[test]
+fn scrolling_toward_the_top_fetches_one_page_and_holds_the_visible_reply() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        history: (0..50).map(|i| json!({"id":format!("old{i}"),"role":"assistant","text":format!("Old {i}")})).collect(),
+        ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture), false);
+    s.next_read = f64::MAX;
+    s.messages = (50..65).map(|i| reply(&format!("m{i}"))).collect();
+    s.older = Some(HistoryCursor::Main("50".into()));
+    s.history_loaded = true;
+    s.transcript_opening = Some(TranscriptOpening::new(None, false));
+    let mut rt = Runtime::new(s, view, (1100., 650.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert_eq!(rt.state.transcript_windowed, Some(true));
+    assert!(!rt.state.earlier.is_pending() && rt.state.older_messages.is_empty());
+    let [x, y, w, h] = find(&rt, "transcript").unwrap();
+    for _ in 0..20 {
+        rt.wheel(x + w / 2., y + h / 2., 160.);
+        rt.frame(1. / 60.);
+        if rt.state.transcript_scroll.get().is_some_and(|pos| pos.request_earlier) { break; }
+    }
+    let (key, before) = rt.state.transcript_row.borrow().clone().expect("first visible message");
+    pump(&mut rt, "earlier page on upward scroll", |s| !s.older_messages.is_empty());
+    settle(&mut rt);
+    assert_eq!(rt.state.older_messages.len(), 50);
+    let after = find(&rt, &key).expect("visible anchor")[1] - find(&rt, "transcript").unwrap()[1];
+    assert!((before - after).abs() <= 2., "{key} moved from {before} to {after}");
+    assert!(find(&rt, "entry/old0").is_none(), "distant rows should remain unmounted");
 }
 
 #[test]
@@ -3705,7 +3782,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 let mut h = host.lock().unwrap();
                 let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1")
                     || path.starts_with("/api/agent?threadId=child&updates=1");
-                if matches!(path.as_str(), "/api/events?chatUpdates=1" | "/api/events?chatUpdates=1&live=1") || scoped {
+                if matches!(path.as_str(), "/api/events?chatUpdates=1" | "/api/events?chatUpdates=1&live=1&delta=1") || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
@@ -5330,7 +5407,7 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(!s.mark_visible_reply_read());
     s.messages[0].streaming = false;
     assert!(!s.mark_visible_reply_read(), "no receipt before geometry");
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false, request_earlier: false }));
     s.palette.open = true;
     assert!(!s.mark_visible_reply_read(), "the command palette covers the transcript");
     s.palette.open = false;
@@ -5425,7 +5502,7 @@ fn unread_worker_can_start_at_its_first_reply_after_a_read_handoff() {
         "role": "agent", "id": "assignment", "text": "Review the panel.",
     })).unwrap();
     s.messages = vec![assignment()];
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false, request_earlier: false }));
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["worker:child"], "assignment");
     s.open(Page::Main);
@@ -5481,7 +5558,8 @@ fn unread_opening_waits_for_an_earlier_page_and_reveals_in_one_frame() {
 
     rt.update(|s, _| s.older_messages[8].text = "An earlier card now takes up more room.\n\n".repeat(14));
     settle(&mut rt);
-    assert!((find(&rt, "entry/reply-11").unwrap()[1] - first).abs() <= 1., "growth above the viewport moved the first unread reply");
+    let after = find(&rt, "entry/reply-11").unwrap()[1];
+    assert!((after - first).abs() <= 1., "growth above the viewport moved the first unread reply from {first} to {after}");
 }
 
 #[test]
@@ -5500,7 +5578,7 @@ fn unread_receipt_survives_an_unrelated_or_stale_page_and_a_concurrent_read() {
     assert!(s.place_unread_divider());
     assert!(s.unread_visit.is_none(), "a disjoint window does not establish what is unread");
     assert!(s.land_transcript(&mut tx));
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., moved_by_hand: false, reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., moved_by_hand: false, reached_end_by_hand: false, request_earlier: false }));
     assert!(!s.mark_visible_reply_read(), "unknown order must not overwrite the saved receipt");
 
     s.messages = numbered_replies(0, 50);
@@ -5636,7 +5714,7 @@ fn a_reply_you_are_watching_never_flashes_the_sidebar_unread_dot() {
         {"id":"seen","role":"assistant","text":"Earlier"},
         {"id":"newest","role":"assistant","text":"Just arrived"},
     ])).unwrap();
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false, request_earlier: false }));
     assert!(s.reply_is_unread("main", "newest"), "not yet recorded as read");
     assert!(s.reading_latest("main"), "on screen at the newest message");
     assert!(!s.reading_latest("project"), "only the open conversation");
@@ -5911,7 +5989,7 @@ fn chat_web_links_open_in_the_work_area_browser_and_keep_the_conversation() {
             "id": "reply", "role": "assistant",
             "text": "Read [the guide](https://example.com/guide?a=1) or https://example.org/notes"
         })).unwrap()];
-        s.drafts.insert(page.clone(), "keep this draft".into());
+        s.editor = TextEdit::new("keep this draft");
         let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
         settle(&mut rt);
         assert!(!rt.state.work_area);
@@ -5922,7 +6000,7 @@ fn chat_web_links_open_in_the_work_area_browser_and_keep_the_conversation() {
             // The app poll turns this queued URL into a new browser page.
             assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(url), "{page:?}");
             assert_eq!(rt.state.page, page, "the conversation stays open beside the browser");
-            assert_eq!(rt.state.drafts.get(&page).map(String::as_str), Some("keep this draft"));
+            assert_eq!(rt.state.editor.text, "keep this draft");
         }
     }
 }
@@ -7582,6 +7660,42 @@ fn generated_attachment_waits_for_its_exact_run_and_the_sibling_text() {
     }]}"#, false).unwrap();
     assert!(page.messages[0].attachment_run_pending);
     assert_eq!(page.messages[0].thread_run(), Some(("worker", "run")));
+}
+
+#[test]
+fn chat_find_opens_the_nearest_earlier_result_without_losing_focus() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        history: (0..50).map(|i| json!({"id":format!("old{i}"),"role":"assistant",
+            "text":if i == 5 || i == 20 { "Needle" } else { "Other" }})).collect(),
+        ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture), false);
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.transcript_windowed = Some(true);
+    s.older = Some(HistoryCursor::Main("50".into()));
+    s.messages = vec![reply("needle")];
+    s.editor = TextEdit::new("unsent");
+    let mut rt = Runtime::new(s, view, (495., 670.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    rt.key(chord('f'));
+    settle(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("needle".into()), mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(rt.state.chat_find.current.as_deref(), Some("entry/needle"));
+    press(&mut rt, "chat-find-earlier");
+    pump(&mut rt, "nearest older result", |s| s.chat_find.current.as_deref() == Some("entry/old20"));
+    settle(&mut rt);
+    assert!(find(&rt, "chat-find-earlier").is_none());
+    assert!(rt.elements().into_iter().any(|e| e.key.as_deref() == Some("chat-find-query") && e.focused));
+    assert!((0. ..670.).contains(&find(&rt, "entry/old20").unwrap()[1]));
+    rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+    settle(&mut rt);
+    assert!(!rt.state.chat_find.open);
+    assert_eq!(rt.state.editor.text, "unsent");
 }
 
 #[test]

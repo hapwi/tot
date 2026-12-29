@@ -373,7 +373,7 @@ mod tests {
         press(&mut rt, "composer-command-editor");
         assert_eq!(rt.state.editor.text.trim(), "main notes");
         assert_eq!(recipient(&rt.state).map(|r| r.id.as_str()), Some("editor"));
-        assert_eq!(rt.state.drafts[&Page::Project("project-bot-1".into())], "private notes");
+        assert_eq!(rt.state.draft_text(&Page::Project("project-bot-1".into())), "private notes");
 
         key(&mut rt, Key::Text("/actas".into()));
         assert!(find(&rt, "composer-command-create-persona").is_some());

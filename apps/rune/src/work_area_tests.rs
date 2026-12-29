@@ -1417,6 +1417,7 @@ fn sidebar_switches_mini_chat_without_leaving_the_expanded_work_area() {
     assert_eq!(rt.state.page, crate::Page::Project("bot-demo".into()));
     assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
     rt.state.editor = rune::TextEdit::new("project draft");
+    rt.state.editor.set_selection(2, 7);
     click_app(&mut rt, "mini-chat-close");
     click_app(&mut rt, "main");
     assert_eq!(rt.state.page, crate::Page::Main);
@@ -1425,6 +1426,7 @@ fn sidebar_switches_mini_chat_without_leaving_the_expanded_work_area() {
     click_app(&mut rt, "mini-chat-size");
     click_app(&mut rt, "project/bot-demo");
     assert_eq!(rt.state.editor.text, "project draft");
+    assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (2, 7));
     assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat") && on(&rt, "transcript"));
 }
 
@@ -1452,7 +1454,7 @@ fn mini_chat_preserves_the_open_project_thread_and_draft() {
     click_app(&mut rt, "work-area-size-toggle");
     assert_eq!(rt.state.page, project);
     assert_eq!(rt.state.editor.text, "updated project draft");
-    assert_eq!(rt.state.drafts.get(&crate::Page::Main).map(String::as_str), Some("main draft"));
+    assert_eq!(rt.state.draft_text(&crate::Page::Main), "main draft");
 }
 
 #[test]
