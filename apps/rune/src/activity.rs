@@ -131,6 +131,9 @@ pub fn active_thread_working(
             .iter()
             .find(|c| c.id == *id)
             .is_some_and(|c| channel_bot_is_working(c, decisions)),
+        Page::ProjectThread { project, thread } => catalog.project_bots.iter().find(|bot| &bot.id == project)
+            .and_then(|bot| bot.threads.iter().find(|t| &t.thread_id == thread))
+            .is_some_and(|t| t.executing == Some(true) && decisions.live_attention_for_thread(thread).is_none()),
         Page::Persona { id, thread } => catalog.personas.iter().find(|p| p.id == *id)
             .and_then(|p| {
                 let id = thread.as_deref().or(p.thread_id.as_deref())?;
@@ -193,6 +196,7 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
     };
     let thread = match page {
         Page::Project(_) => project.and_then(|p| p.thread_id.as_deref()),
+        Page::ProjectThread { thread, .. } => Some(thread.as_str()),
         Page::Persona { id, thread } => thread.as_deref().or_else(|| {
             catalog.personas.iter().find(|p| p.id == *id)?.thread_id.as_deref()
         }),
@@ -221,7 +225,7 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
     };
     use crate::host::SendPhase;
     // Use this conversation's receipt immediately, before the catalog catches up.
-    let phase = if matches!(page, Page::Project(_) | Page::Persona { .. }) {
+    let phase = if matches!(page, Page::Project(_) | Page::ProjectThread { .. } | Page::Persona { .. }) {
         s.send_started.get(page).and_then(|send| match send.receipt_phase {
             Some(SendPhase::Unconfirmed) => Some(SendPhase::Unconfirmed),
             _ if !s.thread_starting() => None,

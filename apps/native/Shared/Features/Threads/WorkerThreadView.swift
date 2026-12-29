@@ -167,7 +167,9 @@ struct WorkerThreadView: View {
     }
     private var activelyUpdating: Bool {
         if agent?.isExecuting == true || activeRunId != nil { return true }
-        if let project = channel?.projectId { return store.phoneProjectIsRunning(project) }
+        if let project = channel?.projectId {
+            return store.phoneProjectIsRunning(project, thread: channel?.projectThreadID)
+        }
         if let channel { return store.phonePersonaIsRunning(channel.id) }
         return false
     }
@@ -1287,8 +1289,8 @@ struct PhoneChannelView: View {
         self.hostID = hostID
         self.openChannels = openChannels
         self.openTeam = openTeam
-        _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.id)
-        _savedAttempt = AppStorage(wrappedValue: Data(), "tot.channel.submission." + hostID + "." + channel.id)
+        _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.conversationKey)
+        _savedAttempt = AppStorage(wrappedValue: Data(), "tot.channel.submission." + hostID + "." + channel.conversationKey)
     }
 
     private var reference: WorkerReference? {
@@ -1657,7 +1659,8 @@ struct PhoneChannelView: View {
         attachmentPipeline.reset()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         var body: [String: Any] = ["id": channel.id, "text": bodyText, "messageId": submission.id, "clientBrowser": "none"]
-        if channel.projectId == nil, let sentThreadId { body["threadId"] = sentThreadId }
+        if let selected = channel.projectThreadID { body["threadId"] = selected }
+        else if channel.projectId == nil, let sentThreadId { body["threadId"] = sentThreadId }
         if !files.isEmpty { body["photos"] = files.map(\.id) }
         let path = channel.projectId == nil ? "/api/persona-chat" : "/api/project-chat"
         do {

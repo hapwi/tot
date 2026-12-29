@@ -617,6 +617,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
     let key = match &page {
         Page::Main => "main".to_owned(),
         Page::Project(id) => format!("project/{id}"),
+        Page::ProjectThread { thread, .. } => format!("project-thread/{thread}"),
         Page::Persona { id, .. } => format!("persona/{id}"),
         Page::Worker { thread, .. } | Page::WorkerReference { thread, .. } => format!("worker/{thread}"),
     };
@@ -636,7 +637,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         .continuous_corners()
         .hover_fill(if selected { c.active } else { c.hover })
         .on_press(move |s: &mut State| {
-            let mini = matches!(page, Page::Main | Page::Project(_))
+            let mini = matches!(page, Page::Main | Page::Project(_) | Page::ProjectThread { .. })
                 && s.work_area && !s.narrow.get() && s.work_area_state.bench.overlay();
             s.open_conversation(page.clone(), mini);
         });
@@ -1386,7 +1387,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             let c = &colors;
             let p = &s.catalog.project_bots[i];
             let selected = conversation_shown(s)
-                && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
+                && matches!(&s.page, Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } if id == &p.id);
             let menu_id = p.id.clone();
             let focus_pin = s.can_chat && !s.pins.is_pending(&p.id);
             let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
@@ -1410,7 +1411,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                     .min_w(0.)
                     .max_lines(1),
                 );
-            if selected && !matches!(s.page, Page::Project(_)) {
+            if selected && !matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) {
                 item = rail_selected(item, c);
             }
             let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
@@ -2641,13 +2642,38 @@ fn project_team(
         .clip_fade_linear(0., 6., 0., 12.)
         .scroll(ScrollSpec::default());
     let mut list = if popover { list } else { list.grow(1.) };
-    if !popover || s.page.is_worker() || bot_status.is_some() {
+    if !popover || s.page.is_worker() || matches!(s.page, Page::ProjectThread { .. }) || bot_status.is_some() {
         list = list.child(bot);
     }
     let section = |name: &str| {
         row().w_full().px(8.).pt(14.).pb(5.)
             .child(label(name, SECTION, c.secondary))
     };
+    let mut conversations: Vec<_> = p.threads.iter().filter(|t| Some(&t.thread_id) != p.thread_id.as_ref()).collect();
+    conversations.sort_by_key(|t| t.group.as_ref().map(|g| (&g.name, &g.id)));
+    let mut previous = None;
+    for t in conversations {
+        let heading = t.group.as_ref().map_or("Conversations", |g| g.name.as_str());
+        if previous != Some(heading) {
+            list = list.child(section(heading));
+            previous = Some(heading);
+        }
+        let page = Page::ProjectThread { project: p.id.clone(), thread: t.thread_id.clone() };
+        let name = t.title.as_deref().unwrap_or("Conversation");
+        let unread = t.latest_reply_id.as_deref().is_some_and(|reply| s.reply_is_unread(&t.thread_id, reply));
+        let selected = s.page == page;
+        let mut item = row().key(format!("project-thread-{}", t.thread_id)).w_full().min_h(row_h)
+            .px(8.).gap(10.).items_center().radius(8.).continuous_corners().hover_fill(c.hover)
+            .role("button").label(format!("Open conversation {name}")).focusable(true).press_on_return()
+            .on_press(move |s: &mut State| s.open(page.clone()))
+            .child(label(name, LABEL, c.text).max_lines(1).grow(1.).shrink().min_w(0.));
+        if let Some(status) = t.status() {
+            item = item.child(activity::status_slot(&s.activity, status, 13., 16., c));
+        } else if unread && !selected {
+            item = item.child(label("Unread", META, c.secondary));
+        }
+        list = list.child(if selected { selected_fill(item, c) } else { item });
+    }
     if !roster.current {
         list = list.child(section("Thread status unavailable"));
     }
@@ -3215,7 +3241,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else { (None, None, None) };
     let project = match &s.page {
         Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => None,
-        Page::Project(id) | Page::Worker { project: id, .. } => {
+        Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } => {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
     };
@@ -3223,7 +3249,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let wide_project = !work_beside && project_layout;
     let roster = project.map(|p| TeamRoster::new(s, p));
     let team_motion = !reduced_motion && s.surfaces.motion_enabled();
-    let context_open = matches!(s.page, Page::Project(_)) && s.project_context.is_open()
+    let context_open = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) && s.project_context.is_open()
         && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref();
     if context_open && !wide_project {
         let pane_width = if work_beside { bench_row - bench_width } else { content_width };
@@ -3265,6 +3291,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Main => crate::main_chat_name(),
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
+        Page::ProjectThread { project, thread } => s.project_thread(project, thread)
+            .and_then(|t| t.title.as_deref()).unwrap_or("Conversation"),
         Page::Worker { .. } | Page::WorkerReference { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
 
@@ -3278,7 +3306,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => content_width,
     };
     let column = (panel_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
-    let header_column = if !narrow && !mini && matches!(s.page, Page::Project(_)) {
+    let header_column = if !narrow && !mini && matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) {
         (panel_width - 2. * PROJECT_CHAT_HEADER_MARGIN - 2.).clamp(1., CHAT_COLUMN_MAX)
     } else {
         column
@@ -3286,7 +3314,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header_width = header_column;
 
     if !mini
-        && matches!(s.page, Page::Project(_))
+        && matches!(s.page, Page::Project(_) | Page::ProjectThread { .. })
         && let Some((id, project_tab)) = s.work_area_state.inset_pull_project()
         && project.and_then(|p| p.project_id.as_deref()) == Some(project_tab.project_id.as_str())
     {
@@ -3316,7 +3344,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None);
     }
 
-    let project_pulls = project.filter(|_| matches!(s.page, Page::Project(_)))
+    let project_pulls = project.filter(|_| matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }))
         .and_then(|p| p.project_id.as_ref().map(|id| (p, id)));
     let mut header_col = col()
         .w(header_width)
@@ -3516,7 +3544,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         has_tools = true;
         tools = tools.child(open_team_button(s, roster, &c, wide_project));
     }
-    if matches!(s.page, Page::Project(_))
+    if matches!(s.page, Page::Project(_) | Page::ProjectThread { .. })
         && let Some(button) = project.and_then(|project| project_context::button(s, project, &c))
     {
         has_tools = true;
@@ -3565,7 +3593,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }));
 
     let activity = if compact || in_worker { None } else { composer_activity_cards(s, title, &c, column) };
-    let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));
+    let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_) | Page::ProjectThread { .. });
     let (activity, mini_status) = if mini { (None, activity) } else { (activity, None) };
     let activity_clearance = if !mini && reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
     // Text scrolling under the activity line fades out behind it instead of showing through.
@@ -3726,7 +3754,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .transition(rune::Transition::none()));
         }
     }
-    let project_chat = matches!(s.page, Page::Project(_));
+    let project_chat = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. });
     let (worker_rows, activity_gaps) = if in_worker && !opening {
         worker_activity::transcript(s)
     } else {
@@ -4010,7 +4038,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
                 if let Some(status) = message.queue_status {
-                    item = item.child(if matches!(s.page, Page::Project(_)) {
+                    item = item.child(if matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) {
                         let icon = match status {
                             crate::transcript::QueueStatus::Queued => &icons::STATUS_WAITING,
                             crate::transcript::QueueStatus::Held => &icons::STATUS_PAUSED,
@@ -4295,7 +4323,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
-        Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
+        Page::ProjectThread { thread, .. } | Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
         Page::WorkerReference { .. } => None,
         Page::Persona { .. } => persona_thread.map(str::to_owned)
             .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(thread_scope),
@@ -4305,7 +4333,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }),
     };
     let private_thread = match &s.page {
-        Page::Worker { thread, .. } => Some(thread.as_str()),
+        Page::ProjectThread { thread, .. } | Page::Worker { thread, .. } => Some(thread.as_str()),
         Page::Project(_) => project.and_then(|p| p.thread_id.as_deref()),
         Page::Persona { .. } => persona_thread.or_else(|| persona.and_then(|p| p.thread_id.as_deref())),
         _ => None,
@@ -4506,7 +4534,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Keep the same chat mounted when a split hides the inspector. Reparenting
     // it cross-fades two copies instead of resizing the existing conversation.
-    let body = if project_layout && matches!(s.page, Page::Project(_)) {
+    let body = if project_layout && matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) {
         row().key("project-inspector-layout").grow(1.).min_w(0.).h_full()
             .child(body)
             .children(context_open.then(|| project_context::view(s, &c).w(inspector_width)
@@ -4753,8 +4781,8 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     });
     card = card.child(label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.).a11y_hidden());
     match (can_open, &s.page) {
-        (true, Page::Main | Page::Project(_)) => {
-            let project = matches!(s.page, Page::Project(_));
+        (true, Page::Main | Page::Project(_) | Page::ProjectThread { .. }) => {
+            let project = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. });
             let action = if project { "Open project team" } else { "Inspect work in flight" };
             card = card.role("button").label(format!("{workers}. {action}"))
                 .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)

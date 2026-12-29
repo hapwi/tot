@@ -953,7 +953,7 @@ priv fn pi_stream(
         let clock = std.sys.Clock.now()
         poll_provider_tools(db, plan, started, mut mcp, mut wire.deltas,
             clock >= next_poll || (interrupt_sent && clock >= interrupt_deadline))?
-        if interrupt_sent && clock >= interrupt_deadline {
+        if interrupt_sent && (clock >= interrupt_deadline || (clock >= next_poll && forced_turn(tx,plan)?)) {
             if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
                 pi_add_message_usage(mut usage_acc, u)
             }

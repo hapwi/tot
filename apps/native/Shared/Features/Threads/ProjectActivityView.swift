@@ -77,7 +77,7 @@ struct ProjectActivityView: View {
         let current = store.projectActivity.first { $0.id == group.id }
         let shown = current ?? group
         let bot = store.projectBot(for: group) ?? shown.bot
-        let threads = bot?.visibleThreads ?? []
+        let threads = bot?.threads ?? []
         let main = bot?.mainProjectThread
         let channel = bot.flatMap { store.phoneChannel(forProjectBot: $0.id) }
         let known = Set(threads.map(\.id) + shown.agents.map(\.threadId))
@@ -113,14 +113,25 @@ struct ProjectActivityView: View {
                     if let environment = shown.environmentId {
                         ForEach(threads.filter { $0.id != main?.id }) { thread in
                             let title = thread.title ?? "Project bot"
-                            NavigationLink(value: thread.reference(title: title, environment: environment)) {
-                                ActivityDrawerRow {
-                                    VStack(alignment: .leading, spacing: 4) {
+                            let reference = thread.reference(title: title, environment: environment)
+                            let row = ActivityDrawerRow {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
                                         Text(title).font(.tot(.body, weight: .medium)).lineLimit(2)
-                                        Text(thread.statusLabel).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                                        if thread.unread == true { UnreadIndicator() }
                                     }
+                                    Text([thread.group?.name, thread.statusLabel].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                                 }
-                            }.buttonStyle(.plain)
+                            }
+                            if let channel, let openChannel {
+                                Button {
+                                    openChannel(.init(id: channel.id, title: title, projectId: channel.projectId,
+                                                      thread: reference, projectThreadID: thread.id))
+                                } label: { row }.buttonStyle(.plain)
+                            } else {
+                                NavigationLink(value: reference) { row }.buttonStyle(.plain)
+                            }
                         }
                     }
                 }

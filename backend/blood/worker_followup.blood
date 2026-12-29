@@ -29,7 +29,7 @@ CREATE VIEW IF NOT EXISTS tot_worker_followup_links AS
 "#
 
 struct FollowupAsk {
-    action: str, message: str, mode: str, request: str, selection: str, sender: str
+    action: str, message: str, mode: str, request: str, selection: str, sender: str, schema: str = ""
 }
 
 struct WorkerSwitch {
@@ -152,6 +152,7 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
     }
     let input = first(tx,"SELECT json_array(nullif(?1,''),json(coalesce(nullif(?2,''),'null')),?3)",
         [ask.message.clone(),ask.selection.clone(),ask.mode.clone()],"")?
+    if ask.schema!="" { input=first(tx,"SELECT json_insert(?,'$[#]',json(?))",[input,ask.schema.clone()],"")? }
     let prior = first(tx,r#"SELECT json_object('input',input_json,'accepted',json(accepted_json)) FROM tot_worker_followups WHERE command_id=?1
         UNION ALL SELECT json_object('input',s.input_json,'accepted',json_set(s.accepted_json,'$.status',
             CASE WHEN e.status='succeeded' THEN 'delivered' WHEN e.status IN ('pending','running') THEN 'pending' ELSE 'unconfirmed' END))
@@ -218,17 +219,9 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
     if mode == "auto-accept-edits" && worker_edit_state(host,tx,env,thread,run)? == "" {
         return denied(409,"The worker's edit access or checkout changed.")
     }
-    if lead && !changed && !waiting && status=="running" {
-        let cmd = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
-            'text',?3,'createdBy','agent','creationSource','mcp','senderThreadId',?4,'attachments',json_array())"#,
-            [thread.clone(),command.clone(),text.clone(),ask.sender.clone()],"")?
-        if steer_chat(tx,std.json.decode<std.json.Value>(cmd)?,run,now)? {
-            let accepted = first(tx,r#"SELECT json_object('environmentId',?,'threadId',?,'runId',?,'messageId',?,
-                'status','pending','delivery','steered')"#,[env.clone(),thread.clone(),run.clone(),command.clone()],"")?
-            run_sql(tx,"INSERT INTO tot_worker_steers(command_id,thread_id,run_id,sender,input_json,accepted_json) VALUES(?,?,?,?,?,?)",
-                [command,thread.clone(),run.clone(),ask.sender.clone(),input,accepted.clone()])?
-            return http.Response.json(200,std.json.decode<std.json.Value>(accepted)?)
-        }
+    if lead && ask.schema=="" && !changed && !waiting && status=="running" {
+        let accepted = steer_worker_followup(tx,env,thread,run,command,text,ask.sender,input,now)?
+        if accepted!="" { return http.Response.json(200,std.json.decode<std.json.Value>(accepted)?) }
     }
     if ask.mode == "steer" { return denied(409,"This worker cannot be steered now. Use auto to queue the message on the same worker.") }
     let delivery = if !active && !waiting { "start" } else if active && changed { "restart" } else { "queue" }
@@ -249,7 +242,23 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
     http.Response.json(200,std.json.decode<std.json.Value>(result)?)
 }
 
-// Restarts go first. Messages then run in the order Tot accepted them.
+priv fn steer_worker_followup(tx: Tx, env: str, thread: str, run: str, command: str, text: str,
+    sender: str, input: str, now: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let cmd = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
+        'text',?3,'createdBy','agent','creationSource','mcp','senderThreadId',?4,'attachments',json_array())"#,
+        [thread.clone(),command.clone(),text.clone(),sender.clone()],"")?
+    if steer_chat(tx,std.json.decode<std.json.Value>(cmd)?,run,now)? {
+        let accepted = first(tx,r#"SELECT json_object('environmentId',?,'threadId',?,'runId',?,'messageId',?,
+            'status','pending','delivery','steered')"#,[env.clone(),thread.clone(),run.clone(),command.clone()],"")?
+        run_sql(tx,"INSERT INTO tot_worker_steers(command_id,thread_id,run_id,sender,input_json,accepted_json) VALUES(?,?,?,?,?,?)",
+            [command.clone(),thread.clone(),run.clone(),sender.clone(),input.clone(),accepted.clone()])?
+        return accepted
+    }
+    ""
+}
+
+// Restarts go first. Unmoved messages retain their acceptance order.
 priv fn next_followup(tx: Tx) -> Vec<str> needs { SQLite } fails { DbError } {
     let commands: Vec<str> = Vec.new()
     let rows = statement(tx,r#"SELECT f.command_id FROM tot_worker_followups f
@@ -261,7 +270,7 @@ priv fn next_followup(tx: Tx) -> Vec<str> needs { SQLite } fails { DbError } {
           AND NOT EXISTS(SELECT 1 FROM tot_codex_starts WHERE thread_id=f.thread_id)
           AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=f.thread_id)
           AND f.rowid=(SELECT x.rowid FROM tot_worker_followups x WHERE x.thread_id=f.thread_id AND x.status='pending'
-            ORDER BY x.delivery!='restart',x.rowid LIMIT 1)
+            ORDER BY x.delivery!='restart',coalesce(x.accepted_json->>'queuePosition',x.rowid),x.rowid LIMIT 1)
         ORDER BY f.rowid"#,[])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? { commands.push(column(rows,0)?) }
@@ -392,6 +401,8 @@ priv fn advance_followup(host: Tx, tx: Tx, command: str) -> bool
     finish_switch(tx,command,result)?
     let key = std.text.strip_prefix(command,"tot-worker-follow-up:") ?? command
     let input = scalar(tx,"SELECT input_json FROM tot_worker_followups WHERE command_id=?",command,"")?
+    let schema = scalar(tx,"SELECT ?->3",input,"")?
+    if schema!="" { request_output(tx,thread,scalar(tx,"SELECT ?->>'runId'",result,"")?,schema)? }
     save_setting(host,"worker-follow-up:$key",first(host,"SELECT json_object('input',?,'accepted',json(?))",[input,result.clone()],"")?)?
     let record = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
     continue_worker_records(host,tx,target,record,std.json.decode<std.json.Value>(attr(row,"binding"))?,result,now,false)?

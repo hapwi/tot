@@ -1,0 +1,112 @@
+namespace tot
+
+priv const WORKSPACE_TOOLS: str = r#"{
+"tot_run_scheduled_task_now":{"roles":"m","description":"Run a saved routine once on this host without changing its schedule. Quote the user in evidence. A queued run starts when the conversation is available.","schema":{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string","minLength":1,"maxLength":1000},"evidence":{"type":"string","minLength":1,"maxLength":2000},"clientRequestId":{"type":"string","minLength":1,"maxLength":128}},"required":["taskId","evidence"]}},
+"tot_thread_search":{"roles":"ml","description":"Find active conversations by title, branch, PR, project or recent message text. Results are scoped to authorized projects.","schema":{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","minLength":2,"maxLength":256},"projectId":{"type":"string","minLength":1,"maxLength":1000},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["query"]}},
+"tot_queue":{"roles":"ml","description":"List a thread queue in send order, read one item or (with user evidence) edit text, cancel, reorder before another id or null for end, or promote_to_steer for the exact active run. Attachments stay with edits.","schema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1,"maxLength":1000},"action":{"type":"string","enum":["list","read","edit","cancel","reorder","promote_to_steer"]},"queuedRunId":{"type":"string","minLength":1,"maxLength":1000},"text":{"type":"string","minLength":1,"maxLength":100000},"beforeRunId":{"anyOf":[{"type":"string","minLength":1,"maxLength":1000},{"type":"null"}]},"targetRunId":{"type":"string","minLength":1,"maxLength":1000},"cursor":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":100},"evidence":{"type":"string","minLength":1,"maxLength":2000}},"required":["action"]}},
+"tot_task_cancel":{"roles":"ml","description":"Stop one delegated task and its follow-ups, descendants and pull request watches. Keeps previous results. Quote the user in evidence.","schema":{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string","minLength":1,"maxLength":1000},"evidence":{"type":"string","minLength":1,"maxLength":2000},"reason":{"type":"string","minLength":0,"maxLength":2000},"clientRequestId":{"type":"string","minLength":1,"maxLength":128}},"required":["taskId","evidence"]}},
+"tot_thread_force_stop":{"roles":"ml","description":"Only when the user explicitly requests a force stop after Stop was ignored. Requires the exact thread and run. For a delegate use task_cancel.","schema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1,"maxLength":1000},"runId":{"type":"string","minLength":1,"maxLength":1000},"evidence":{"type":"string","minLength":1,"maxLength":2000}},"required":["threadId","runId","evidence"]}},
+"tot_create_threads":{"roles":"ml","description":"Create up to 20 independent conversations in one registered project checkout. This does not assign workers. Main chat supplies projectId. Omit prompt for idle, or quote the user\u2019s exact prompt. Access stays unchanged. Reuse clientRequestId on retry.","schema":{"type":"object","additionalProperties":false,"properties":{"threads":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"title":{"type":"string","minLength":1,"maxLength":160},"prompt":{"type":"string","minLength":1,"maxLength":20000},"target":{"type":"object","additionalProperties":false,"properties":{"model":{"type":"string","minLength":1,"maxLength":256},"providerInstanceId":{"type":"string","minLength":1,"maxLength":128},"options":{"type":"object"}},"required":["model"]},"runtimeMode":{"type":"string","enum":["inherit","full-access","auto-accept-edits","auto","approval-required"]},"interactionMode":{"type":"string","enum":["inherit","default"]}},"required":[]},"maxItems":20,"minItems":1},"projectId":{"type":"string","minLength":1,"maxLength":1000},"clientRequestId":{"type":"string","minLength":1,"maxLength":128},"evidence":{"type":"string","minLength":1,"maxLength":2000}},"required":["threads","evidence"]}},
+"tot_thread_update":{"roles":"mlw","description":"Rename a thread with title or regenerate_title from the opening request. Defaults to this thread. Workspace and access stay unchanged.","schema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1,"maxLength":1000},"action":{"type":"string","enum":["rename","regenerate_title"]},"title":{"type":"string","minLength":1,"maxLength":512},"clientRequestId":{"type":"string","minLength":1,"maxLength":128}},"required":["action"]}},
+"tot_thread_group":{"roles":"mlw","description":"Group or ungroup a thread. A group has an id, name and optional icon. Reuse the exact group returned by search. Grouping never sends messages.","schema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1,"maxLength":1000},"action":{"type":"string","enum":["group","ungroup"]},"group":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":64},"name":{"type":"string","minLength":1,"maxLength":80},"icon":{"type":"object"}},"required":["id","name"]}},"required":["action"]}},
+"tot_thread_configure":{"roles":"mlw","description":"Read provider, model, options and modes. To change modelSelection, quote the current user in evidence. Access modes stay unchanged. Use worker_control models to see available selections.","schema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1,"maxLength":1000},"modelSelection":{"type":"object","additionalProperties":false,"properties":{"instanceId":{"type":"string","minLength":1,"maxLength":128},"model":{"type":"string","minLength":1,"maxLength":256},"options":{"anyOf":[{"type":"object"},{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":128},"value":{}},"required":["id","value"]},"maxItems":40,"minItems":0}]}},"required":["instanceId","model"]},"evidence":{"type":"string","minLength":1,"maxLength":2000},"clientRequestId":{"type":"string","minLength":1,"maxLength":128}},"required":[]}},
+"tot_send_to_user":{"roles":"mlw","description":"Show a Markdown message verbatim in this conversation before the turn ends. Use for a draft, code block or context the user needs immediately. Do not repeat it in your reply.","schema":{"type":"object","additionalProperties":false,"properties":{"message":{"type":"string","minLength":1,"maxLength":4000}},"required":["message"]}},
+"tot_submit_output":{"roles":"mlw","description":"Return requested structured data in json as JSON text. Correct a rejected value and resubmit. A stopped run cannot submit.","schema":{"type":"object","additionalProperties":false,"properties":{"json":{"type":"string","minLength":1,"maxLength":200000}},"required":["json"]}}
+}"#
+
+// End catalog.
+
+priv fn workspace_role(tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError } {
+    if plan.interaction!="default" { return "" }
+    if plan.thread.starts_with("tot-chat:") { return "m" }
+    if plan.thread.starts_with("tot-project-bot:") { return "l" }
+    if !plan.thread.starts_with("tot-") &&
+       scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" { return "w" }
+    ""
+}
+
+priv fn workspace_operation(name: str) -> bool {
+    name.starts_with("tot_") && name.len()<64 && provider_slug(name) && WORKSPACE_TOOLS.contains("\"$name\":")
+}
+
+fn workspace_tools(tx: Tx, plan: CodexStart, base: str) -> str needs { SQLite } fails { DbError } {
+    let role = workspace_role(tx,plan)?
+    if role=="" { return base.clone() }
+    first(tx,r#"SELECT json_group_array(json(item)) FROM (
+        SELECT value item FROM json_each(?1) UNION ALL
+        SELECT json_object('type','function','name',key,'description',value->>'description',
+            'inputSchema',json(value->'schema')) FROM json_each(?2) WHERE instr(value->>'roles',?3)>0
+              AND (coalesce(value->>'full',0)=0 OR ?4='full-access'))"#,
+        [base.clone(),WORKSPACE_TOOLS,role,plan.mode.clone()],base)?
+}
+
+priv struct WorkspaceCall {
+    plan: CodexStart, started: CodexStarted, tool: str, role: str, env: str, session: str,
+    args: std.json.Value, call: str
+}
+
+priv fn workspace_live(tx: Tx, request: WorkspaceCall) -> bool
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let plan = request.plan
+    let _ = active_provider_run(tx,plan,request.started)?
+    if request.env=="" || !local_work_enabled(tx)? || connected_environment(tx)?!=request.env ||
+       !decision_authorized(tx,tx,plan)? || workspace_role(tx,plan)?!=request.role ||
+       !same_chat_generation(tx,request.session)? { return false }
+    if request.role=="w" { return verify_delegation(tx,plan)? }
+    if request.role=="l" { return lead_request(tx,tx,plan)?!="" &&
+        stored_json(tx,"persona-request-kind:${plan.thread}:${plan.message}")?.as_str()!=.Some("room-peer") }
+    request.role=="m" && main_tool_request(tx,tx,plan)?!=""
+}
+
+priv fn same_chat_generation(tx: Tx, before: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let current = chat_owner(tx,tx)?
+    before!="" && current!="" && first(tx,r#"SELECT 1 WHERE ?1->>'threadId'=?2->>'threadId'
+        AND ?1->>'epoch'=?2->>'epoch' AND ?1->>'environmentId'=?2->>'environmentId' AND ?1->>'id'=?2->>'id'"#,
+        [before.clone(),current],"")?=="1"
+}
+
+priv fn workspace_evidence(tx: Tx, request: WorkspaceCall) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let words = attr(request.args,"evidence").trim()
+    if words=="" || units(words)>2000 { return false }
+    if request.role=="w" { return forge_evidence(tx,request.plan,words)? }
+    let text = if request.role=="l" { lead_request(tx,tx,request.plan)? } else { main_tool_request(tx,tx,request.plan)? }
+    text.contains(words)
+}
+
+priv fn workspace_call(tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, WorkspaceFiles }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let role = workspace_role(tx,plan)?
+    if role=="" || attr(params,"threadId")!=started.native_thread || attr(params,"turnId")!=started.native_turn ||
+       !valid_id(attr(params,"callId")) || attr(params,"namespace")!="" { return "" }
+    let name = attr(params,"tool")
+    let spec = first(tx,r#"SELECT value->'schema' FROM json_each(?1) WHERE key=?2 AND instr(value->>'roles',?3)>0
+        AND (coalesce(value->>'full',0)=0 OR ?4='full-access')"#,[WORKSPACE_TOOLS,name.clone(),role.clone(),plan.mode.clone()],"")?
+    if spec=="" { return "" }
+    let args = member(params,"arguments")
+    let encoded = std.json.encode(args)
+    if encoded.len()>1048576 || encoded.contains("\\u0000") { return "Invalid tool input or request too large." }
+    let error = validate_value(std.json.decode<std.json.Value>(spec)?,args)
+    if error!="" { return clip(error,500) }
+    let c = WorkspaceCall { plan:plan.clone(),started:started.clone(),role,tool:name.clone(),env:connected_environment(tx)?,
+        session:chat_owner(tx,tx)?,args,call:attr(params,"callId") }
+    if !workspace_live(tx,c)? { return "" }
+    if name=="tot_thread_search" { return workspace_search(tx,c)? }
+    transaction(tx.db,true,|mut t: Tx| -> str {
+        if !workspace_live(t,c)? { return "" }
+        if name=="tot_run_scheduled_task_now" { return workspace_run_routine(t,c)? }
+        if name=="tot_create_threads" { return workspace_create(t,c)? }
+        if name=="tot_task_cancel" { return workspace_cancel(t,c)? }
+        if name=="tot_submit_output" { return workspace_output(t,c)? }
+        if name=="tot_send_to_user" { return workspace_send(t,c)? }
+        let record = workspace_thread(t,c,attr(c.args,"threadId"))?
+        if record=="" { return "" }
+        match name {
+            "tot_thread_update" | "tot_thread_group" => workspace_metadata(t,c,record)?,
+            "tot_thread_configure" => workspace_configure(t,c,record)?,
+            "tot_thread_force_stop" => workspace_force_stop(t,c)?,
+            "tot_queue" => workspace_queue(t,c,record)?,
+            _ => ""
+        }
+    })?
+}

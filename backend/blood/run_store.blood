@@ -181,7 +181,7 @@ fn apply_run_record(tx: Tx, event: Event, move data: str) needs { SQLite } fails
         // A concurrent lifecycle event may have been prepared before these independent updates.
         let prior = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id=?",attr(event.payload,"id"),"")?
         if prior != "" {
-            for path in ["$.delegatedCompletion","$.delegatedTaskId","$.restartCancelledBackgroundWork"] {
+            for path in ["$.delegatedCompletion","$.delegatedTaskId","$.restartCancelledBackgroundWork","$.outputSchema","$.output"] {
                 data = first(tx,r#"SELECT CASE WHEN json_type(?1,?3) IS NULL AND json_type(?2,?3) IS NOT NULL
                     THEN json_set(?1,?3,json(?2->?3)) ELSE ?1 END"#,[data,prior.clone(),path.clone()],"")?
             }

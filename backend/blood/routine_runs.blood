@@ -221,14 +221,14 @@ fn run_routines(host: Tx, tx: Tx, session: std.json.Value, ready: bool, now: i64
             } else {
                 routine = std.json.decode<std.json.Value>(routine_row(host,id)?)?
                 // An interval waits a full cadence after its previous run ends.
-                if enabled_routine(routine) && attr(schedule,"type") == "interval" {
+                if !flag(run,"manual") && enabled_routine(routine) && attr(schedule,"type") == "interval" {
                     routine = with_member(routine,"nextRunAt",json_text(iso_ms(now + (member(schedule,"everyMs").as_i64() ?? 60000i64))))
                     save_routine(host,routine)?
                 }
                 run = std.json.Value.Null
             }
         }
-        if gone || !enabled_routine(routine) { continue }
+        if gone || (!enabled_routine(routine) && !flag(run,"manual")) { continue }
         if run.is_null() && attr(schedule,"type") == "event" {
             let queued = first(host,"SELECT json_object('seq',seq,'run',json(value)) FROM tot_routine_webhook_queue WHERE routine_id=? ORDER BY seq LIMIT 1",[id.clone()],"")?
             if queued != "" {
@@ -259,7 +259,7 @@ fn run_routines(host: Tx, tx: Tx, session: std.json.Value, ready: bool, now: i64
             }
         }
         if attr(run,"status") != "pending" { continue }
-        if missed(schedule,attr(run,"scheduledFor"),now) {
+        if !flag(run,"manual") && missed(schedule,attr(run,"scheduledFor"),now) {
             save_routine_run(host,with_state(run,state_of("skipped",MISSED_ROUTINE)),now)?
             continue
         }

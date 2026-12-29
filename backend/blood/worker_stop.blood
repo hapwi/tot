@@ -45,7 +45,7 @@ priv fn request_stop(host: Tx, req: http.Request) -> StopAttempt
         selected = if input.get("environmentId").is_some() { field(input,"environmentId") } else { env.clone() }
         if input.get("stopMode").is_some() { mode = field(input,"stopMode") }
     }
-    if !valid_id(thread) || !valid_id(run) || (mode != "pause" && mode != "stop") {
+    if !valid_id(thread) || !valid_id(run) || (mode != "pause" && mode != "stop" && mode!="force") {
         return .Reply(denied(400,"Choose a verified worker thread, run and stop mode."))
     }
     if env == "" || env != selected || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
@@ -57,6 +57,16 @@ priv fn request_stop(host: Tx, req: http.Request) -> StopAttempt
     }
     let target = first(host,"SELECT json_array(?,?,?)",[env.clone(),thread.clone(),run.clone()],"")?
     let key = "run-stop:$target"
+    if request && mode=="force" {
+        let stop = stored_json(host,"stopped-run:$run")?
+        if attr(stop,"threadId")!=thread || attr(stop,"stopMode")!="stop" ||
+           !authorized(host,scalar(host,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?)? {
+            return .Reply(denied(409,"First stop the selected run."))
+        }
+        let result = force_local_turn(host,thread,run)?
+        if !result.starts_with("{") { return .Reply(denied(409,result)) }
+        return .Wait { env,thread,run,key,mode:"stop" }
+    }
     if stop_snapshot(host,env,thread,run,key,mode,request)? is .Some(response) { return .Reply(move response) }
     .Wait { env,thread,run,key,mode }
 }

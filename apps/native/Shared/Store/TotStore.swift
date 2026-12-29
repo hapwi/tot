@@ -536,6 +536,8 @@ final class TotStore {
         let id, title: String
         let projectId: String?
         let thread: WorkerReference?
+        var projectThreadID: String? = nil
+        var conversationKey: String { projectThreadID ?? id }
     }
 
     var phonePersonas: [PhoneChannel] {
@@ -568,6 +570,10 @@ final class TotStore {
     func phoneThread(for channel: PhoneChannel) -> WorkerReference? {
         guard let environment = personaEnvironment else { return channel.thread }
         if let projectId = channel.projectId {
+            if let selected = channel.projectThreadID {
+                return projectBotActivities[projectId]?.threads.first { $0.id == selected }?
+                    .reference(title: channel.title, environment: environment)
+            }
             return projectBotActivities[projectId]?.mainProjectThread?.reference(title: channel.title, environment: environment)
                 ?? channel.thread
         }
@@ -723,8 +729,9 @@ final class TotStore {
         return !phoneFlightProjects.isEmpty || personaActivity.contains { $0.visibleThreads.contains(where: \.isInFlight) }
     }
 
-    func phoneProjectIsRunning(_ id: String) -> Bool {
+    func phoneProjectIsRunning(_ id: String, thread: String? = nil) -> Bool {
         guard phase == "Connected" else { return false }
+        if let thread { return projectBotActivities[id]?.threads.contains { $0.id == thread && $0.isInFlight } == true }
         if projectBotActivities[id]?.isWorking == true { return true }
         // The same grouping as Team also resolves workers whose thread carries only its parent.
         return projectActivity.contains { group in
@@ -788,7 +795,7 @@ final class TotStore {
         let scopedProjectId = channel?.projectId ?? workerProjectId
         let scopedBot = scopedProjectId.flatMap { projectBotActivities[$0] }
         let scopedProjectName = channel?.projectId != nil ? channel?.title : scopedBot?.name
-        let scopedBotThreadId = scopedBot?.mainProjectThreadId ?? (channel?.projectId != nil ? channel?.thread?.threadId : nil)
+        let scopedBotThreadId = channel?.projectThreadID ?? scopedBot?.mainProjectThreadId ?? (channel?.projectId != nil ? channel?.thread?.threadId : nil)
         let scopedBotId = scopedBot?.id ?? (channel?.projectId != nil ? channel?.id : nil)
         return item.resolvedSender(
             projectId: scopedProjectId,
@@ -833,7 +840,7 @@ final class TotStore {
             let channel = activity.map { PhoneChannel(id: $0.id, title: title, projectId: id, thread: thread) }
             return DrawerProjectChannel(id: id, title: title, channel: channel,
                 pinned: activity?.pinned ?? false, working: activity?.isWorking ?? false,
-                unread: phase == "Connected" && thread != nil && main?.unread == true && main?.latestReplyId != nil,
+                unread: phase == "Connected" && activity?.threads.contains { $0.unread == true && $0.latestReplyId != nil } == true,
                 lastActivityAtMs: activity?.lastActivityAtMs ?? 0)
         }.sorted {
             if $0.pinned != $1.pinned { return $0.pinned }
@@ -919,7 +926,7 @@ final class TotStore {
             if let projectId = channel.projectId { return projectBotActivities[projectId] }
             return allPhonePersonaActivities[channel.id]
         }
-        let root = threadId ?? persona?.mainProjectThreadId ?? channel.flatMap { channel in
+        let root = threadId ?? channel?.projectThreadID ?? persona?.mainProjectThreadId ?? channel.flatMap { channel in
             personaSummaries.first { $0.id == channel.id }?.threadId
         }
         let thread = activityCatalogCurrent ? persona?.threads.first { $0.id == root } : nil

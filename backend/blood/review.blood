@@ -79,6 +79,7 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
         save_setting(host,"review-current:$lead",scalar(host,"SELECT ?->'taskId'",target,"")?)?
     }
     first(host,r#"SELECT json_set(json_remove(?1,'$.projectId','$.environmentId'),
+        '$.output',json((SELECT payload_json->'$.output.value' FROM orchestration_v2_projection_runs WHERE run_id=?1->>'runId')),
         '$.singleEvidence',json(?6),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 THEN 'true' ELSE 'false' END),'$.decision',?2->>'action','$.evidence',json(?3),'$.workerResult',json(?5),
         '$.failedChecks',json((SELECT json_group_array(json(value)) FROM json_each(?4) WHERE value->>'failed'=1)),
         '$.note',CASE WHEN ?1->>'$.plan.proof'='direct'

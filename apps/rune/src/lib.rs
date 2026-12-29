@@ -102,6 +102,7 @@ enum Page {
     #[default]
     Main,
     Project(String),
+    ProjectThread { project: String, thread: String },
     Persona { id: String, thread: Option<String> },
     Worker {
         project: String,
@@ -374,6 +375,10 @@ impl State {
     fn persona(&self, id: &str) -> Option<&host::Persona> {
         self.catalog.personas.iter().find(|p| p.id == id)
     }
+    fn project_thread(&self, project: &str, thread: &str) -> Option<&host::PersonaThread> {
+        self.catalog.project_bots.iter().find(|p| p.id == project)?
+            .threads.iter().find(|t| t.thread_id == thread)
+    }
     fn target(&self) -> History {
         let project = |id: &str| self.catalog.project_bots.iter().find(|c| c.id == id);
         match &self.page {
@@ -385,6 +390,8 @@ impl State {
                     .map_or(History::Empty, |t| History::Thread(t.clone())),
                 None => History::Unavailable,
             },
+            Page::ProjectThread { project, thread } => self.project_thread(project, thread)
+                .map_or(History::Unavailable, |_| History::Thread(thread.clone())),
             Page::Persona { id, thread } => match self.persona(id) {
                 Some(persona) => thread.as_ref().or(persona.thread_id.as_ref())
                     .map_or(History::Empty, |thread| History::Thread(thread.clone())),
@@ -407,7 +414,7 @@ impl State {
         };
         let generations = match &self.page {
             Page::Main => None,
-            Page::Project(id) | Page::Worker { project: id, .. } => self.catalog.project_bots.iter()
+            Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } => self.catalog.project_bots.iter()
                 .find(|channel| &channel.id == id).map(|channel| &channel.image_generations),
             Page::Persona { id, .. } => self.persona(id).map(|persona| &persona.image_generations),
             Page::WorkerReference { .. } => None,
@@ -423,13 +430,13 @@ impl State {
         })
     }
     fn project_history_live(&self) -> bool {
-        matches!(self.page, Page::Project(_)) && self.scoped_history_live()
+        matches!(self.page, Page::Project(_) | Page::ProjectThread { .. }) && self.scoped_history_live()
     }
 
     fn history_tracking(&self) -> Option<&str> {
         self.send_started.get(&self.page).map(|send| send.id.as_str())
             .or_else(|| {
-                if !matches!(self.page, Page::Main | Page::Project(_)) { return None; }
+                if !matches!(self.page, Page::Main | Page::Project(_) | Page::ProjectThread { .. }) { return None; }
                 self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
                     .map(|entry| entry.id.as_str())
             })
@@ -524,7 +531,7 @@ impl State {
         self.history_loaded = true;
         changed |= std::mem::take(&mut self.worker_history_cached);
         if let Some(receipt) = page.tracked_send.as_ref()
-            && matches!(self.page, Page::Main | Page::Project(_)) {
+            && matches!(self.page, Page::Main | Page::Project(_) | Page::ProjectThread { .. }) {
             if let Some(timer) = &self.chat_timing { timer.acknowledged(&receipt.id); }
             changed |= self.outbox.confirm_receipt(&self.page, &receipt.id);
         }
@@ -596,7 +603,7 @@ impl State {
                 return changed;
             }
         }
-        if matches!(self.page, Page::Project(_)) {
+        if matches!(self.page, Page::Project(_) | Page::ProjectThread { .. }) {
             let start = self.older_messages.iter().chain(&self.messages)
                 .position(|row| row.id.as_ref().is_some_and(|id| ids.contains(id)));
             let Some(start) = start else {
@@ -771,7 +778,7 @@ impl State {
         let host = self.host.clone();
         let cache = self.startup_cache.clone();
         let settled_project = match &self.page {
-            Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
+            Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } => Some(id.clone()),
             _ => None,
         };
         // Ask for one desktop snapshot. Older hosts ignore the header and catch up
@@ -893,6 +900,7 @@ impl State {
                 Some((id, channel.latest_reply_id.as_deref()?))
             }
             Page::Persona { id, thread: None } => Some((id, self.persona(id)?.latest_reply_id.as_deref()?)),
+            Page::ProjectThread { project, thread } => Some((thread, self.project_thread(project, thread)?.latest_reply_id.as_deref()?)),
             Page::Persona { id, thread: Some(thread) } => {
                 let state = self.persona(id)?.threads.iter().find(|item| &item.thread_id == thread)?;
                 Some((thread, state.latest_reply_id.as_deref()?))
@@ -1055,7 +1063,7 @@ impl State {
     fn land_transcript(&mut self, tx: &mut Tx) -> bool {
         let Some(opening) = &self.transcript_opening else { return false; };
         if !self.transcript_shown() { return false; }
-        let cached_project = opening.cached && matches!(self.page, Page::Project(_));
+        let cached_project = opening.cached && matches!(self.page, Page::Project(_) | Page::ProjectThread { .. });
         if !self.history_loaded && (matches!(self.history_error, Some(HistoryNotice::Reconnecting))
             || self.history_error.is_none() && !matches!(self.target(), History::Empty | History::Unavailable))
         {
@@ -1130,7 +1138,7 @@ impl State {
     fn post_persona_read(&self, reply: &str) {
         let threads = match &self.page {
             Page::Persona { id, .. } => self.persona(id).map(|p| p.threads.as_slice()),
-            Page::Project(id) => self.catalog.project_bots.iter().find(|p| &p.id == id).map(|p| p.threads.as_slice()),
+            Page::Project(id) | Page::ProjectThread { project: id, .. } => self.catalog.project_bots.iter().find(|p| &p.id == id).map(|p| p.threads.as_slice()),
             _ => None,
         };
         let Some(threads) = threads else { return; };
@@ -1417,8 +1425,8 @@ impl State {
         let reopens = !self.transcript_shown();
         if reopens { self.unread_visit = None; }
         let mut refresh_project = false;
-        if let Page::Project(id) | Page::Worker { project: id, .. } = &page {
-            refresh_project = !matches!(&self.page, Page::Project(current) | Page::Worker { project: current, .. } if current == id);
+        if let Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } = &page {
+            refresh_project = !matches!(&self.page, Page::Project(current) | Page::ProjectThread { project: current, .. } | Page::Worker { project: current, .. } if current == id);
         }
         self.pins.close_menu();
         self.sidebar = false;
@@ -1761,6 +1769,7 @@ impl State {
             && match &self.page {
                 Page::Main => true,
                 Page::Project(id) => self.catalog.project_bots.iter().any(|c| c.id == *id),
+                Page::ProjectThread { project, thread } => self.project_thread(project, thread).is_some(),
                 Page::Persona { id, .. } => self.persona(id).is_some(),
                 Page::Worker { .. } | Page::WorkerReference { .. } => false,
             }
@@ -1797,6 +1806,8 @@ impl State {
             Page::Project(id) if self.catalog.project_bots.iter().any(|c| c.id == *id) => {
                 outbox::DeliveryTarget::Project(id.clone())
             }
+            Page::ProjectThread { project, thread } if self.project_thread(project, thread).is_some() =>
+                outbox::DeliveryTarget::ProjectThread { id: project.clone(), thread: thread.clone() },
             Page::Persona { id, thread } if self.persona(id).is_some() => outbox::DeliveryTarget::Persona { id: id.clone(), thread: thread.clone() },
             _ => return false,
         };
@@ -1875,6 +1886,7 @@ impl State {
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
                 .and_then(|channel| channel.thread_id.as_deref())
                 .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
+            Page::ProjectThread { thread, .. } => self.decisions.live_attention_for_thread(thread).is_some(),
             Page::Persona { id, thread } => self.persona(id)
                 .and_then(|persona| persona.thread_status(thread.as_deref()))
                 .is_some_and(|status| status != "Working"),
@@ -2044,6 +2056,8 @@ impl State {
             }
             if c.thread_id.as_deref() == Some(thread) {
                 Some(Page::Project(c.id.clone()))
+            } else if c.threads.iter().any(|t| t.thread_id == thread) {
+                Some(Page::ProjectThread { project: c.id.clone(), thread: thread.to_owned() })
             } else {
                 c.workers.iter().any(|w| w.thread_id == thread).then(|| Page::Worker {
                     project: c.id.clone(),
@@ -2067,6 +2081,8 @@ impl State {
         };
         let page = if project.thread_id.as_ref() == Some(&decision.thread_id) {
             Page::Project(project.id.clone())
+        } else if project.threads.iter().any(|t| t.thread_id == decision.thread_id) {
+            Page::ProjectThread { project: project.id.clone(), thread: decision.thread_id.clone() }
         } else {
             Page::Worker { project: project.id.clone(), thread: decision.thread_id.clone() }
         };
@@ -2153,7 +2169,7 @@ impl State {
         self.pins.close_menu();
         self.sidebar = false;
         let current_project_id = match &self.page {
-            Page::Project(id) | Page::Worker { project: id, .. } => self
+            Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } => self
                 .catalog
                 .project_bots
                 .iter()
@@ -2242,7 +2258,7 @@ impl State {
             }
         } else if matches!(self.page, Page::Persona { .. }) {
             self.open_personas();
-        } else if let Page::Worker { project, .. } = &self.page {
+        } else if let Page::Worker { project, .. } | Page::ProjectThread { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
         } else if matches!(self.page, Page::WorkerReference { .. }) {
@@ -2970,7 +2986,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
         match page {
             Page::Main => s.activity.refresh_coordinator_if_idle(&s.host),
-            Page::Project(_) | Page::Persona { .. } | Page::Worker { .. } | Page::WorkerReference { .. } => {
+            Page::Project(_) | Page::ProjectThread { .. } | Page::Persona { .. } | Page::Worker { .. } | Page::WorkerReference { .. } => {
                 if !s.refresh.is_pending() {
                     s.refresh_catalog();
                 }
@@ -3103,7 +3119,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.thread_starting() || (send.run_seen && s.messages.last()
             .is_some_and(|m| m.is_own_message() && m.id.as_ref() == Some(&send.id)))
     });
-    let thread_reply_streaming = matches!(s.page, Page::Project(_) | Page::Worker { .. })
+    let thread_reply_streaming = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. } | Page::Worker { .. })
         && s.messages.iter().rev().find(|message| message.role == "assistant")
             .is_some_and(|message| message.streaming);
     let worker_running = matches!(s.worker_response_status(), Some("Starting" | "Working"));
@@ -3155,7 +3171,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.flight_activity_shown() || match &s.page {
-            Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
+            Page::Project(id) | Page::ProjectThread { project: id, .. } | Page::Worker { project: id, .. } => id == &c.id,
             Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
         };
         c.workers.iter().any(|w| {

@@ -85,7 +85,7 @@ struct RootView: View {
                         openChannel: { channel in
                             warmPhoneChannel(channel)
                             switchChatFromChannels {
-                                if phoneChannel?.id != channel.id { phoneChannel = channel }
+                                if phoneChannel?.conversationKey != channel.conversationKey { phoneChannel = channel }
                             }
                         },
                         activeChannel: phoneChannel?.id,
@@ -234,7 +234,7 @@ struct RootView: View {
                     .navigationDestination(item: $phoneChannel) { channel in
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
                                          openChannels: openChannels, openTeam: openProjectTeam)
-                            .id(channel.id)
+                            .id(channel.conversationKey)
                             .navigationBarBackButtonHidden()
                     }
             }
@@ -382,7 +382,7 @@ struct RootView: View {
     }
 
     private func openDrawerChannel(_ channel: TotStore.PhoneChannel) {
-        if phoneChannel?.id != channel.id { selectPhoneChannel(channel) }
+        if phoneChannel?.conversationKey != channel.conversationKey { selectPhoneChannel(channel) }
         activityDrawer = nil
     }
 

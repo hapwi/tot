@@ -896,7 +896,7 @@ priv fn grok_stream(
         let clock = std.sys.Clock.now()
         poll_provider_tools(db, plan, started, mut mcp, mut wire.deltas,
             clock >= next_poll || (interrupt_sent && clock >= interrupt_deadline))?
-        if interrupt_sent && clock >= interrupt_deadline {
+        if interrupt_sent && (clock >= interrupt_deadline || (clock >= next_poll && forced_turn(tx,plan)?)) {
             let turn_usage = build_grok_turn_token_usage(usage_acc, "interrupted")
             transaction(db, true, |mut t: Tx| -> () {
                 settle_codex(t, plan, started, "interrupted", turn_usage)?

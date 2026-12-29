@@ -4166,6 +4166,46 @@ fn native_chat_presents_partial_replies_before_the_final_frame() {
 }
 
 #[test]
+fn independent_project_chat_keeps_drafts_and_delivery_on_the_selected_thread() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    let channel = s.catalog.project_bots.iter_mut().find(|c| c.id == "project").unwrap();
+    let thread = "tot-project-bot:side";
+    channel.threads.push(serde_json::from_value(json!({
+        "threadId": thread, "title": "Release notes", "group": {"id": "docs", "name": "Docs"}
+    })).unwrap());
+    let main = Page::Project("project".into());
+    let other = Page::ProjectThread { project: "project".into(), thread: thread.into() };
+    s.page = main.clone();
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.editor = TextEdit::new("Primary draft");
+    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    press(&mut rt, "project-thread-tot-project-bot:side");
+    rt.poll = Some(poll);
+    assert_eq!(rt.state.page, other);
+    assert!(rt.state.composed_text().is_empty());
+    assert!(rt.state.target() == History::Thread(thread.to_owned()));
+    rt.state.editor = TextEdit::new("Publish a draft here");
+    rt.frame(0.1);
+    press(&mut rt, "send-button");
+    pump(&mut rt, "send to the selected conversation", |_| !fixture.lock().unwrap().sends.is_empty());
+    {
+        let saved = fixture.lock().unwrap();
+        let (path, body) = &saved.sends[0];
+        assert_eq!(path, "/api/project-chat/message");
+        assert_eq!(body["id"], "project");
+        assert_eq!(body["threadId"], thread);
+    }
+    rt.state.switch_conversation(main);
+    assert_eq!(rt.state.composed_text(), "Primary draft");
+}
+
+#[test]
 fn warm_project_send_uses_its_scoped_echo_without_reloading_history() {
     use std::sync::{Arc, Mutex, mpsc};
     let (stream, scoped_events) = mpsc::channel();

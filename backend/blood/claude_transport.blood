@@ -671,6 +671,11 @@ fn claude_stream(
         if clock >= next_poll {
             flush_assistant(db, plan, started, mut wire.deltas)?
             next_poll = clock + 100_000_000
+            if interrupt_sent && forced_turn(tx,plan)? {
+                let usage_str = unavailable_codex_turn_token_usage(has_subagents)
+                transaction(db,true,|mut t: Tx| -> () { settle_codex(t,plan,started,"interrupted",usage_str)? })?
+                return "interrupted"
+            }
             if interrupt_id == "" && claim_interrupt(tx, plan, started)? {
                 wire.serial += 1
                 interrupt_id = "tot-${wire.serial}"

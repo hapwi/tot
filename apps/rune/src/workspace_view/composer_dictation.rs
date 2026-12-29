@@ -13,6 +13,7 @@ fn supports_audio(s: &State, text: Option<&str>) -> bool {
         return catalog.direct_audio;
     }
     let selected = match &s.page {
+        crate::Page::ProjectThread { project, thread } => s.project_thread(project, thread).and_then(|t| t.model.as_ref()),
         crate::Page::Project(id) => s.catalog.project_bots.iter().find(|p| p.id == *id).and_then(|p| p.model.as_ref()),
         crate::Page::Persona { id, .. } => s.persona(id).and_then(|p| p.model.as_ref()),
         crate::Page::Main => recipient.and_then(|to| if to.project {

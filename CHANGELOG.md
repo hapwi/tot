@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+- Start independent conversations in a project, keep separate drafts on desktop and iPhone, and find, rename or group threads. You can change the model without changing access.
+- Ask Tot to read, edit, reorder, cancel or send a queued message now. Edits keep the attachments. Cancel an assignment with its follow-ups and watches, or force stop a stuck run after Stop.
+- Ask for a draft mid-reply, request structured results from workers or run a saved routine once without changing its schedule.
+
 - Link several pull requests at once, see their stack order and get updates about new reviews, comments, checks, conflicts and closure. Stop watching without losing the link.
 - Authorized workers can edit pull requests, reply to review threads and submit line comments. Tot shows the exact pull requests and revisions for approval before merging or enabling auto-merge.
-
 - Ask a project lead to find issues, manage thread links or prepare a review guide for a pull request. Open linked issues from the thread on desktop or iPhone.
 - Authorized workers can file, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs on the current revision.
 - Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.

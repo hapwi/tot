@@ -1122,6 +1122,12 @@ priv fn opencode_stream_v1(
         poll_provider_tools(db, plan, started, mut mcp, mut deltas, now >= next_poll)?
         if now >= next_poll {
             next_poll = now + 100_000_000
+            if interrupt_sent && forced_turn(tx,plan)? {
+                flush_assistant(db, plan, started, mut deltas)?
+                let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
+                opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
+                return "interrupted"
+            }
             if !interrupt_sent && claim_interrupt(tx, plan, started)? {
                 interrupt_sent = true
                 steer_admission_pending = false
@@ -1496,6 +1502,15 @@ priv fn opencode_stream_v2(
         poll_provider_tools(db, plan, started, mut mcp, mut deltas, now >= next_poll)?
         if now >= next_poll {
             next_poll = now + 100_000_000
+            if interrupt_sent && forced_turn(tx,plan)? {
+                flush_assistant(db, plan, started, mut deltas)?
+                if active_steers.len() > 0 {
+                    opencode_v2_cancel_stranded_steers(db, plan, started, mut mcp, handle, sid_enc, mut active_steers)
+                }
+                let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
+                opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
+                return "interrupted"
+            }
             if !interrupt_sent && claim_interrupt(tx, plan, started)? {
                 interrupt_sent = true
                 let abort_ok = false

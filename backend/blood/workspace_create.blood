@@ -1,0 +1,104 @@
+namespace tot
+
+// An independent conversation belongs to the project. Its replies, requests
+// and grants must never replace the project's default lead or its handoffs.
+fn independent_thread(host: Tx, tx: Tx, env: str, bot: str, project: str, thread: str) -> bool
+    needs { SQLite } fails { DbError } {
+    if !thread.starts_with("tot-project-bot:") { return false }
+    let entry = setting(host,"project-conversation:$thread","null")?
+    entry!="null" && first(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+        WHERE thread_id=?1 AND project_id=?2 AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'$.lineage.parentThreadId' IS NULL AND t.payload_json->>'worktreePath' IS NULL
+          AND ?3->>'projectId'=?2 AND ?3->>'environmentId'=?4 AND ?3->>'botId'=?5 AND ?3->>'root'=p.workspace_root"#,
+        [thread.clone(),project.clone(),entry,env.clone(),bot.clone()],"")?=="1"
+}
+
+priv fn workspace_create(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !workspace_evidence(tx,c)? { return "Quote the user's request to open conversations." }
+    let project = attr(c.args,"projectId")
+    if c.role=="l" {
+        let own = scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",c.plan.thread,"")?
+        if project!="" && project!=own { return "" }
+        project=own
+    }
+    let root = main_project_root(tx,tx,project)?
+    if root=="" || !is_folder(root) || !authorized(tx,project)? || (c.role=="l" && root!=c.plan.cwd) {
+        return "Choose the registered project for these conversations."
+    }
+    let bot = bot_id(tx,c.env,project)?
+    let request = attr(c.args,"clientRequestId")
+    let key = "create-chats:${routine_digest([c.env.clone(),c.plan.thread.clone(),if request=="" { c.call.clone() } else { request }])}"
+    let identity = digest(std.json.encode(c.args))
+    let prior = setting(tx,key,"")?
+    if prior!="" {
+        return first(tx,"SELECT ?1->'result' WHERE ?1->>'identity'=?2 AND ?1->>'root'=?3 AND ?1->>'session'=?4->>'id' AND ?1->>'epoch'=?4->>'epoch'",
+            [prior,identity,root,c.session.clone()],"That request ID belongs to a different conversation batch.")?
+    }
+    let source = if c.role=="l" { lead_request(tx,tx,c.plan)? } else { main_tool_request(tx,tx,c.plan)? }
+    let items = member(c.args,"threads")
+    let models: Vec<str> = []
+    let mode = chat_access_mode(tx)?
+    if mode!=c.plan.mode { return "Refresh the current access policy before opening project conversations." }
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return "" }
+    for i in 0..items.len() {
+        let item = items.at(i) ?? .Null
+        let selected = attr(item,"runtimeMode")
+        if selected!="" && selected!="inherit" && selected!=mode { return "New project conversations inherit the current access mode." }
+        if item.get_view("title").is_some() && (!thread_label(attr(item,"title"),160) || regex.is_match(secrets,attr(item,"title"))) {
+            return "Give each conversation a short title without private credentials."
+        }
+        let text = attr(item,"prompt")
+        if item.get_view("prompt").is_some() && (text.trim()=="" || !source.contains(text)) {
+            return "Each opening prompt must come from the current user. Omit it to open an idle conversation."
+        }
+        let model = if item.get_view("target").is_some() { worker_model(tx,c.env,std.json.encode(member(item,"target")),mode)? }
+            else { scalar(tx,"SELECT payload_json->'modelSelection' FROM orchestration_v2_projection_runs WHERE run_id=?",c.plan.run,"")? }
+        if model=="" || codex_run_model(tx,c.env,public_model(tx,model)?)?=="" { return "Choose an available project model." }
+        models.push(model)
+    }
+    let now = worker_now(tx)?
+    let result: Vec<str> = []
+    for i in 0..items.len() {
+        let item = items.at(i) ?? .Null
+        let model = models[i]
+        let thread = "tot-project-bot:${std.Uuid.v4()?.text().replace("-","")}"
+        let text = attr(item,"prompt")
+        let title = attr(item,"title").trim()
+        if title=="" { title = if text!="" && !regex.is_match(secrets,text) { clip(text.trim().split("\n")[0].trim(),92) } else { "Conversation ${i+1}" } }
+        let create = first(tx,r#"SELECT json_object('type','thread.create','commandId','create:'||?1,'threadId',?1,
+            'projectId',?2,'title',?3,'createdBy','agent','creationSource','mcp','modelSelection',json(?4),
+            'interactionMode','default','runtimeMode',?5,'branch',NULL,'worktreePath',NULL)"#,
+            [thread.clone(),project.clone(),title.clone(),model.clone(),mode.clone()],"")?
+        let sequence = create_thread(tx,std.json.decode<std.json.Value>(create)?,now)?
+        let receipt = Receipt { command:"create:$thread",kind:"thread",target:thread.clone(),command_type:"thread.create",
+            accepted:now.clone(),sequence,status:"accepted",error:.None }
+        if !write_receipt(tx,receipt,false)? { fail DbError { code:19 } }
+        save_setting(tx,"project-conversation:$thread",first(tx,"SELECT json_object('projectId',?,'environmentId',?,'botId',?,'root',?)",
+            [project.clone(),c.env.clone(),bot.clone(),root.clone()],"")?)?
+        save_setting(tx,"project-bot-thread:$thread",std.json.encode(bot))?
+        save_setting(tx,"act-as-thread-project:$thread",std.json.encode(project))?
+        save_setting(tx,"project-thread-model:$thread",scalar(tx,"SELECT json_object('selection',json(?))",public_model(tx,model)?,"")?)?
+        save_setting(tx,"act-as-threads:$bot",first(tx,"SELECT json_insert(?,'$[#]',?)",
+            [setting(tx,"act-as-threads:$bot","[]")?,thread.clone()],"")?)?
+        let run = ""
+        if text!="" {
+            let id = std.Uuid.v4()?.text()
+            let message = "persona:${digest(first(tx,"SELECT json_array(?,?)",[bot.clone(),id.clone()],"")?)}"
+            let input = first(tx,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',NULL,
+                ?2,?3,NULL,json_array(),json_array(),NULL,'handoff',?4)"#,[c.session.clone(),bot.clone(),text.clone(),c.plan.message.clone()],"")?
+            let send = ProjectSend { env:c.env.clone(),bot:bot.clone(),project:project.clone(),title:title.clone(),root:root.clone(),
+                source:id.clone(),message,raw:"{}",ids:"[]",device:"",text,identity:input,session:c.session.clone(),after:"",reply:"",
+                target:thread.clone(),addressed:false,origin:"",room:"",note:"" }
+            if accept_project_message(tx,tx,send,true)?.status!=200 { fail DbError { code:19 } }
+            run = scalar(tx,"SELECT run_id FROM tot_project_inputs WHERE source_id=?",id,"")?
+            if run=="" { fail DbError { code:19 } }
+        }
+        result.push(first(tx,r#"SELECT json_object('threadId',?1,'projectId',?2,'title',?3,'runId',nullif(?4,''),
+            'status',CASE WHEN ?4='' THEN 'idle' ELSE 'starting' END)"#,[thread,project.clone(),title,run],"")?)
+    }
+    let response = "{\"threads\":[${std.text.join(result,",")}]}"
+    save_setting(tx,key,first(tx,"SELECT json_object('identity',?1,'root',?2,'session',?3->>'id','epoch',?3->>'epoch','result',json(?4))",
+        [identity,root,c.session.clone(),response.clone()],"")?)?
+    response
+}

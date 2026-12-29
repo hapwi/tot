@@ -170,6 +170,7 @@ priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, la
     )
     SELECT json_object('environmentId',?2,'threadId',?1,'runId',?3,
         'isolation',CASE WHEN coalesce(t.payload_json->>'worktreePath','')='' THEN 'shared' ELSE 'worktree' END,
+        'output',json(r.payload_json->'$.output.value'),'outputSubmittedAt',r.payload_json->>'$.output.submittedAt',
         'canSettle',json(?7),'supportsExactControl',json(CASE WHEN ?3=?4 THEN 'true' ELSE 'false' END),
         'status',CASE WHEN ?5='true' AND r.status IN ('interrupted','cancelled') THEN 'paused'
           WHEN ?5='true' AND r.status IN ('preparing','starting','running','waiting') THEN 'pausing'
@@ -191,7 +192,7 @@ priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, la
           UNION ALL SELECT json_object('runId',f.command_id,'ordinal',NULL,'held',json(?5),
             'modelSelection',json(t.payload_json->'modelSelection'),'summary',substr(f.message,1,min(160,instr(f.message||char(10),char(10))-1)),
             'text',substr(f.message,1,20000),'canCancel',json('true'),'sendNowReason','This message runs after the current turn.') entry
-          FROM (SELECT * FROM tot_worker_followups WHERE thread_id=?1 AND status='pending' AND delivery='queue' ORDER BY rowid) f)))
+          FROM (SELECT * FROM tot_worker_followups WHERE thread_id=?1 AND status='pending' AND delivery='queue' ORDER BY coalesce(accepted_json->>'queuePosition',rowid),rowid) f)))
         )
         FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
         WHERE t.thread_id=?1 AND r.run_id=?3"#,[thread.clone(),env.clone(),selected.clone(),latest.clone(),"$paused",eligible.clone(),"$ready"],"")?

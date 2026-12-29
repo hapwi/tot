@@ -102,7 +102,7 @@ fn detach_old_provider_session(tx: Tx, d: ProviderSessionDetach) -> i64
 // Keep the selected model distinct from the applied session model until
 // the existing turn and its queue reach an idle boundary.
 // Cross-provider switches require an idle, decision-free conversation boundary.
-fn choose_chat_model(host: Tx, tx: Tx, id: str, selection: str, model: str, explicit: bool) -> http.Response
+fn choose_chat_model(host: Tx, tx: Tx, id: str, selection: str, model: str, explicit: bool, defer_switch: bool=false) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let session = chat_owner(host,tx)?
     let legacy = session=="" && explicit
@@ -122,7 +122,7 @@ fn choose_chat_model(host: Tx, tx: Tx, id: str, selection: str, model: str, expl
     let current_provider = scalar(host,"SELECT ?->>'$.selection.providerId'",session,"")?
     let next_provider = scalar(host,"SELECT ?->>'providerId'",selection,"")?
     let cross_provider = current_provider != "" && next_provider != current_provider
-    if cross_provider && !chat_idle_for_provider_switch(host,tx,session)? {
+    if cross_provider && !defer_switch && !chat_idle_for_provider_switch(host,tx,session)? {
         return denied(409,"Finish the current conversation turn and decisions before switching providers.")
     }
     let mode = scalar(host,"SELECT ?->>'runtimeMode'",selection,"")?

@@ -157,6 +157,9 @@ impl Target {
                 })
             }
             Page::Persona { .. } | Page::WorkerReference { .. } => None,
+            Page::ProjectThread { project, thread } => Some(Self::Project {
+                bot: project.clone(), thread: thread.clone(), run: s.project_thread(project, thread)?.active_run_id.clone()?,
+            }),
             Page::Project(id) => {
                 let channel = s.catalog.project_bots.iter().find(|c| &c.id == id)?;
                 Some(Self::Project { bot: id.clone(), thread: channel.thread_id.clone()?, run: channel.active_run_id.clone()? })
@@ -168,7 +171,7 @@ impl Target {
         if let Some(current) = Self::current(s) { return Some(current); }
         if let Some(send) = s.send_started.get(&s.page)
             && s.thread_starting() {
-            let project = match &s.page { Page::Main => None, Page::Project(id) => Some(id.clone()), _ => return None };
+            let project = match &s.page { Page::Main => None, Page::Project(id) | Page::ProjectThread { project: id, .. } => Some(id.clone()), _ => return None };
             return Some(Self::Submitted { message: send.id.clone(), project });
         }
         None
@@ -240,13 +243,16 @@ impl Target {
     }
     fn visible_in(&self, page: &Page) -> bool {
         if let Self::Submitted { project, .. } = self {
-            return match page { Page::Main => project.is_none(), Page::Project(id) => project.as_ref() == Some(id), _ => false };
+            return match page { Page::Main => project.is_none(), Page::Project(id) | Page::ProjectThread { project: id, .. } => project.as_ref() == Some(id), _ => false };
         }
-        if let Self::Project { bot, .. } = self { return matches!(page, Page::Project(id) if id == bot); }
+        if let Self::Project { bot, thread, .. } = self {
+            return matches!(page, Page::Project(id) if id == bot)
+                || matches!(page, Page::ProjectThread { project, thread: current } if project == bot && current == thread);
+        }
         match page {
             Page::Main => self.thread().is_none(),
             Page::Worker { thread, .. } => self.thread() == Some(thread),
-            Page::Persona { .. } | Page::Project(_) | Page::WorkerReference { .. } => false,
+            Page::Persona { .. } | Page::Project(_) | Page::ProjectThread { .. } | Page::WorkerReference { .. } => false,
         }
     }
 }
@@ -255,6 +261,7 @@ impl Target {
 pub(crate) struct Control {
     sending: Vec<(Target, Receiver<Result<bool, String>>)>,
     cooling: Option<(Target, f64)>,
+    force_ready: Option<Target>,
     error: Option<(Target, String)>,
     worker_thread: Option<String>,
     detail: Option<WorkerDetail>,
@@ -290,6 +297,9 @@ impl Control {
                 .as_ref()
                 .is_some_and(|(sent, _)| sent == target)
     }
+    fn can_force(&self, target: &Target) -> bool {
+        self.force_ready.as_ref() == Some(target) && !self.pending_on(target)
+    }
     fn send(&mut self, target: Target, host: Host, wake: Option<&rune::Waker>) {
         if self.busy(&target) {
             return;
@@ -297,8 +307,9 @@ impl Control {
         let (answer, delivery) = mpsc::channel();
         let wake = wake.cloned();
         let requested = target.clone();
+        let force = self.can_force(&target);
         let started = std::thread::Builder::new().name("tot-turn-control".into()).spawn(move || {
-            let _ = answer.send(host.send_turn_control(&requested));
+            let _ = answer.send(host.send_turn_control(&requested, force));
             if let Some(wake) = wake { wake(); }
         });
         match started {
@@ -413,7 +424,9 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         .as_ref()
         .is_some_and(|(_, deadline)| now >= *deadline)
     {
-        state.cooling = None;
+        if let Some((target @ (Target::Main { .. } | Target::Project { .. } | Target::Worker { .. }), _)) = state.cooling.take() {
+            state.force_ready = Some(target);
+        }
         changed = true;
     }
     if let Some(thread) = current
@@ -446,8 +459,11 @@ pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
     }
     let busy = s.turn_control.busy(&target);
     let pending = s.turn_control.pending_on(&target);
+    let force = s.turn_control.can_force(&target);
     let (name, help) = if pending {
         ("Stop requested", "A stop was requested for this run")
+    } else if force {
+        ("Force stop", "End the unresponsive process for this run")
     } else {
         ("Stop current run", "Stop the current run and keep this worker thread")
     };
@@ -456,7 +472,7 @@ pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
         super::worker_header::action("stop-turn", name, touch, busy, c)
             .help(help)
             .child(el().size(8., 8.).radius(2.).fill(tint).a11y_hidden())
-            .child(label(if pending { "Stopping…" } else { "Stop" }, META, tint).a11y_hidden())
+            .child(label(if pending { "Stopping…" } else if force { "Force stop" } else { "Stop" }, META, tint).a11y_hidden())
             .on_press(move |s: &mut State| {
                 if Target::current(s).as_ref() == Some(&target) {
                     s.turn_control
@@ -472,7 +488,8 @@ pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
     let target = Target::composer(s)?;
     let busy = s.turn_control.busy(&target);
     let pending = s.turn_control.pending_on(&target);
-    let help = if pending { "Stop requested" } else { "Stop this turn" };
+    let force = s.turn_control.can_force(&target);
+    let help = if pending { "Stop requested" } else if force { "Force stop this turn" } else { "Stop this turn" };
     Some(
         el().size(44., 44.)
             .key("send-button")
@@ -488,7 +505,9 @@ pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
                     .center()
                     .radius(15.)
                     .fill(if pending { c.pill } else { c.text })
-                    .child(el().size(10., 10.).radius(2.5).fill(if pending { c.muted } else { c.composer })),
+                    .child(if force { glyph(&icons::CLEAR, 16., c.composer) } else {
+                        el().size(10., 10.).radius(2.5).fill(if pending { c.muted } else { c.composer })
+                    }),
             )
             .on_press(move |s: &mut State| {
                 if Target::composer(s).as_ref() == Some(&target) {
@@ -656,6 +675,12 @@ pub(super) fn worktree_recovery(s: &State, c: &Colors, width: f32) -> Option<El>
 }
 
 pub(super) fn error(s: &State) -> Option<&str> {
+    if s.can_operate && s.turn_control.force_ready.is_some()
+        && Target::current(s).is_some_and(|target| s.turn_control.can_force(&target))
+        && s.turn_control.error.as_ref().is_none_or(|(_, msg)| msg.starts_with("Waiting for the host"))
+    {
+        return Some("This turn is still running. Force stop ends its agent process and may interrupt open work.");
+    }
     if let Some((target, msg)) = &s.turn_control.error
         && s.can_operate
     {
@@ -697,6 +722,13 @@ mod tests {
         let (_sender, pending) = mpsc::channel();
         s.turn_control.sending.push((Target::Submitted { project: None, message: "main".into() }, pending));
         assert!(!s.turn_control.busy(&current));
+        s.turn_control.cooling = Some((current.clone(), 6.));
+        poll(&mut s, 5.);
+        assert!(!s.turn_control.can_force(&current));
+        poll(&mut s, 7.);
+        assert!(s.turn_control.can_force(&current));
+        s.catalog.project_bots[0].active_run_id = Some("different".into());
+        assert!(!s.turn_control.can_force(&Target::current(&s).unwrap()));
     }
 
     #[test]

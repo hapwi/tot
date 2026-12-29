@@ -1,6 +1,17 @@
-# Issues, pull requests and browser previews
+# Project tools
 
 Ask in a project chat, or name the project in the main conversation. The project lead can inspect issues and checks, organize thread links and prepare review guides. The assigned worker handles authorized changes. Use the browser on the desktop where you want to see the result.
+
+## Organize conversations
+
+> Open two conversations in this project called “Release notes” and “Migration”. Group them under “Launch”.
+
+Each conversation has its own history, model and draft. Choose it in project activity on desktop or iPhone. A conversation with a title alone is idle until you send a message. To start immediately, include the first prompt for each conversation. Search covers active conversations and recent messages in the projects you can access.
+
+- Ask Tot to show a draft while it works. For a worker result you want to process as data, give Tot the required fields and types. The worker can correct invalid output before submitting it.
+- Ask to see the queue, then specify the message to change. Supply the replacement text exactly. Edits preserve attachments. Sending a queued message into the current run requires a provider that accepts steering. A message that has already started can no longer be edited.
+- Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
+- Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
 ## Track an issue
 

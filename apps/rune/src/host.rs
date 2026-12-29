@@ -642,8 +642,19 @@ pub struct ImageGeneration {
 }
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ThreadGroup {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PersonaThread {
     pub thread_id: String,
+    pub active_run_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub model: Option<ProjectModel>,
+    #[serde(default, skip_serializing)]
+    pub group: Option<ThreadGroup>,
     pub title: Option<String>,
     pub latest_reply_id: Option<String>,
     pub unread: Option<bool>,
@@ -1342,6 +1353,12 @@ impl Host {
 
     pub(crate) fn send_ordered(
         &self, channel: Option<&str>, text: &str, message_id: &str, photos: &[String],
+        options: DeliveryOptions<'_>,
+    ) -> Result<(), String> {
+        self.send_to_thread(channel, None, text, message_id, photos, options)
+    }
+    pub(crate) fn send_to_thread(
+        &self, channel: Option<&str>, thread: Option<&str>, text: &str, message_id: &str, photos: &[String],
         DeliveryOptions { reply, ordered, after }: DeliveryOptions<'_>,
     ) -> Result<(), String> {
         let (path, mut body) = match channel {
@@ -1366,6 +1383,7 @@ impl Host {
             body["orderedDelivery"] = json!(true);
             if let Some(after) = after { body["afterMessageId"] = json!(after); }
         }
+        if let Some(thread) = thread { body["threadId"] = json!(thread); }
         self.deliver_message(path, body, photos, reply, channel.is_some())
     }
     /// Explicitly address someone in the main transcript. Private project chat intentionally
@@ -1476,8 +1494,9 @@ impl Host {
         self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
             .header("x-tot-request", "1").json(&json!({ "action": "read", "threadId": thread })))
     }
-    pub(crate) fn send_turn_control(&self, target: &crate::workspace_view::turn_control::Target) -> Result<bool, String> {
-        let (path, body) = target.request();
+    pub(crate) fn send_turn_control(&self, target: &crate::workspace_view::turn_control::Target, force: bool) -> Result<bool, String> {
+        let (path, mut body) = target.request();
+        if force { body["stopMode"] = json!("force"); }
         let started = std::time::Instant::now();
         let result: Value = loop {
             let result: Value = self.execute(self.client.post(self.origin.join(path).unwrap())

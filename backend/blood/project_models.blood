@@ -67,6 +67,13 @@ fn set_project_model(host: Tx, tx: Tx, req: http.Request) -> http.Response needs
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
     let bot = field(doc.root(),"id")
     let env = connected_environment(host)?
+    if env!="" && bot.starts_with("tot-project-bot:") {
+        let project = stored_json(host,"act-as-thread-project:$bot")?.as_str() ?? ""
+        if !independent_thread(host,tx,env,bot_id(host,env,project)?,project,bot)? || main_project_root(host,tx,project)?=="" {
+            return denied(403,"Choose a conversation in a registered project.")
+        }
+        return save_bot_model(host,env,bot,std.json.encode(doc.root().to_value()))?
+    }
     if env != "" && !bot.starts_with("project-bot-") {
         if !persona_exists(bot) { return denied(403,"Choose an existing Act As persona.") }
         return save_bot_model(host,env,bot,std.json.encode(doc.root().to_value()))?
@@ -89,7 +96,8 @@ priv fn save_bot_model(host: Tx, env: str, bot: str, raw: str) -> http.Response 
         if model == "" { return denied(400,"Choose an available model and reasoning level.") }
         selection = public_model(host,model)?
     }
-    save_setting(host,"project-bot-model:$bot",scalar(host,"SELECT json_object('selection',json(?))",selection,"")?)?
+    let key = if bot.starts_with("tot-project-bot:") { "project-thread-model:$bot" } else { "project-bot-model:$bot" }
+    save_setting(host,key,scalar(host,"SELECT json_object('selection',json(?))",selection,"")?)?
     http.Response.json(200,std.json.decode<std.json.Value>(scalar(host,"SELECT json_object('model',json(?))",selection,"")?)?)
 }
 

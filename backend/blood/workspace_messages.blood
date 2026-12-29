@@ -1,0 +1,50 @@
+namespace tot
+
+// Use the same native item identity on a transport retry. The assistant item
+// reaches live subscribers immediately and survives transcript reconstruction.
+priv fn workspace_send(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let text = attr(c.args,"message")
+    if text.trim()=="" || live_reply_text(text)!=text { return "Use visible Markdown without private memory tags." }
+    let native = "inline-${routine_digest([c.plan.run.clone(),c.call.clone()])}"
+    let saved = scalar(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id=?",
+        "message:provider:${c.plan.driver}:native-item:${provider_component(native)}","")?
+    if saved!="" && saved!=text { return "That call already displayed a different message." }
+    assistant_item(tx,c.plan,c.started,native,text,.Complete,"partial_answer")?
+    if c.role=="m" { sync_chat(tx,tx,std.json.decode<std.json.Value>(c.session)?)? }
+    scalar(tx,"SELECT json_object('sentMessage',?,'message','Shown in this thread. Omit it from your final reply.')",text,"")?
+}
+
+priv fn workspace_run_routine(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    if c.role!="m" || c.plan.mode!="full-access" || !workspace_evidence(tx,c)? {
+        return "Run a routine from a full-access conversation with the user's instruction."
+    }
+    let task = attr(c.args,"taskId")
+    let raw = routine_row(tx,task)?
+    if raw=="" { return "Choose a saved routine." }
+    let routine = std.json.decode<std.json.Value>(raw)?
+    if attr(routine,"deletedAt")!="" || attr(member(routine,"schedule"),"type")=="event" {
+        return "Choose a saved schedule. Webhook routines run when an event arrives."
+    }
+    let now = window_now(tx)?
+    let request = attr(c.args,"clientRequestId")
+    let identity: Vec<str> = [task.clone(),"manual",c.plan.message.clone(),if request=="" { c.call.clone() } else { request }]
+    let id = "routine-run-${routine_digest(identity)}"
+    if scalar(tx,"SELECT 1 FROM tot_routine_runs WHERE id=?",id,"")?=="" {
+        if unfinished_run(tx,task)?!="" { return "This routine already has an unfinished run." }
+        if !project_available(tx,tx,routine)? { return "Check the saved project's host and folder." }
+        let run = with_member(new_routine_run(tx,routine,identity,iso_ms(now),.Null)?,"manual",.Bool(true))
+        save_routine_run(tx,run,now)?
+        // The requesting chat is busy. Its normal idle loop consumes the
+        // occurrence after this reply and observes pauses and pending input.
+        if attr(run,"actAs")!="" { start_persona_run(tx,tx,run,now)? }
+    }
+    first(tx,r#"SELECT json_object('taskId',t.id,'runId',r.id,'threadId',coalesce(
+            (SELECT thread_id FROM tot_chat_delivery WHERE message_id=r.id),
+            (SELECT thread_id FROM tot_project_inputs WHERE source_id='routine:'||r.id)),
+            'lastRunStatus',r.value->>'status','lastRunQueued',json(CASE WHEN r.value->>'status'='pending' THEN 'true' ELSE 'false' END),
+            'lastRunError',r.value->>'error','runCount',(SELECT count(*) FROM tot_routine_runs x WHERE x.routine_id=t.id),
+            'nextRunAt',t.value->>'nextRunAt') FROM tot_routine_runs r JOIN tot_routines t ON t.id=r.routine_id
+            WHERE r.id=?"#,[id],"")?
+}

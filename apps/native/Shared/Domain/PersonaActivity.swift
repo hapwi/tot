@@ -12,6 +12,8 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         var executing: Bool? = nil
         var starting: Bool? = nil
         var queued: Bool? = nil
+        struct Group: Decodable, Equatable, Sendable { let id, name: String }
+        var group: Group? = nil
         var id: String { threadId }
         var needsInput: Bool { attention == "approval" || attention == "question" }
         var isWorking: Bool { working == true && !needsInput }

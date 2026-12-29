@@ -79,7 +79,8 @@ fn wait_for_workers(tx: Tx, thread: str, parent: str, env: str, raw: str="{}") -
     }
     let pending = thread_wait_pending(tx,parent)?
     first(tx,r#"SELECT json_object('status',?2,'threads',json_group_array(json_object(
-        'threadId',d.thread_id,'runId',r.run_id,'status',r.status,'taskId',q.task_id)),
+        'threadId',d.thread_id,'runId',r.run_id,'status',r.status,'taskId',q.task_id,
+        'output',json(r.payload_json->'$.output.value'),'outputSubmittedAt',r.payload_json->>'$.output.submittedAt')),
         'next',?3) FROM tot_thread_waits w JOIN tot_delegations d ON d.run_id=w.worker_run
         JOIN tot_review_tasks q USING(worker_run)
         LEFT JOIN tot_worker_continuations c USING(worker_run)
