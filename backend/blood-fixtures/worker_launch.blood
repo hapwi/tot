@@ -1,8 +1,22 @@
 namespace worker_fixture
 
+// Check the complete set for each role. A project lead and an editable
+// sandbox must never receive the full-access worker's publication tools.
+fn expect_forge(mut expected: Vec<str>, writable: bool) {
+    for name in ["list_issues","read_issue","create_issue","comment_on_issue","set_issue_state",
+        "link_issue","unlink_issue","list_thread_issues","link_pull_request","list_thread_pull_requests",
+        "unlink_pull_request","unlink_pull_requests","write_pull_request_guides","read_pull_request_guide",
+        "pull_request_create","ci_logs","ci_rerun"] {
+        if !writable && (name=="create_issue" || name=="comment_on_issue" || name=="set_issue_state"
+            || name=="pull_request_create" || name=="ci_rerun") { continue }
+        expected.push("tot_forge_$name")
+    }
+}
+
 fn project_tools(p: Peer) {
     let expected: Vec<str> = ["tot_thread_start","tot_project_review","tot_terminal","tot_project_files","t3_thread_organize",
         "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills","tot_thread_wait"]
+    expect_forge(mut expected,false)
     assert p.tools == expected
 }
 
