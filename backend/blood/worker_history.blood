@@ -39,11 +39,12 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
     needs { SQLite } fails { DbError, std.json.Bad } {
     let backwards = recent || before != ""
     let limit = if messages && before == "" { "8" } else { "50" }
-    let query = r#"WITH candidates AS (
+    let full = r#"candidates AS (
         SELECT turn_item_id,ordinal,type,row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos
         FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
           AND (?2='false' OR type IN ('user_message','assistant_message'))
-    ), eligible AS (
+    ), totals AS (SELECT count(*) total FROM candidates)"#
+    let query = r#"WITH WORKER_SOURCE, eligible AS (
         SELECT c.*,c.type IN ('assistant_message','user_message') conversation
         FROM candidates c JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
         WHERE (?3='' OR pos<CAST(?3 AS INTEGER)) AND (?4='' OR pos>CAST(?4 AS INTEGER))
@@ -84,15 +85,41 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
         FROM (SELECT *,WORKER_PREVIEW AS preview FROM rows) s ORDER BY s.pos
     )
     SELECT json_object('thread',json_object('threadId',thread_id,'projectId',project_id,'title',title,
-        'itemCount',(SELECT count(*) FROM candidates)),
+        'itemCount',(SELECT total FROM totals)),
         'items',json((SELECT json_group_array(json(body) ORDER BY pos) FROM rendered WHERE earlier=0)),
         'earlierConversation',json((SELECT body FROM rendered WHERE earlier=1)),
         'historyBefore',CASE WHEN (SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER) THEN (SELECT min(pos) FROM page) END,
         'nextPosition',(SELECT max(pos) FROM page),
         'hasMore',json(CASE WHEN (SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER) THEN 'true' ELSE 'false' END))
     FROM orchestration_v2_projection_threads WHERE thread_id=?1"#
-    let raw = first(tx,std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW),
-        [thread.clone(),"$messages",before.clone(),after.clone(),"$backwards",limit,
-            if recent && !messages && before == "" && after == "" { "true" } else { "false" }],"")?
+    let sql = std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW)
+    let latest = recent && before == "" && after == ""
+    let args = [thread.clone(),"$messages",before.clone(),after.clone(),"$backwards",limit,
+            if latest && !messages { "true" } else { "false" }]
+    let raw = ""
+    // For long threads rank only the newest raw items. Counting the view and
+    // assigning positions in the same statement keeps the snapshot consistent.
+    // The size probe is a hint only and never contributes to the result.
+    if latest && scalar(tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=? LIMIT 1 OFFSET 512",thread,"")? == "1" {
+        let tail = r#"tail AS (
+            SELECT turn_item_id,ordinal,type FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=?1 ORDER BY ordinal DESC,turn_item_id DESC LIMIT 128
+        ), totals AS (
+            SELECT count(*) total FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
+              AND (?2='false' OR type IN ('user_message','assistant_message'))
+        ), candidates AS (
+            SELECT turn_item_id,ordinal,type,
+              (SELECT total FROM totals)-row_number() OVER (ORDER BY ordinal DESC,turn_item_id DESC) pos
+            FROM tail WHERE ?2='false' OR type IN ('user_message','assistant_message')
+        )"#
+        // A short or conversation-free tail cannot prove the paging cursor
+        // or the previous reply. Let the complete query resolve those cases.
+        let complete = r#" AND ((SELECT total FROM totals)=(SELECT count(*) FROM candidates) OR
+            ((SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER)
+              AND (?7='false' OR EXISTS (SELECT 1 FROM eligible WHERE conversation))))"#
+        let scoped = std.text.replace(sql,"WORKER_SOURCE",tail)
+        raw = first(tx,"$scoped$complete",args,"")?
+    }
+    if raw=="" { raw = first(tx,std.text.replace(sql,"WORKER_SOURCE",full),args,"")? }
     http.Response.json(200,std.json.decode<std.json.Value>(tool_summaries(tx,thread,raw)?)?)
 }

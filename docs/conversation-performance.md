@@ -9,6 +9,7 @@
 | Desktop history | The initial ten-message page could leave a long conversation laying out every row after paging. An instant jump also disabled anchoring during the next update. | Eligible paged conversations use virtual rows from the first frame. A gesture toward the top requests a page. Programmatic jumps and restored positions leave paging alone. |
 | Desktop composer | Changing channels reconstructed a draft from text alone. | Each unsent draft keeps its selection and undo history in memory across main chat, project chat and Mini Chat. |
 | iPhone | Hosts could return a cursor the phone ignored. Paging disabled the composer. Overlapping reads could arrive out of order. | Both cursor formats work. Paging has its own progress state. A host revision or the order of successful requests determines which snapshot wins. |
+| Worker activity | A recent read numbered and filtered an entire thread before returning 50 activities or eight messages. | For threads over 512 items the host tries the newest 128 entries first. The full query handles older pages, sparse results and missing earlier replies. Hidden entries still count toward positions. |
 | Paired connections | Each idle reader opened a credential transaction every 120 ms. | An unchanged, silent feed can skip that transaction until credential expiry or the 15-second heartbeat. Device changes invalidate the idle check. Every delivery still checks access. |
 
 ## Live reply contract
