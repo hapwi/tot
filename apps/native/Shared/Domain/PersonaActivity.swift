@@ -131,8 +131,30 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let assignments: [Assignment]
         var id: String { owner }
     }
+    struct LinkedIssue: Decodable, Equatable, Identifiable, Sendable {
+        let host, repository, title, state: String
+        let number: Int
+        var id: String { "\(host)/\(repository)#\(number)" }
+
+        var destination: URL? {
+            let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
+            guard number > 0, parts.count == 2, parts.allSatisfy({ part in
+                !part.isEmpty && part != "." && part != ".." &&
+                    part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }
+            }) else { return nil }
+            let origin: String
+            switch host {
+            case "github.com": origin = "https://github.com/"
+            case "source.tanstack.com": origin = "https://source.tanstack.com/@"
+            default: return nil
+            }
+            return URL(string: "\(origin)\(repository)/issues/\(number)")
+        }
+    }
+
     var workers: [Worker] = []
     var teams: [Team] = []
+    var issueLinks: [String: [LinkedIssue]] = [:]
     var pinned = false
     var lastActivityAtMs: UInt64 = 0
     var mainProjectThread: Thread? { threads.first { $0.id == mainProjectThreadId } }

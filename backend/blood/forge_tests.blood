@@ -76,6 +76,9 @@ esac
                     let more = scalar(tx,"SELECT json_object('limit',1,'cursor',?->>'nextCursor')",page,"")?
                     let second = forge_issue_page(tx,f,std.json.decode<std.json.Value>(more)?)?
                     assert scalar(tx,"SELECT ?->>'$.issues[0].key'",second,"")?=="acme/demo#2"
+                    assert scalar(tx,"SELECT ?->'nextCursor'",second,"")?=="null"
+                    let moved = std.json.decode<std.json.Value>(more.replace(":1:1",":1:2"))?
+                    assert (forge_issue_page(tx,f,moved) catch { GitHubError { status:409, .. } => "changed", _ => ? })=="changed"
                     let read = forge_issue_read(tx,f,"1",true)?
                     assert scalar(tx,"SELECT ?->>'$.issue.comments[0].body'",read,"")?=="hello"
                     assert scalar(tx,"SELECT ?->>'$.issue.linkedPullRequests[0].number'",read,"")?=="2"
@@ -387,10 +390,10 @@ esac
             assert std.sys.Fs.read_text("$root/calls")?==calls
             let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","--allow-empty","-qm","changed"])?
             assert (forge_create_pull(tx,f,args,prepared,|| -> bool { true }) catch { GitHubError { .. } => "denied", _ => ? })=="denied"
-            assert !forge_push(root,remote,"worker",head)
+            assert !forge_push(f,"worker",head)
             let sha = integration_head(root)
             let _ = fixture_git(root,["config","remote.origin.pushurl",root.clone()])?
-            assert !forge_push(root,remote,"worker",sha)
+            assert !forge_push(f,"worker",sha)
             assert worktree_ref(remote,"refs/heads/worker")==head
             let hidden = std.json.decode<std.json.Value>(r#"{"title":"Private","private":true,"body":""}"#)?
             assert (forge_prepare_create(tx,forge_fixture(root,"github.com"),hidden) catch { GitHubError { .. } => "denied", _ => ? })=="denied"

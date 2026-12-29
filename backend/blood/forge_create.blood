@@ -12,8 +12,10 @@ priv fn forge_checkout(cwd: str, branch: str, sha: str) -> bool needs { std.sys.
         checkout_git(cwd,["symbolic-ref","-q","HEAD"])==.Some("refs/heads/$branch\n") && integration_head(cwd)==sha
 }
 
-priv fn forge_push(cwd: str, url: str, branch: str, sha: str) -> bool
+priv fn forge_push(f: ForgeScope, branch: str, sha: str) -> bool
     needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let cwd = f.cwd.clone()
+    let url = worktree_origin(f.root)
     if url=="" || worktree_origin(cwd)!=url || !forge_checkout(cwd,branch,sha) { return false }
     let protocol = worktree_transport(cwd,url)
     if protocol=="" || origin_command(cwd,protocol,["remote","get-url","--push","--all","origin"])!=.Some("$url\n") ||
@@ -102,8 +104,7 @@ priv fn forge_create_pull(tx: Tx, f: ForgeScope, args: std.json.Value, data: str
     let invalid = GitHubError { status:409,error:"The worker, checkout or remote branch changed. Check the forge before retrying." }
     if !forge_checkout(f.cwd,branch,head) || !allow()? { fail invalid }
     if !private_pull && member(row,"published").as_bool()!=.Some(true) {
-        let origin = worktree_origin(f.root)
-        if !forge_push(f.cwd,origin,branch,head) { fail invalid }
+        if !forge_push(f,branch,head) { fail invalid }
     }
     if !existed {
         if !forge_checkout(f.cwd,branch,head) || !allow()? { fail invalid }

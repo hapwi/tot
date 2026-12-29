@@ -7,13 +7,20 @@ test "compiled project forge tools validate the live owner and deliver issue and
 }
 
 fn forge_scenario(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let bin = "${h.root}/bin"
     std.sys.Fs.make_dir_all(bin)?
     let _ = fixture_git(h.repo,["switch","-qc","worker"])?
     let head = integration_head(h.repo)
     let f = forge_fixture(h.repo,"source.tanstack.com")
-    let extras = r#","files":[{"path":"src/test.rs","additions":2,"deletions":1}],"changedFiles":1,"statusCheckRollup":[]"#
+    let run = "42dc589a-580f-4d82-e802-82dea0678f5e"
+    let job = "21873c5a-e680-4891-a82d-57d1bdc56db2"
+    let identity = "\"databaseId\":\"$run\",\"headSha\":\"$head\",\"headBranch\":\"worker\""
+    let extra = r#","files":[{"path":"src/test.rs","additions":2,"deletions":1}],"changedFiles":1,"statusCheckRollup":[{"name":"Build","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"JOB_LINK"}]"#
+    let extras = extra.replace("JOB_LINK",forge_url(f,"jobs",job))
+    let checked = "{\"name\":\"Build\",\"url\":\"${forge_url(f,"ci",run)}?job=build\",\"databaseId\":\"$job\"}"
+    std.sys.write_text("${h.repo}/runs","[{$identity}]")?
+    std.sys.write_text("${h.repo}/detail","{$identity,\"status\":\"completed\",\"jobs\":[$checked]}")?
     std.sys.write_text("${h.repo}/pull",fake_pull(f,head,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",extras))?
     forge_peer(bin,"src",r#"#!/bin/sh
 set -eu
@@ -29,11 +36,14 @@ case "$1 $2" in
     'pr create') echo "$*" | grep -q -- --private || exit 4; cat > pr-body; echo 'https://source.tanstack.com/@acme/demo/pull/1';;
     'pr view') cat pull;;
     'pr diff') echo 'diff --git a/src/test.rs b/src/test.rs';;
+    'run list') cat runs;;
+    'run view') case "$*" in *--log*) echo 'access_token=never-display'; echo 'Build failed';; *) cat detail;; esac;;
+    'run rerun') echo "$*" >> reruns;;
     *) exit 3;;
 esac
 "#)?
     let _ = fixture_git(h.repo,["remote","add","origin","https://source.tanstack.com/@acme/demo.git"])?
-    let request = "File a tracker issue, post a comment, close it and open a private PR."
+    let request = "File a tracker issue, post a comment, close it, open a private PR and rerun its failed CI job."
     let actions = r#"{"tool":"tot_forge_list_issues","arguments":{},"then":[
         {"tool":"tot_forge_read_issue","arguments":{"number":2}},
         {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"not authorised","clientRequestId":"bad"}},
@@ -52,8 +62,11 @@ esac
         {"tool":"tot_forge_write_pull_request_guides","arguments":{"pullRequests":[{"number":1},{"number":1}]}},
         {"tool":"tot_forge_read_pull_request_guide","arguments":{"number":1}},
         {"tool":"tot_forge_ci_logs","arguments":{"number":1}},
-        {"tool":"tot_forge_list_thread_pull_requests","arguments":{}}
-    ]}"#.replace("\n","")
+        {"tool":"tot_forge_list_thread_pull_requests","arguments":{}},
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","clientRequestId":"stale"}},
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}},
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}}
+    ]}"#.replace("\n","").replace("CURRENT",head)
     let calls: Vec<str> = [
         "{\"match\":\"Probe project operations.\",\"reply\":\"Verified.\",\"call\":$actions}",
         r#"{"match":"Project coordination context supplied by Tot","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Track","task":"Probe project operations.","clientRequestId":"job","isolation":"shared","readOnly":false}}}"#,
@@ -61,10 +74,10 @@ esac
     ]
     std.sys.write_text("${h.root}/turns.jsonl",std.text.join(calls,"\n"))?
     let _ = wh_call(h,"message","{\"id\":\"forge-work-00001\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
-    let _ = wh_event(h,"tool",20)?
+    let _ = wh_event(h,"tool",23)?
     let events = wh_events(h,"tool")?
-    for i in 0..21 {
-        let ok = i!=4 && i!=12
+    for i in 0..24 {
+        let ok = i!=4 && i!=12 && i!=21
         if flag(events[i],"ok")!=ok { std.sys.Stdio.eprintln("forge step $i: ${attr(events[i],"text")}") }
         assert flag(events[i],"ok")==ok
     }
@@ -78,5 +91,9 @@ esac
     assert std.sys.Fs.read_text("${h.repo}/pr-body")?=="To review"
     assert attr(events[9],"text").contains("closed")
     assert attr(events[18],"text").contains("src/test.rs")
+    assert attr(events[19],"text").contains("Build failed") && !attr(events[19],"text").contains("never-display")
     assert attr(events[20],"text").contains("\"pullRequests\":[]")
+    assert attr(events[21],"text").contains("head or state changed")
+    assert attr(events[22],"text").contains("requested") && attr(events[22],"text")==attr(events[23],"text")
+    assert std.sys.Fs.read_text("${h.repo}/reruns")?=="run rerun $run --job build --repo acme/demo\n"
 }

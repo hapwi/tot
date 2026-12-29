@@ -17,10 +17,18 @@ priv fn forge_issue_page(tx: Tx, f: ForgeScope, args: std.json.Value) -> str
     let count = member(args,"limit").as_i64() ?? 25i64
     let cursor = attr(args,"cursor")
     let prefix = digest("${f.domain}\n${f.repo}\n$state\n$query")
-    let offset = if cursor=="" { 0i64 } else { std.num.parse_i64(std.text.strip_prefix(cursor,"$prefix:") ?? "") ?? -1i64 }
-    if offset<0 || offset>=10000 { fail GitHubError { status:400, error:"Use this issue search's nextCursor or start a new search." } }
+    let parts = cursor.split(":")
+    let offset = if cursor=="" { 0i64 } else if parts.len()==3 && parts[0]==prefix { std.num.parse_i64(parts[1]) ?? -1i64 } else { -1i64 }
+    if offset<0 || offset>=10000 || (offset==0 && cursor!="") {
+        fail GitHubError { status:400, error:"Use this issue search's nextCursor or start a new search." }
+    }
+    // Source has no sort flag. Sort fixed tracker pages by activity instead
+    // of reordering a growing prefix when the next page contains a newer edit.
+    let source = f.domain=="source.tanstack.com"
+    let end = std.num.min(offset+count,10000i64)
+    let fetch = if source { ((end+99)/100)*100+1 } else { end+1 }
     let fields = "number,url,title,author,state,labels,assignees,createdAt,updatedAt"
-    let argv: Vec<str> = ["issue","list","--state",state.clone(),"--limit","${offset+count+1}","--json",fields]
+    let argv: Vec<str> = ["issue","list","--state",state.clone(),"--limit","$fetch","--json",fields]
     let search = if f.domain=="github.com" { "$query sort:updated-desc".trim() } else { query.clone() }
     if search!="" { argv.push("--search"); argv.push(search) }
     let items = forge_json(f,argv.view_of())?
@@ -30,12 +38,19 @@ priv fn forge_issue_page(tx: Tx, f: ForgeScope, args: std.json.Value) -> str
         let issue = items.at(i) ?? .Null
         if !forge_valid_item(f,"issues",issue) || (state!="all" && std.text.lower(attr(issue,"state"))!=state) { fail invalid }
     }
-    first(tx,r#"WITH rows AS (SELECT json_set(value,'$.key',?2||'#'||(value->>'number'),'$.state',lower(value->>'state')) item
-        FROM json_each(?1) ORDER BY value->>'updatedAt' DESC,value->>'number' DESC LIMIT CAST(?3 AS INTEGER) OFFSET CAST(?4 AS INTEGER))
-        SELECT json_object('repository',?2,'issues',json((SELECT json_group_array(json(item)) FROM rows)),
-            'nextCursor',CASE WHEN json_array_length(?1)>?3+?4 AND ?3+?4<10000 THEN ?5||':'||(?3+?4) END,
-            'truncated',json(CASE WHEN json_array_length(?1)>?3+?4 AND ?3+?4>=10000 THEN 'true' ELSE 'false' END))"#,
-        [std.json.encode(items),f.repo.clone(),"$count","$offset",prefix],"")?
+    let result = first(tx,r#"WITH ordered AS (
+            SELECT value,row_number() OVER (ORDER BY CASE WHEN ?6='true' THEN key/100 ELSE key END,
+                value->>'updatedAt' DESC,key) pos FROM json_each(?1)),
+        rows AS (SELECT pos,json_set(value,'$.key',?2||'#'||(value->>'number'),'$.state',lower(value->>'state')) item
+            FROM ordered WHERE pos>CAST(?4 AS INTEGER) AND pos<=CAST(?3 AS INTEGER))
+        SELECT json_object('repository',?2,'issues',json((SELECT json_group_array(json(item) ORDER BY pos) FROM rows)),
+            'nextCursor',CASE WHEN json_array_length(?1)>CAST(?3 AS INTEGER) AND CAST(?3 AS INTEGER)<10000
+              THEN ?5||':'||?3||':'||(SELECT item->>'number' FROM rows ORDER BY pos DESC LIMIT 1) END,
+            'truncated',json(CASE WHEN json_array_length(?1)>10000 AND ?3='10000' THEN 'true' ELSE 'false' END))
+        WHERE ?4='0' OR (SELECT value->>'number' FROM ordered WHERE pos=CAST(?4 AS INTEGER))=CAST(?7 AS INTEGER)"#,
+        [std.json.encode(items),f.repo.clone(),"$end","$offset",prefix,"$source",if offset==0 { "" } else { parts[2].clone() }],"")?
+    if result=="" { fail GitHubError { status:409,error:"The issue list changed while paging. Start again without a cursor." } }
+    result
 }
 
 priv fn forge_issue_read(tx: Tx, f: ForgeScope, n: str, detail: bool) -> str

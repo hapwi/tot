@@ -3560,7 +3560,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         worker_actions.map(|actions| row().w_full()
             .pl(worker_status_slot + heading_gap).child(actions)),
     );
-    let header = header.child(header_col);
+    let header = header.child(header_col.children(if compact { None } else {
+        worker_header::issue_links(s, project, &c)
+    }));
 
     let activity = if compact || in_worker { None } else { composer_activity_cards(s, title, &c, column) };
     let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));

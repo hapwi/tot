@@ -72,6 +72,8 @@ pub struct Channel {
     #[serde(default, skip_serializing)]
     pub subagents: std::collections::HashMap<String, Vec<Worker>>,
     #[serde(default, skip_serializing)]
+    pub issue_links: std::collections::HashMap<String, Vec<LinkedIssue>>,
+    #[serde(default, skip_serializing)]
     pub settled_workers: Option<Vec<SettledWorker>>,
     #[serde(default)]
     #[serde(skip_serializing)]
@@ -88,6 +90,31 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     teams: Vec<Team>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct LinkedIssue {
+    pub host: String,
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+}
+
+impl LinkedIssue {
+    pub fn url(&self) -> Option<String> {
+        let (owner, repo) = self.repository.split_once('/')?;
+        if self.number == 0 || ![owner, repo].iter().all(|part| !matches!(*part, "" | "." | "..")
+            && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))) {
+            return None;
+        }
+        let origin = match self.host.as_str() {
+            "github.com" => "https://github.com/",
+            "source.tanstack.com" => "https://source.tanstack.com/@",
+            _ => return None,
+        };
+        Some(format!("{origin}{}/issues/{}", self.repository, self.number))
+    }
 }
 
 impl Channel {

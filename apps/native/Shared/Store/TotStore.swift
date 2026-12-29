@@ -548,6 +548,14 @@ final class TotStore {
         allPhonePersonaActivities[id]?.threads ?? []
     }
 
+    func linkedIssues(in worker: WorkerReference) -> [PersonaActivity.LinkedIssue] {
+        guard phase == "Connected", worker.environmentId == personaEnvironment else { return [] }
+        for bot in projectBotActivities.values {
+            if let issues = bot.issueLinks[worker.threadId] { return issues }
+        }
+        return []
+    }
+
     func unreadPersonaReply(in worker: WorkerReference) -> String? {
         guard phase == "Connected", worker.environmentId == personaEnvironment,
               worker.threadId.hasPrefix("tot-persona:") || worker.threadId.hasPrefix("tot-project-bot:") else { return nil }
@@ -1690,6 +1698,7 @@ final class TotStore {
             let lastActivityAtMs: UInt64?
             let teams: [PersonaActivity.Team]?
             let workers: [PersonaActivity.Worker]?
+            let issueLinks: [String: [PersonaActivity.LinkedIssue]]?
             let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
             var activity: PersonaActivity {
                 var candidates = threads ?? []
@@ -1698,7 +1707,7 @@ final class TotStore {
                 }
                 return PersonaActivity(id: id, name: name, mainProjectThreadId: projectBot == true ? threadId : nil,
                                        threads: candidates, workers: workers ?? [], teams: teams ?? [],
-                                       pinned: pinned ?? false, lastActivityAtMs: lastActivityAtMs ?? 0)
+                                       issueLinks: issueLinks ?? [:], pinned: pinned ?? false, lastActivityAtMs: lastActivityAtMs ?? 0)
             }
         }
         struct Catalog: Decodable, Sendable {

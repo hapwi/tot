@@ -3,6 +3,29 @@ import UniformTypeIdentifiers
 import PhotosUI
 import GameController
 
+private struct ThreadIssueLinks: View {
+    let issues: [PersonaActivity.LinkedIssue]
+
+    var body: some View {
+        if !issues.isEmpty {
+            Section("Linked issues") {
+                ForEach(issues) { issue in
+                    if let url = issue.destination {
+                        Link(destination: url) {
+                            Label {
+                                Text(verbatim: "#\(issue.number) · \(issue.title)")
+                            } icon: {
+                                Image(systemName: issue.state == "closed" ? "checkmark.circle" : "circle")
+                            }
+                        }
+                        .accessibilityLabel("\(issue.repository) issue \(issue.number), \(issue.title), \(issue.state)")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Shared transcript for phone channels and workers. Only the enclosing channel view
 /// can send ordinary messages; worker controls here only resolve verified host requests.
 struct WorkerThreadView: View {
@@ -483,22 +506,31 @@ struct WorkerThreadView: View {
                 .keyboardShortcut("f", modifiers: .command)
         }
         ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: worker) }
-        if let lifecycle, lifecycle.supportsExactControl == true,
-           lifecycle.status == "paused" || lifecycle.status == "running" || lifecycle.canSettle == true {
+        let issues = store.linkedIssues(in: worker)
+        let controls = lifecycle.flatMap { state in
+            state.supportsExactControl == true &&
+                (state.status == "paused" || state.status == "running" || state.canSettle == true) ? state : nil
+        }
+        if controls != nil || !issues.isEmpty {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if lifecycle.status == "paused" {
-                        Button("Resume worker", systemImage: "play") { Task { await changeLifecycle("resume", lifecycle) } }
-                    } else if lifecycle.status == "running" {
-                        Button("Pause worker", systemImage: "pause") { Task { await changeLifecycle("pause", lifecycle) } }
+                    if let controls {
+                        Group {
+                            if controls.status == "paused" {
+                                Button("Resume worker", systemImage: "play") { Task { await changeLifecycle("resume", controls) } }
+                            } else if controls.status == "running" {
+                                Button("Pause worker", systemImage: "pause") { Task { await changeLifecycle("pause", controls) } }
+                            }
+                            if controls.canSettle == true {
+                                Button("Settle worker", systemImage: "checkmark") { Task { await changeLifecycle("settle", controls) } }
+                            }
+                        }
+                        .disabled(queueBusy != nil)
                     }
-                    if lifecycle.canSettle == true {
-                        Button("Settle worker", systemImage: "checkmark") { Task { await changeLifecycle("settle", lifecycle) } }
-                    }
+                    ThreadIssueLinks(issues: issues)
                 } label: {
                     Label("Worker actions", systemImage: "ellipsis.circle")
                 }
-                .disabled(queueBusy != nil)
             }
         }
     }
@@ -1319,6 +1351,7 @@ struct PhoneChannelView: View {
                         if canManageKnowledge {
                             Button("Project knowledge", systemImage: "book") { showKnowledge = true }
                         }
+                        if let reference { ThreadIssueLinks(issues: store.linkedIssues(in: reference)) }
                     } label: { channelTitle }
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)

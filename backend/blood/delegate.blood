@@ -39,7 +39,14 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
     if driver!="codex" { return "" }
     let tools = if thread.starts_with("tot-chat:") { main_tools(tx)? }
         else if thread.starts_with("tot-project-bot:") { project_tools(tx)? }
-        else { return "" }
+        else {
+            // An existing project worker also needs the current native tools
+            // on follow-up. Never replace an imported or unaffiliated session.
+            let mode = scalar(tx,r#"SELECT t.runtime_mode FROM tot_delegations d
+                JOIN orchestration_v2_projection_threads t USING(thread_id) WHERE d.thread_id=?"#,thread,"")?
+            if mode=="" || thread.starts_with("tot-") { return "" }
+            return digest("${worker_tools()}\n$mode\n$FORGE_TOOLS\n$BROWSER_TOOLS")
+        }
     if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")? == "1" {
         let env = connected_environment(tx) ?? ""
         if env != "" {

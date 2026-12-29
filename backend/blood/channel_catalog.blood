@@ -214,10 +214,21 @@ priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, com
             ORDER BY p.key) FROM json_each(?4) p LEFT JOIN bots ON project=p.value->>'projectId'"#
         return first(tx,"$tree $summary",[entries.clone(),main.clone(),hidden,main_projects(host,tx)?],"[]")?
     }
-    let catalog = r#"SELECT json_object('activityWorkers',json((SELECT json_group_array(json_object(
+    let catalog = r#", issue_links AS (
+        SELECT tree.root,tree.id,json_group_array(json_object('host',i.value->>'host',
+          'repository',i.value->>'repository','number',i.value->>'number','state',i.value->>'state',
+          'title',substr(coalesce(i.value->>'title',''),1,160)) ORDER BY i.key DESC) items
+        FROM tree JOIN orchestration_v2_projection_threads t ON tree.id=t.thread_id AND tree.project=t.project_id,
+          json_each(t.payload_json,'$.issues') i
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND i.type='object'
+          AND i.value->>'host' IN ('source.tanstack.com','github.com') AND json_type(i.value,'$.repository')='text'
+          AND json_type(i.value,'$.number')='integer' AND i.value->>'number'>0 AND i.value->>'state' IN ('open','closed')
+        GROUP BY tree.root,tree.id
+    ) SELECT json_object('activityWorkers',json((SELECT json_group_array(json_object(
             'threadId',id,'rootThreadId',root,'title',title) ORDER BY id)
             FROM workers WHERE status='running' AND settled IS NULL)),
           'projectBots',json((SELECT json_group_array(json_set(bot,
+            '$.issueLinks',json((SELECT json_group_object(id,json(items)) FROM issue_links WHERE root=lead)),
             '$.workers',json((SELECT json_group_array(json(detail) ORDER BY id) FROM workers
                 WHERE parent=lead AND settled IS NULL AND status IN ('preparing','starting','running','waiting','queued'))),
             '$.subagents',json((SELECT json_group_object(parent,json(items)) FROM (
@@ -258,6 +269,8 @@ test "channel workers follow registered roots and exclude unrelated activity" {
             status,requested_at,payload_json) SELECT 'run-'||thread_id,thread_id,1,'codex','codex',
             CASE WHEN payload_json->>'settledAt' IS NULL THEN 'running' ELSE 'completed' END,'now','{}'
             FROM orchestration_v2_projection_threads"#,[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.issues',
+            json_array(json_object('host','github.com','repository','team/demo','title','Fix export','number',1,'state','open')))"#,[])?
         save_setting(tx,"dismissed-worker:env:dismissed","true")?
         let entries = r#"[{"projectId":"p","name":"Z","threadId":"lead","pinned":true},
             {"projectId":"q","name":"A","pinned":false}]"#
@@ -267,6 +280,10 @@ test "channel workers follow registered roots and exclude unrelated activity" {
             AND ?1->>'$.activityWorkers[2].rootThreadId'='lead'
             AND json_array_length(?1,'$.projectBots[0].workers')=1
             AND ?1->>'$.projectBots[0].workers[0].threadId'='active'
+            AND ?1->>'$.projectBots[0].issueLinks.active[0].number'=1
+            AND ?1->>'$.projectBots[0].issueLinks.closed[0].title'='Fix export'
+            AND ?1->'$.projectBots[0].issueLinks.other' IS NULL AND ?1->'$.projectBots[0].issueLinks.dismissed' IS NULL
+            AND ?1->'$.projectBots[1].issueLinks.active' IS NULL
             AND ?1->>'$.projectBots[0].subagents.active[0].threadId'='nested'
             AND json_array_length(?1,'$.projectBots[0].settledWorkers')=1
             AND ?1->>'$.projectBots[0].settledWorkers[0].threadId'='closed'"#,inventory,"")? == "1"
