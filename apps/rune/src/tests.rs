@@ -954,7 +954,7 @@ pub(crate) fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.);
 }
-pub(crate) fn capture_surface(rt: &mut Runtime<State>, name: &str, w: u32, h: u32) {
+pub(crate) fn capture_surface<S: 'static>(rt: &mut Runtime<S>, name: &str, w: u32, h: u32) {
     let Some(dir) = std::env::var_os("TOT_SURFACE_SNAPSHOTS") else { return; };
     let gpu = rune::Gpu::headless();
     let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);

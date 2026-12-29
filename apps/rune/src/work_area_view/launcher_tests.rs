@@ -261,6 +261,40 @@ fn search_filters_the_full_list_in_place_keeping_recent_order() {
 }
 
 #[test]
+fn large_launcher_mounts_a_window_and_keyboard_reaches_the_last_project() {
+    use rune::{Key, KeyEvent};
+    let mut rt = runtime(2000, true, (960., 900.));
+    let rows = project_rows(&rt);
+    assert!(rows.len() < 64, "built {} project rows", rows.len());
+    assert_eq!(rows[0], "launcher-project-p0");
+    let key = |rt: &mut Runtime<Fixture>, key| {
+        rt.key(KeyEvent { key, mods: Default::default() });
+        settle(rt);
+    };
+    let search = rect(&rt.elements(), "launcher-project-search");
+    rt.pointer_down(search[0] + 10., search[1] + search[3] / 2.);
+    rt.pointer_up(search[0] + 10., search[1] + search[3] / 2.);
+    rt.frame(0.);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::End);
+    let focused = |rt: &Runtime<Fixture>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused(&rt).as_deref(), Some("launcher-project-p1999"));
+    let well = rect(&rt.elements(), super::PROJECTS_VIEWPORT);
+    let last = rect(&rt.elements(), "launcher-project-p1999");
+    assert!(last[1] >= well[1] && last[1] + last[3] <= well[1] + well[3] + 0.5);
+    crate::tests::capture_surface(&mut rt, "launcher-end", 960, 900);
+    key(&mut rt, Key::Up);
+    assert_eq!(focused(&rt).as_deref(), Some("launcher-project-p1998"));
+    key(&mut rt, Key::Home);
+    assert_eq!(focused(&rt).as_deref(), Some("launcher-project-p0"));
+    let first = rect(&rt.elements(), "launcher-project-p0");
+    assert!(first[1] >= well[1] && first[1] + first[3] <= well[1] + well[3] + 0.5);
+    rt.state.wa.launcher_filter = TextEdit::new("1999");
+    settle(&mut rt);
+    assert_eq!(project_rows(&rt), ["launcher-project-p1999"]);
+}
+
+#[test]
 fn empty_catalog_keeps_its_message_in_the_projects_section() {
     let rt = runtime(0, true, (960., 720.));
     let els = rt.elements();

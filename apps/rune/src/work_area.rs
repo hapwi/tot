@@ -371,7 +371,7 @@ pub struct WorkAreaState {
     pub host_projects: Vec<HostProject>,
     pub projects_error: Option<String>,
     pub catalog_projects: Vec<HostProject>,
-    ordered_projects: std::cell::OnceCell<Vec<HostProject>>,
+    ordered_projects: std::cell::OnceCell<std::rc::Rc<[HostProject]>>,
     pub project_jobs: ProjectJobs,
     pub context_project_id: Option<String>,
     pending_worker: Option<RecordWorker>,
@@ -874,7 +874,11 @@ impl WorkAreaState {
     }
 
     pub fn available_projects(&self) -> &[HostProject] {
-        self.ordered_projects.get_or_init(|| self.order_projects())
+        self.project_snapshot()
+    }
+
+    pub(crate) fn project_snapshot(&self) -> &std::rc::Rc<[HostProject]> {
+        self.ordered_projects.get_or_init(|| self.order_projects().into())
     }
 
     fn order_projects(&self) -> Vec<HostProject> {

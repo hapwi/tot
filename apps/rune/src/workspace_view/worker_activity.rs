@@ -520,6 +520,9 @@ mod tests {
             let mut s = fixture(false);
             s.work_area = true;
             s.catalog.project_bots[0].name = "Project with a particularly long name".into();
+            s.catalog.project_bots[0].project_id = Some("project".into());
+            s.work_area_state.sync_catalog(&s.catalog);
+            assert_eq!(s.work_area_state.available_projects().len(), 1);
             let worker = &mut s.catalog.project_bots[0].workers[0];
             worker.title = "Fix overlapping booking rows when a long reservation spans multiple time zones".into();
             worker.run.model = Some("6.3 Astra".into());

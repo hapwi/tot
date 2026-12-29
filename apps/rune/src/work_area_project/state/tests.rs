@@ -196,6 +196,7 @@ fn large_folder_paging_and_filter_keep_the_next_file_reachable() {
     assert_eq!(project.file_filter.text, "zebra");
     assert!(project.files_loading);
     show(&mut rt, "file-entry-large/zebra.rs");
+    crate::tests::capture_surface(&mut rt, "folder-filter", 1000, 850);
     assert!(rt.find("files-next").is_none());
     click(&mut rt, "clear-list-filter");
     show(&mut rt, "file-entry-large/item0");
@@ -217,6 +218,7 @@ fn enter_during_a_large_folder_filter_opens_the_matching_result_once() {
     rt.state.wa.load_files(id, "large");
     wait_for(&mut rt, "files-next");
     for _ in 0..30 { rt.frame(1. / 60.); }
+    crate::tests::capture_surface(&mut rt, "folder-page", 1000, 850);
     click(&mut rt, "files-filter");
     key(&mut rt, Key::Text("zebra".into()));
     assert!(rt.state.wa.project_tab_mut(id).unwrap().files_loading);
