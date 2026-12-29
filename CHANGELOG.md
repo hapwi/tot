@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
+
 - Correcting a host clock backward no longer strands accepted work. Delayed retries keep their wait, and active work keeps its original owner.
 
 - Reopen a closed Work area tab from the launcher or with Ctrl+Shift+T (⇧⌘T on Mac). Project files reopen from their original checkout. The project picker also reuses unchanged lists.

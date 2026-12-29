@@ -10,6 +10,12 @@ if [[ "${1:-}" == "--dictation-wake-lock" ]]; then
   "$out/dictation-wake-lock-checks"
   exit
 fi
+if [[ "${1:-}" == "--notification-route" ]]; then
+  swiftc -swift-version 6 -parse-as-library -o "$out/notification-route-checks" \
+    Shared/Domain/NotificationRoute.swift Tests/NotificationRouteChecks.swift
+  "$out/notification-route-checks"
+  exit
+fi
 if [[ "${1:-}" == "--message-search" ]]; then
   swiftc -swift-version 6 -parse-as-library -o "$out/message-search-checks" \
     Shared/Domain/MessageSearch.swift Tests/MessageSearchChecks.swift

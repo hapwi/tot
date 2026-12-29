@@ -378,6 +378,38 @@ final class TotStore {
 
     var nickname: String { state?.preferences.nickname ?? "Tot" }
     var appearance: CompanionAppearance { CompanionAppearance(saved: state?.preferences.appearance ?? UserDefaults.standard.string(forKey: "Tot.appearance")) }
+    func openReply(_ route: NotificationRoute) async throws {
+        let owner = api
+        var seen = Set<MessageSearchCursor>()
+        var refreshed = false
+        while !Task.isCancelled, owner != nil, api === owner {
+            let session = state?.coordinator?.session
+            guard route.canOpenReply(instance: connection?.instanceId, environment: session?.environmentId,
+                                     thread: session?.threadId) else {
+                throw TotError.message("This reply belongs to another conversation.")
+            }
+            if let message = messages.last(where: {
+                route.matchesReply(role: $0.role, run: $0.run_id, work: $0.work_id)
+            }) {
+                jumpTarget = message.id
+                return
+            }
+            // A notification can beat the first snapshot after the app wakes.
+            if !refreshed {
+                refreshed = true
+                try await refresh()
+                guard !Task.isCancelled, api === owner else { return }
+                // A normal refresh projects the new rows on a background task.
+                // A jump needs them in this turn, even on a single-page chat.
+                rebuildConversation()
+                continue
+            }
+            guard let cursor = searchCursor, seen.insert(cursor).inserted, await loadOlder() else {
+                throw TotError.message("This reply couldn’t be found in the conversation.")
+            }
+        }
+    }
+
     func showProof(_ id: String) async throws {
         let owner = api
         while !messages.contains(where: { $0.id == id || $0.sourceID == id }) {
