@@ -49,15 +49,15 @@ priv fn office_stamp(root: str, path: str) -> str needs { std.sys.Fs } {
     "${info.dev}-${info.inode}-${info.changed.ns}-${info.len}"
 }
 
-priv fn office_file(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+priv fn office_file(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, WorkspaceFiles } {
     if root=="" || office_main(path)=="" || bench_path(path)!=.Some(path.clone()) { return .None }
     let target = "$root/$path"
     let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
     defer { std.sys.Fs.close(move fd) ?? () }
     let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if info.kind!=.File || info.nlink!=1 || info.len>52428800 || !bench_pinned(fd,target) { return .None }
+    if info.kind!=.File || info.nlink!=1 || info.len>52428800 || !WorkspaceFiles.pinned(fd,target) { return .None }
     let data = std.bytes.Bytes.new()
-    if (std.sys.Fs.read_at(fd,0,info.len,mut data) ?? 0)!=info.len || !bench_pinned(fd,target) { return .None }
+    if (std.sys.Fs.read_at(fd,0,info.len,mut data) ?? 0)!=info.len || !WorkspaceFiles.pinned(fd,target) { return .None }
     let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return .None }
     if info!=after || !office_container(path,data.view_of()) { return .None }
     .Some(std.bytes.Bytes.into_vec(move data))
@@ -71,7 +71,7 @@ priv fn office_root(host: Tx, tx: Tx, project: str, thread: str) -> str
 }
 
 priv fn office_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, device: str, now: i64) -> http.Response
-    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let project = query_arg(req,"projectId","")
     let .Some(path) = bench_path(query_arg(req,"path","")) else { return http.Response.status(400) }
     let .Some(thread) = bench_thread(query_arg(req,"target",""),"") else { return http.Response.status(400) }
@@ -84,7 +84,7 @@ priv fn office_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, device:
 }
 
 priv fn office_view(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
-    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let action = req.route_id()
     let token = req.header("X-Tot-Office") ?? ""
     let key = digest(token)

@@ -144,7 +144,7 @@ priv fn grok_acp_call_with_mcp(
     discard_updates: bool,
     deadline: u64
 ) -> Result<std.json.Value, std.json.Value>
-    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
     wire.serial += 1
     let rid = wire.serial
@@ -873,7 +873,7 @@ priv fn grok_stream(
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     deadline: u64
-) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     wire.poll = true
     let next_poll = 0u64
@@ -1178,7 +1178,7 @@ fn execute_grok(
     host_home: str,
     path_env: str,
     base_env: [(str, str)]
-) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
     // Voice roots still require the authenticated gateway.

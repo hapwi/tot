@@ -8,7 +8,7 @@ const REVIEW_FILES_TOOL: str = r#"{"name":"tot_project_files",
 // The caller verifies an active inspection. Never accept a checkout or revision
 // override, or pass workbench metadata (including absolute paths) to the model.
 fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value, thread: str="") -> str
-    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let action = attr(args,"action")
     if action!="read" && action!="list" { return "" }
     let start = scalar(host,r#"SELECT coalesce(?1->>'offset',0)

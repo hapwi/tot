@@ -194,7 +194,7 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
 }
 
 priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
         tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_recall" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_groups" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
@@ -226,7 +226,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
 
 priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
-    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(db,true,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
@@ -382,7 +382,7 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
 }
 
 fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value, mut apps: AppSessions, mut streak: ToolStreak) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
     let params = frame.get("params") ?? std.json.Value.Null
     let req_tool = attr(params, "tool")
     let args = params.get("arguments") ?? .Null

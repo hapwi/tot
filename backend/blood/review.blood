@@ -148,7 +148,7 @@ fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: s
 }
 
 fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
-    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let args = params.get("arguments") ?? std.json.Value.Null
     let tool = attr(params,"tool")
     let lead = plan.run

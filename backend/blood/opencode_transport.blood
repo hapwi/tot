@@ -214,7 +214,7 @@ priv fn opencode_mcp_handle_rpc(
     mcp_name: str,
     raw_body: str,
     mut apps: AppSessions, mut streak: ToolStreak
-) -> (u16, str) needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
+) -> (u16, str) needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
     let .Ok(msg) = try std.json.decode<std.json.Value>(raw_body) else {
         return (400u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
     }
@@ -287,7 +287,7 @@ fn opencode_mcp_poll(
     plan: CodexStart,
     started: Option<CodexStarted>,
     mut mcp: OpenCodeMcpServer
-) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { CodexError } {
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { CodexError } {
     if !mcp.active { return }
     let .Some(listen_fd) = mcp.listener else { return }
     let handled: u64 = 0
@@ -405,7 +405,7 @@ priv fn opencode_http_with_mcp(
     url: OpenCodeUrl,
     spec: OpenCodeHttpRequest,
     deadline: u64
-) -> OpenCodeHttpResponse needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) -> OpenCodeHttpResponse needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { CodexError, std.sys.IoError, std.Malformed } {
     let fd = oc_open(url,spec,"application/json",deadline)?
     defer oc_close(move fd)
@@ -1006,7 +1006,7 @@ priv fn opencode_v1_reconcile_status(
     handle: OpenCodeServerHandle,
     dir_q: str,
     sid: str
-) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     let res = try {
         opencode_http_with_mcp(db, plan, .Some(started.clone()), mut mcp, handle.url, OpenCodeHttpRequest {
             method: "GET",
@@ -1041,7 +1041,7 @@ priv fn opencode_v2_cancel_stranded_steers(
     handle: OpenCodeServerHandle,
     sid_enc: str,
     mut active_steers: Map<str, str>
-) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     let ids: Vec<str> = []
     for k in active_steers.keys_view() { ids.push(k.clone()) }
     for inbox_id in ids {
@@ -1094,7 +1094,7 @@ priv fn opencode_stream_v1(
     admission_msg_id: str,
     parsed_model: (str, str),
     deadline: u64
-) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let sid = started.native_thread.clone()
@@ -1471,7 +1471,7 @@ priv fn opencode_stream_v2(
     mut sse: OpenCodeSseStream,
     max_tokens: Option<i64>,
     deadline: u64
-) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let sid = started.native_thread.clone()
@@ -1806,7 +1806,7 @@ priv fn opencode_run_session(
     read_only_worker: bool,
     has_tot_tools: bool,
     files: CodexFiles
-) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
     let .Some(parsed_model) = parse_opencode_model_slug(plan.model) else {
@@ -2083,7 +2083,7 @@ fn execute_opencode(
     host_home: str,
     path_env: str,
     base_env: [(str, str)]
-) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
     // Voice roots still require the authenticated gateway.

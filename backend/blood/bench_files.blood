@@ -37,22 +37,9 @@ priv fn bench_location(root: str, raw: str) -> Option<str> needs { std.sys.Fs } 
     .Some(target)
 }
 
-// A resolved name alone cannot authorize a read. Pin the opened object and
-// verify the kernel's path before and after use, including directory listings.
-fn bench_pinned(fd: std.os.Fd, target: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.native_fd(fd).is_some() && (std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}") ?? "")==target
-}
-
-fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs } {
+fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(target) = bench_location(root,path) else { return .None }
-    let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
-    if before.kind!=.Dir { return .None }
-    let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
-    defer { std.sys.Fs.close(move fd) ?? () }
-    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if info!=before || !bench_pinned(fd,target) { return .None }
-    let .Ok(entries) = try std.sys.Fs.list("/proc/self/fd/${fd.borrow().raw_fd()}") else { return .None }
-    if !bench_pinned(fd,target) { return .None }
+    let .Some(entries) = WorkspaceFiles.entries(target) else { return .None }
     let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { return .None }
     let shown: Vec<std.sys.DirEntry> = []
     for entry in entries {
@@ -65,23 +52,23 @@ fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std
 
 priv struct BenchRead { data: Vec<u8>, size: u64, modified: i64 }
 
-priv fn bench_read(root: str, path: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs } {
+priv fn bench_read(root: str, path: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(target) = bench_location(root,path) else { return .None }
     let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
     if before.kind!=.File { return .None }
     let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
     defer { std.sys.Fs.close(move fd) ?? () }
     let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if info!=before || !bench_pinned(fd,target) { return .None }
+    if info!=before || !WorkspaceFiles.pinned(fd,target) { return .None }
     let data = std.bytes.Bytes.new()
     let count = if limit<info.len { limit } else { info.len }
     let .Ok(n) = try std.sys.Fs.read_at(fd,0,count,mut data) else { return .None }
     let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if n!=count || info!=after || !bench_pinned(fd,target) { return .None }
+    if n!=count || info!=after || !WorkspaceFiles.pinned(fd,target) { return .None }
     .Some(BenchRead { data: std.bytes.Bytes.into_vec(move data), size: info.len, modified: info.modified.ns })
 }
 
-fn bench_bytes(root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+fn bench_bytes(root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(file) = bench_read(root,path,limit) else { return .None }
     .Some(file.data)
 }
@@ -99,7 +86,7 @@ priv struct FolderName { entry: std.sys.DirEntry, folded: str }
 
 // Filter before cutting the page. Keep the review tool on the same allowed
 // paths and ordering without including the workspace or its absolute root.
-fn bench_directory(root: str, path: str, query: str, offset: u64) -> Option<BenchDirectoryPage> needs { std.sys.Fs } {
+fn bench_directory(root: str, path: str, query: str, offset: u64) -> Option<BenchDirectoryPage> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(items) = bench_list(root,path) else { return .None }
     let filter = std.text.lower(query.trim())
     let matching: Vec<FolderName> = []
@@ -173,7 +160,7 @@ priv fn bench_unavailable(root: str, path: str, directory: bool) -> http.Respons
 }
 
 priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool, known: Option<str> = .None) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
     let selected = std.json.decode<std.json.Value>(workspace)?
     let root = attr(selected,"root")
@@ -225,12 +212,12 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool, known:
 }
 
 fn bench_file(host: Tx, workspace: str, path: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     bench_document(host,workspace,path,false)?
 }
 
 fn bench_files(host: Tx, req: http.Request, workspace: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let raw = query_arg(req,"path","")
     if req.route_id()==70 { return bench_document(host,workspace,raw,false,req.header("If-None-Match"))? }
     if req.route_id()==71 { return bench_document(host,workspace,raw,true)? }
@@ -250,7 +237,7 @@ fn bench_files(host: Tx, req: http.Request, workspace: str) -> http.Response
 // Rune passes either an absolute local path or a file URL. Return JSON text,
 // never an executable HTML response on the host origin.
 fn bench_html(host: Tx, tx: Tx, link: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let encoded = link.clone()
     if link.starts_with("file:/") {
         let url = link.split("#")[0].split("?")[0].clone()

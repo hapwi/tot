@@ -1,0 +1,67 @@
+namespace tot
+
+// Darwin returns the stored, absolute name of an open file or directory
+// through fcntl(F_GETPATH). The argument points to a MAXPATHLEN buffer.
+@derive(Copy)
+@repr(C)
+priv struct BenchPathBuffer { bytes: [u8; 1024] }
+
+shareable extern service BenchDescriptor {
+    fn get_path(fd: i32, command: i32, ...mut path: BenchPathBuffer) -> i32 fails { std.os.Errno } = "fcntl";
+}
+
+// A resolved name alone cannot authorize a read. Check the kernel's name
+// of the same open object both before and after using it.
+priv fn bench_descriptor_named(raw: i32, target: str) -> bool needs { std.sys.Fs, BenchDescriptor } {
+    if std.os.target() is .MacOs {
+        if target=="" || target.len()>=1024 { return false }
+        let path = BenchPathBuffer { bytes: [0u8; 1024] }
+        loop {
+            match try BenchDescriptor.get_path(raw,50,mut path) {
+                .Ok(_) => { break }
+                .Err(err) => { if err.code!=std.os.EINTR { return false } }
+            }
+        }
+        for i in 0u64..target.len() {
+            if path.bytes[i]!=target.byte(i) { return false }
+        }
+        return path.bytes[target.len()]==0
+    }
+    std.os.target() is .Linux && (std.sys.Fs.read_link("/proc/self/fd/$raw") ?? "")==target
+}
+
+// Give file readers the two operations they need without granting raw
+// system calls to every provider, review and preview handler.
+shareable service WorkspaceFiles {
+    fn pinned(fd: std.os.Fd, target: str) -> bool
+    fn entries(target: str) -> Option<Vec<std.sys.DirEntry>>
+}
+
+layer NativeWorkspaceFiles = { std.os.Libc, BenchDescriptor, WorkspaceFiles.Native }
+
+layer WorkspaceFiles.Native: WorkspaceFiles needs { std.sys.Fs, std.os.Libc, BenchDescriptor } {
+    fn pinned(fd: std.os.Fd, target: str) -> bool {
+        std.sys.Fs.native_fd(fd).is_some() && bench_descriptor_named(fd.borrow().raw_fd(),target)
+    }
+
+    fn entries(target: str) -> Option<Vec<std.sys.DirEntry>> {
+        let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
+        if before.kind!=.Dir { return .None }
+        let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
+        let .Ok(info) = try std.sys.Fs.stat_fd(fd) else {
+            std.sys.Fs.close(move fd) ?? ()
+            return .None
+        }
+        if info!=before || std.sys.Fs.native_fd(fd).is_none() || !bench_descriptor_named(fd.borrow().raw_fd(),target) {
+            std.sys.Fs.close(move fd) ?? ()
+            return .None
+        }
+        // The descriptor now has a single owner until close. Enumerate its
+        // own cursor without reopening the path or following a replacement.
+        let dir = std.os.DirFd.from_raw(std.os.into_raw(move fd))
+        defer { std.os.DirFd.close_quiet(move dir) }
+        let .Ok(entries) = try dir.list_dir() else { return .None }
+        if !bench_descriptor_named(dir.raw_fd(),target) { return .None }
+        .Some(entries)
+    }
+}

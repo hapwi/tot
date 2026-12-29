@@ -63,7 +63,7 @@ priv fn usage_line(tx: Tx, mut state: Rollout, line: str) needs { SQLite } fails
         [raw,state.session.clone(),"$ms",state.model.clone()])?
 }
 
-priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } fails { DbError } {
+priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError } {
     let .Ok(before) = try std.sys.Fs.lstat(target) else { return false }
     if before.kind!=.File { return false }
     let key = digest(target)
@@ -76,7 +76,7 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
     }
     let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return false }
     defer { std.sys.Fs.close(move fd) ?? () }
-    if !bench_pinned(fd,target) { return false }
+    if !WorkspaceFiles.pinned(fd,target) { return false }
     let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
     if info!=before { return false }
     run_sql(local,"DELETE FROM staging",[])?
@@ -111,7 +111,7 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
         }
     }
     let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return false }
-    if info!=after || !bench_pinned(fd,target) { return false }
+    if info!=after || !WorkspaceFiles.pinned(fd,target) { return false }
     let saved = if truncated { "$stamp:partial" } else { stamp.clone() }
     transaction(tx.db,true,|mut cache: Tx| -> () {
         run_sql(cache,"DELETE FROM tot_usage_samples WHERE file=?",[key.clone()])?
@@ -127,7 +127,7 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
     !truncated
 }
 
-priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs } fails { DbError } {
+priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError } {
     let local = session_store(tx)?
     run_sql(local,"DELETE FROM seen",[])?
     let pending: Vec<str> = [""]
@@ -148,7 +148,7 @@ priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs } fa
     partial
 }
 
-priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock } fails { DbError } {
+priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock } fails { DbError } {
     let db = SQLite.open_runtime()
     if db==0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
@@ -168,7 +168,7 @@ priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock } fail
     }
 }
 
-fn serve_usage(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn serve_usage(root: str) needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         try { usage_worker(root)? } catch { _ => {
             if std.tasks.scope_cancelled() { return }

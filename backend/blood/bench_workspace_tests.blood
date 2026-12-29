@@ -1,7 +1,7 @@
 namespace tot
 
 test "workbench requires one local root and never guesses a thread checkout" {
-    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let db = SQLite.open(":memory:")
@@ -49,7 +49,7 @@ test "workbench requires one local root and never guesses a thread checkout" {
 }
 
 test "workbench changelogs stop at root releases and only embed discovered files" {
-    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-releases", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let db = SQLite.open(":memory:")

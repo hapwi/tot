@@ -176,7 +176,7 @@ test "context snapshot matches context-usage.ts transcript fallback, compaction,
 }
 
 test "codex_context replays matching rollout, rejects mismatches, and preserves privacy" {
-    provide { std.sys.Host, SQLite.Blood } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
         let dir = std.r#test.TempDir.with_prefix("tot-ctx-")?
         defer { std.r#test.TempDir.close(move dir) ?? () }
         let home = dir.path()

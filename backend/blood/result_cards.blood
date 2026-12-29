@@ -61,7 +61,7 @@ fn result_cards(host: Tx, env: str, id: str) -> str needs { SQLite } fails { DbE
 }
 
 fn result_target(host: Tx, tx: Tx, id: str) -> http.Response
-    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { DbError, std.json.Bad } {
     let unavailable = denied(404,"This result preview is no longer available in the connected project environment.")
     if id=="" { return unavailable }
     let raw = result_cards(host,connected_environment(host)?,id)?

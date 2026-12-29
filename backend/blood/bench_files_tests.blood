@@ -1,7 +1,7 @@
 namespace tot
 
 test "workbench files pin bounded regular reads and exclude secrets and links" {
-    provide { std.sys.Host, std.mem.Arena } {
+    provide { std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             std.sys.write_text("$root/demo","hello")?
@@ -22,8 +22,27 @@ test "workbench files pin bounded regular reads and exclude secrets and links" {
     }
 }
 
+test "workbench files verify the name of the open descriptor after replacement" {
+    provide { std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-pin", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let path = "$root/日記.txt"
+            std.sys.write_text(path,"before")?
+            let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+            defer { std.sys.Fs.close(move fd) ?? () }
+            assert WorkspaceFiles.pinned(fd,path)
+            assert !WorkspaceFiles.pinned(fd,"$root/日記")
+            assert !WorkspaceFiles.pinned(fd,"$path.bak")
+            std.sys.Fs.rename(path,"$path.bak")?
+            std.sys.write_text(path,"replacement")?
+            assert !WorkspaceFiles.pinned(fd,path)
+            assert WorkspaceFiles.pinned(fd,"$path.bak")
+        })?
+    }
+}
+
 priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str, tag: str="") -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, http.Rejected } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad, http.Rejected } {
     let rx = std.bytes.Bytes.new()
     rx.push_str("GET /api/workbench/file?path=$path HTTP/1.1\r\nHost: localhost\r\n")
     if tag!="" { rx.push_str("If-None-Match: $tag\r\n") }
@@ -34,7 +53,7 @@ priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str, tag: str=""
 }
 
 test "workbench files filter all allowed entries, page and revalidate previews" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench-pages", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let db = SQLite.open(":memory:")
@@ -70,7 +89,7 @@ test "workbench files filter all allowed entries, page and revalidate previews" 
 }
 
 test "workbench files list directories first and serve typed text and images" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench-http", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let db = SQLite.open(":memory:")
