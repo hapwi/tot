@@ -25,12 +25,13 @@ struct ReviewFiles: View {
     @State private var patch: ReviewPatch?
     @State private var error: String?
     @State private var search = ""
+    @State private var attempt = 0
 
     var body: some View {
         List {
             if let error {
                 Text(error).foregroundStyle(.red)
-                Button("Try again") { Task { await load() } }
+                Button("Try again") { attempt += 1 }
             } else if let patch {
                 if patch.files.count != expected {
                     Label("Received \(patch.files.count) of \(expected) expected files. Check the full pull request before deciding.",
@@ -43,7 +44,9 @@ struct ReviewFiles: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: file.title).font(.subheadline.monospaced())
-                            if file.firstHunk != nil {
+                            if file.incomplete {
+                                Label("Check original diff", systemImage: "exclamationmark.triangle").font(.caption)
+                            } else if file.firstHunk != nil {
                                 Text("+\(file.additions)  −\(file.deletions)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
                         }
@@ -57,7 +60,7 @@ struct ReviewFiles: View {
         }
         .navigationTitle("Changed files")
         .searchable(text: $search, prompt: "Find a file")
-        .task(id: path) { if patch == nil && error == nil { await load() } }
+        .task(id: attempt) { if patch == nil { await load() } }
     }
 
     private func load() async {
@@ -73,24 +76,94 @@ struct ReviewFiles: View {
 
 private struct ReviewFileLines: View {
     let file: ReviewPatch.File
+    @ScaledMetric(relativeTo: .caption) private var digitWidth: CGFloat = 8
+    @State private var query = ""
+    @State private var matches: [Int]?
+    @State private var selection = 0
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(file.lines.indices, id: \.self) { index in
-                    let line = file.lines[index]
-                    Text(verbatim: line.isEmpty ? " " : String(line))
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 2)
-                        .background(background(line, index))
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if file.incomplete {
+                        Label("This diff may be incomplete. Check the original pull request before deciding.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .padding()
+                    }
+                    ForEach(file.lines.indices, id: \.self) { index in
+                        codeRow(index)
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if !query.isEmpty { searchControls(proxy) }
+            }
+            .task(id: query) {
+                matches = nil
+                selection = 0
+                guard !query.isEmpty else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    let indices = try await file.matchingLines(query)
+                    try Task.checkCancellation()
+                    matches = indices
+                    if let first = indices.first { proxy.scrollTo(first, anchor: .center) }
+                } catch {
+                    // A new query or leaving the file cancels the previous search.
                 }
             }
         }
         .navigationTitle(file.title)
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Find in this diff")
+    }
+
+    private func codeRow(_ index: Int) -> some View {
+        let line = file.lines[index]
+        let selected = matches.flatMap { $0.indices.contains(selection) ? $0[selection] : nil } == index
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let number = file.lineNumber(at: index) {
+                Text(verbatim: String(number))
+                    .foregroundStyle(.secondary)
+                    .frame(width: digitWidth * CGFloat(file.numberDigits), alignment: .trailing)
+                    .accessibilityLabel(line.hasPrefix("-") ? "Original line \(number)" : "Line \(number)")
+            }
+            Text(verbatim: line.isEmpty ? " " : String(line))
+                .textSelection(.enabled)
+        }
+        .font(.caption.monospaced())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 2)
+        .background(background(line, index))
+        .overlay { if selected { Rectangle().strokeBorder(Color.accentColor, lineWidth: 2) } }
+    }
+
+    private func searchControls(_ proxy: ScrollViewProxy) -> some View {
+        HStack {
+            if let matches, !matches.isEmpty {
+                Text("\(selection + 1) of \(matches.count)").monospacedDigit()
+                Spacer()
+                Button("Previous match", systemImage: "chevron.up") {
+                    selection = (selection + matches.count - 1) % matches.count
+                    proxy.scrollTo(matches[selection], anchor: .center)
+                }
+                Button("Next match", systemImage: "chevron.down") {
+                    selection = (selection + 1) % matches.count
+                    proxy.scrollTo(matches[selection], anchor: .center)
+                }
+            } else if matches == nil {
+                ProgressView("Finding matches…")
+            } else {
+                Text("No matching lines")
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .padding(.horizontal)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .background(.bar)
     }
 
     private func background(_ line: Substring, _ index: Int) -> Color {

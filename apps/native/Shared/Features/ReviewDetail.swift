@@ -32,6 +32,7 @@ struct ReviewDetail: View {
                         if let path = ReviewPatch.path(for: item) {
                             NavigationLink {
                                 ReviewFiles(api: api, path: path, expected: files, url: item.url)
+                                    .id(path)
                             } label: {
                                 LabeledContent("Changed files (\(files))", value: counts)
                             }
