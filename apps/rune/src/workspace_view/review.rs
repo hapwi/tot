@@ -162,6 +162,23 @@ pub(crate) struct CheckRow {
     url: Option<String>,
 }
 
+impl CheckRow {
+    fn rank(&self) -> u8 {
+        match self.status.as_str() {
+            "failure" | "cancelled" | "action-required" => 0,
+            "pending" => 1,
+            _ => 2,
+        }
+    }
+}
+
+// Keep the forge's order within each group. Do this on receipt, once per read.
+fn ordered_checks<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<CheckRow>, D::Error> {
+    let mut checks = Vec::<CheckRow>::deserialize(input)?;
+    checks.sort_by_key(CheckRow::rank);
+    Ok(checks)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Proof {
@@ -189,7 +206,7 @@ pub(crate) struct Detail {
     item: Item,
     #[serde(default)]
     body: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "ordered_checks")]
     all_checks: Vec<CheckRow>,
     #[serde(default)]
     proof: Vec<Proof>,
@@ -281,6 +298,7 @@ pub(crate) struct Panel {
     viewer: Option<String>,
     save_job: Latest<Result<String, String>>,
     body_open: bool,
+    checks_open: bool,
 }
 
 struct PendingReviews {
@@ -379,6 +397,23 @@ impl Panel {
         (!rows.is_empty()).then_some((at, rows.as_slice()))
     }
 
+    // A list refresh may finish while the user reads a different revision.
+    // Never move a pending decision to that revision behind their back.
+    fn detail_update(&self) -> Option<&str> {
+        if let Some(error) = &self.detail_error { return Some(error); }
+        let shown = &self.detail.as_ref()?.item;
+        let latest = self.queue.as_ref()?.items.iter().find(|i| i.key == shown.key && i.pr == shown.pr)?;
+        if latest.head_sha.is_some() && latest.head_sha != shown.head_sha {
+            Some("New commits are available.")
+        } else if latest.status != shown.status || latest.state != shown.state || latest.is_draft != shown.is_draft {
+            Some("The pull request status changed.")
+        } else if latest.checks != shown.checks {
+            Some("Check results changed.")
+        } else {
+            None
+        }
+    }
+
     /// Steps back one layer: the image, the feedback box, then (narrow) the selection.
     pub(crate) fn back(&mut self, narrow: bool) -> bool {
         if self.viewer.take().is_some() { return true; }
@@ -398,6 +433,7 @@ impl Panel {
         self.confirm_override = false;
         self.viewer = None;
         self.body_open = false;
+        self.checks_open = false;
     }
 
     #[cfg(test)]
@@ -437,9 +473,15 @@ fn request_list(s: &mut State, manual: bool) {
 fn load_detail(s: &mut State, pr: PrRef) {
     let client = client(s);
     if let Some(wake) = &s.wake { s.review.detail_job.set_waker(wake.clone()); }
+    s.review.confirm_override = false;
     s.review.detail_target = Some(pr.clone());
     s.review.detail_error = None;
     s.review.detail_job.request((), move |_| client.review::<Detail>(json!({"action": "read", "ref": pr})));
+}
+
+fn reload_detail(s: &mut State) {
+    if s.review.action_job.is_pending() || s.review.detail_job.is_pending() { return; }
+    if let Some(d) = &s.review.detail { load_detail(s, d.item.pr.clone()); }
 }
 
 fn select(s: &mut State, item: &Item) {
@@ -473,15 +515,16 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if let Some(result) = s.review.detail_job.take() {
         changed = true;
         match result {
-            Ok(detail) if s.review.selected.as_ref() == Some(&detail.item.key) => {
+            Ok(detail) if s.review.selected.as_ref() == Some(&detail.item.key)
+                && s.review.detail_target.as_ref() == Some(&detail.item.pr) => {
                 if let Some(queue) = &mut s.review.queue
-                    && let Some(item) = queue.items.iter_mut().find(|i| i.key == detail.item.key) {
+                    && let Some(item) = queue.items.iter_mut().find(|i| i.key == detail.item.key && i.pr == detail.item.pr) {
                     *item = detail.item.clone();
                     s.review.index_pending();
                 }
                 s.review.detail = Some(detail);
             }
-            Ok(_) => {}
+            Ok(_) => s.review.detail_error = Some("The host returned a different pull request.".into()),
             Err(error) => s.review.detail_error = Some(error),
         }
     }
@@ -586,6 +629,7 @@ fn act(s: &mut State, body: Value, key: String, done: impl FnOnce(Value) -> Done
 }
 
 fn approve(s: &mut State) {
+    if s.review.detail_update().is_some() || s.review.detail_job.is_pending() { return; }
     let Some(detail) = &s.review.detail else { return };
     let item = &detail.item;
     let failing = item.checks.failed > 0;
@@ -607,6 +651,7 @@ fn approve(s: &mut State) {
 }
 
 fn send_compose(s: &mut State) {
+    if s.review.detail_update().is_some() || s.review.detail_job.is_pending() { return; }
     let Some(detail) = &s.review.detail else { return };
     let Some(compose) = &s.review.compose else { return };
     let text = compose.text.text.trim().to_owned();
@@ -1006,7 +1051,7 @@ fn actions(s: &State, detail: &Detail, c: &Colors) -> Option<El> {
     let panel = &s.review;
     let item = &detail.item;
     if item.pr.host == "source.tanstack.com" || item.state != "open" || panel.compose.is_some() { return None; }
-    let busy = panel.action_job.is_pending();
+    let busy = panel.action_job.is_pending() || panel.detail_job.is_pending();
     let conflicting = item.mergeability == "conflicting";
     let pending = item.checks.pending > 0 || item.is_draft || item.blockers.iter().any(|b| b.kind == "behind");
     let merging = item.status == "merging";
@@ -1067,7 +1112,8 @@ fn compose_view(s: &State, compose: &Compose, c: &Colors) -> El {
         Mode::Reject => ("What needs to change?", "Send back"),
         Mode::Proof => ("What should it show? (optional)", "Ask for proof"),
     };
-    let ready = !busy && (compose.mode == Mode::Proof || !compose.text.text.trim().is_empty());
+    let ready = !busy && !s.review.detail_job.is_pending() && s.review.detail_update().is_none()
+        && (compose.mode == Mode::Proof || !compose.text.text.trim().is_empty());
     let mut send_button = button_el("review-compose-send", send, None, Look::Primary, ready, c);
     if ready { send_button = send_button.on_press(send_compose); }
     let mut footer = row().w_full().gap(6.).items_center();
@@ -1118,7 +1164,8 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
             .child(label(&item.head_branch, CODE_META, c.muted).max_lines(1).shrink().min_w(0.)))
         .child(icon_button("review-open-github", open_label, open_icon, c)
             .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); }));
-    let actions = actions(s, detail, c);
+    let update = panel.detail_update();
+    let actions = if update.is_none() { actions(s, detail, c) } else { None };
     let actions_in_header = !narrow;
     let mut header_actions = None;
     let mut footer_actions = None;
@@ -1132,8 +1179,16 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
             .child(label(text, META, if *ok { c.secondary } else { c.error }).wrap().grow(1.).min_w(0.))
             .role(if *ok { "status" } else { "alert" }));
     }
+    if let Some(message) = update {
+        let ready = !panel.action_job.is_pending() && !panel.detail_job.is_pending();
+        body = body.child(row().w_full().gap(10.).items_center()
+            .child(label(message, META, if panel.detail_error.is_some() { c.error } else { c.secondary })
+                .wrap().grow(1.).min_w(0.).role("status"))
+            .child(button_el("review-update-available", "Reload", Some(&crate::hugeicons::REFRESH),
+                Look::Secondary, ready, c).on_press(reload_detail)));
+    }
     if let Some(compose) = &panel.compose { body = body.child(compose_view(s, compose, c)); }
-    if panel.confirm_override {
+    if panel.confirm_override && update.is_none() {
         body = body.child(label("Checks are failing.", META, c.error).role("alert"));
     }
 
@@ -1142,7 +1197,11 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
     let tone = status_tone(&item.status, c);
     let mut chips = row().w_full().gap(6.).items_center().flex_wrap()
         .child(pill(status_text(&item.status), Some(tone), c));
-    if let Some(checks) = checks_chip(&item.checks, c) { chips = chips.child(checks); }
+    if update.is_none() {
+        if let Some(checks) = checks_chip(&item.checks, c) { chips = chips.child(checks); }
+    } else {
+        chips = chips.child(pill("Showing previous details", Some(c.paused), c));
+    }
     for blocker in item.blockers.iter().filter(|b| !b.kind.starts_with("checks")) {
         chips = chips.child(pill(&blocker.text, blocker.blocking.then_some(c.error), c));
     }
@@ -1150,6 +1209,10 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
         .child(pill(&format!("{} files", item.changed_files), None, c));
     if let Some(decision) = item.decision.as_ref().filter(|_| item.status != "needs-review") {
         chips = chips.child(label(&when(&decision.at, now), META, c.muted));
+    }
+    if narrow && update.is_none() {
+        chips = chips.child(icon_button("review-detail-refresh", "Refresh pull request", &crate::hugeicons::REFRESH, c)
+            .disabled(panel.detail_job.is_pending() || panel.action_job.is_pending()).on_press(reload_detail));
     }
     body = body.child(chips);
     if let Some(task) = item.task.as_ref().and_then(|t| t.title.as_deref()) {
@@ -1180,12 +1243,22 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
         body = body.child(description);
     }
     if !detail.all_checks.is_empty() {
-        let mut checks = detail.all_checks.clone();
-        let rank = |status: &str| match status { "failure" | "cancelled" | "action-required" => 0, "pending" => 1, _ => 2 };
-        checks.sort_by_key(|check| rank(&check.status));
+        let checks = &detail.all_checks;
+        let compact = checks.partition_point(|check| check.rank() < 2).max(8);
+        let shown = if panel.checks_open { checks.len() } else { compact };
+        let title = if update.is_some() { "Previous checks" } else { "Checks" };
+        let mut heading = row().w_full().items_center().gap(8.).child(section(title, c));
+        if checks.len() > compact {
+            let name = if panel.checks_open { "Show fewer checks".into() } else { format!("Show all {} checks", checks.len()) };
+            heading = heading.child(el().grow(1.)).child(row().key("review-all-checks").h(26.).px(6.)
+                .items_center().radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer)
+                .role("button").focusable(true).press_on_return().label(name.clone())
+                .child(label(&name, META, c.accent).a11y_hidden())
+                .on_press(|s: &mut State| s.review.checks_open = !s.review.checks_open));
+        }
         let mut list = col().w_full().gap(0.);
-        for check in checks.iter().take(30) {
-            let mark = match rank(&check.status) {
+        for check in checks.iter().take(shown) {
+            let mark = match check.rank() {
                 0 => glyph(&crate::hugeicons::CANCEL, 12., c.error),
                 1 => activity::working_glyph(&s.activity, 10., 11., "Running"),
                 _ => glyph(&icons::CHECK, 12., c.working),
@@ -1195,13 +1268,15 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
                 .child(label(&check.name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
                 .children(check.description.as_deref().filter(|d| !d.is_empty())
                     .map(|d| label(d, META, c.muted).max_lines(1).shrink().min_w(0.).max_w(280.)));
+            let spoken = format!("{}, {}", check.name, check.status.replace('-', " "));
+            line = line.label(spoken.clone()).help(spoken);
             if let Some(url) = check.url.clone().filter(|u| u.starts_with("https://")) {
-                line = line.hover_fill(c.hover).cursor(Cursor::Pointer).role("link").label(format!("{} details", check.name))
+                line = line.hover_fill(c.hover).cursor(Cursor::Pointer).role("link").focusable(true).press_on_return()
                     .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); });
             }
             list = list.child(line);
         }
-        body = body.child(col().w_full().gap(6.).child(section("Checks", c)).child(list));
+        body = body.child(col().w_full().gap(6.).child(heading).child(list));
     }
     let mut page = col().key("review-detail").w_full().h_full().min_h(0.)
         .child(top)
@@ -1357,6 +1432,63 @@ mod tests {
             "mergeability": "mergeable", "blockers": [], "status": status, "byTot": true, "proofCount": 0,
             "task": {"id": "w1", "title": "Add dark mode"},
         })
+    }
+
+    #[test]
+    fn review_shows_active_checks_first_and_can_expand_past_thirty() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.show_review = true;
+        s.catalog_loaded = true;
+        let mut pull = item(7, "needs-review", "App");
+        pull["headBranch"] = json!("feature/dark-mode");
+        pull["allChecks"] = json!((0..40).map(|i| json!({
+            "name": format!("Build {i}"),
+            "status": match i { 39 => "failure", 38 => "pending", _ => "success" },
+            "url": format!("https://ci.example/{i}")
+        })).collect::<Vec<_>>());
+        pull["checks"] = json!({"passed":38, "failed":1, "pending":1, "total":40});
+        s.review.load_for_test(json!({"items":[pull]}), Some(pull));
+        let mut rt = Runtime::new(s, view, (1010., 780.), Env::new(true, 1.));
+        settle(&mut rt);
+        let checks = |rt: &Runtime<super::State>| rt.elements().iter()
+            .filter_map(|e| e.text.as_deref().filter(|text| text.starts_with("Build ")).map(str::to_owned))
+            .collect::<Vec<_>>();
+        let visible = checks(&rt);
+        assert_eq!(&visible[..2], ["Build 39", "Build 38"]);
+        assert!(visible.len() < 40);
+        crate::tests::capture_surface(&mut rt, "review-checks", 1010, 780);
+        press(&mut rt, "review-all-checks");
+        settle(&mut rt);
+        assert_eq!(checks(&rt).len(), 40);
+        press(&mut rt, "review-all-checks");
+        settle(&mut rt);
+        assert_eq!(checks(&rt), visible);
+        assert!(find(&rt, "review-detail-refresh").is_some());
+    }
+
+    #[test]
+    fn review_keeps_a_decision_on_the_revision_the_user_saw() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.show_review = true;
+        s.catalog_loaded = true;
+        let mut pull = item(7, "needs-review", "App");
+        pull["headBranch"] = json!("feature/dark-mode");
+        s.review.load_for_test(json!({"items":[pull]}), Some(pull));
+        let mut rt = Runtime::new(s, view, (1010., 620.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "review-approve").is_some());
+        rt.update(|s, _| s.review.queue.as_mut().unwrap().items[0].checks.pending = 1);
+        settle(&mut rt);
+        assert_eq!(rt.state.review.detail_update(), Some("Check results changed."));
+        rt.update(|s, _| s.review.queue.as_mut().unwrap().items[0].head_sha = Some("def".into()));
+        settle(&mut rt);
+        assert_eq!(rt.state.review.detail_update(), Some("New commits are available."));
+        crate::tests::capture_surface(&mut rt, "review-updated", 1010, 620);
+        assert!(find(&rt, "review-update-available").is_some());
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checks passed")));
+        assert!(find(&rt, "review-approve").is_none());
+        super::approve(&mut rt.state);
+        assert!(!rt.state.review.action_job.is_pending());
     }
 
     #[test]

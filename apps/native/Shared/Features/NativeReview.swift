@@ -8,7 +8,20 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
             ["projectId": projectId, "host": host, "repository": repository, "number": number]
         }
     }
-    struct Counts: Decodable, Sendable { let passed, failed, pending, total: Int }
+    struct Counts: Decodable, Sendable {
+        let passed, failed, pending, total: Int
+
+        var label: String {
+            if failed > 0 { return "\(failed) failing" }
+            if pending > 0 { return "\(pending) running" }
+            return "\(passed)/\(total) passed"
+        }
+
+        var symbol: String {
+            if failed > 0 { return "exclamationmark.circle" }
+            return pending > 0 ? "clock" : "checkmark.circle"
+        }
+    }
     struct Check: Decodable, Sendable { let name, status: String; let url, description: String? }
     struct Blocker: Decodable, Sendable { let text: String }
     struct Decision: Decodable, Sendable { let feedback: String? }
@@ -86,7 +99,8 @@ struct NativeReview: View {
                         HStack {
                             Text(item.status.replacingOccurrences(of: "-", with: " ").capitalized)
                             if item.checks.total > 0 {
-                                Label("\(item.checks.passed)/\(item.checks.total)", systemImage: item.checks.failed > 0 ? "exclamationmark.circle" : "checkmark.circle")
+                                Label(item.checks.label, systemImage: item.checks.symbol)
+                                    .accessibilityLabel("Checks, \(item.checks.label)")
                             }
                             if let proofs = item.proofCount, proofs > 0 { Label("\(proofs)", systemImage: "paperclip") }
                         }.font(.caption).foregroundStyle(.secondary)
