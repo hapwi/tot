@@ -203,7 +203,7 @@ pub fn view<S: 'static>(
         picker_view(wa, picker, c, narrow, get_mut)
     } else {
         match wa.active_tab() {
-            None => launcher_view(wa, project_marks, c, narrow, get_mut),
+            None => launcher_view(wa, project_marks, c, narrow, get_mut, get_browser(state), get_browser_mut),
             Some(tab) => match &tab.kind {
                 WorkTabKind::Browser => {
                     browser::view(get_browser(state), get_browser_mut, &live_pages(wa, project_marks), c)
@@ -648,7 +648,7 @@ fn picker_view<S: 'static>(
         PickerKind::Project => {
             let projects: Vec<_> = wa
                 .available_projects()
-                .into_iter()
+                .iter()
                 .filter(|p| {
                     filter_text.is_empty() || p.title.to_lowercase().contains(&filter_text)
                 })

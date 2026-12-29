@@ -137,9 +137,11 @@ pub(super) fn launcher_view<S: 'static>(
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
+    browser: &browser::Browser,
+    get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
     let projects = wa.available_projects();
-    let actions = well(col().key("work-area-launcher-actions"), c)
+    let mut actions = well(col().key("work-area-launcher-actions"), c)
         .w_full()
         .gap(2.)
         .padding(WELL_PAD)
@@ -171,6 +173,18 @@ pub(super) fn launcher_view<S: 'static>(
             move |s: &mut S, _: &mut Tx| get_mut(s).open_simulator(),
         ));
 
+    if browser.has_closed_page() || wa.last_closed().is_some() {
+        let shortcut = if cfg!(target_os = "macos") { "⇧⌘T" } else { "Ctrl+Shift+T" };
+        actions = actions.child(row_base("launcher-reopen", "Reopen closed tab", move |s: &mut S, _| {
+            let last = get_mut(s).last_closed();
+            let page = get_browser_mut(s).reopen_after(last);
+            get_mut(s).reopen_closed(page);
+        }, c).min_h(52.).py(8.)
+            .child(glyph_tile(&crate::hugeicons::REFRESH, c))
+            .child(txt("Reopen closed tab", LABEL, c.text).wrap().min_w(0.).grow(1.))
+            .children((!narrow).then(|| txt(shortcut, BADGE, c.secondary))));
+    }
+
     let content = col()
         .key("work-area-launcher")
         .w_full()
@@ -200,7 +214,7 @@ pub(super) fn launcher_view<S: 'static>(
 /// the first match, Down moves into the list, and Escape clears the search before it leaves.
 fn project_list<S: 'static>(
     wa: &WorkAreaState,
-    projects: Vec<crate::work_area_client::HostProject>,
+    projects: &[crate::work_area_client::HostProject],
     project_marks: &HashMap<String, Option<rune::Image>>,
     c: &ThemeColors,
     narrow: bool,
@@ -209,7 +223,7 @@ fn project_list<S: 'static>(
     let has_projects = !projects.is_empty();
     let query = wa.launcher_filter.text.trim().to_lowercase();
     let matches: Vec<_> = projects
-        .into_iter()
+        .iter()
         .filter(|p| query.is_empty() || p.title.to_lowercase().contains(&query))
         .collect();
     let row_key = |id: &str| format!("launcher-project-{id}");

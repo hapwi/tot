@@ -1007,6 +1007,65 @@ fn browser_pages_share_the_single_work_area_strip() {
 }
 
 #[test]
+fn reopen_interleaved_tabs_reads_the_original_worker_and_resets_on_host_change() {
+    let server = MockWorkbenchServer::start(false);
+    let mut wa = make_state(&server.endpoint);
+    let mut browser = Browser::new();
+    let catalog = sample_catalog();
+    let key = KeyEvent { key: Key::Command('t'), mods: Mods { cmd: true, shift: true, ..Default::default() } };
+    wa.open_project("proj-demo", "Demo App");
+    wa.select_target("thread:thr-worker-1");
+    let id = wa.active_tab().unwrap().id;
+    wa.load_files(id, "src");
+    wa.open_file_tab(id, "src/lib.rs");
+    let original = wa.active_tab().unwrap().id;
+    wa.close_tab(1);
+    wa.show_browser();
+    browser.new_tab("https://docs.example.org/manual");
+    let page = browser.tabs[0].id;
+    browser.close_tab(0);
+    wa.close_tab(wa.browser_slot().unwrap());
+    wa.close_tab(0);
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &key));
+    assert!(matches!(&wa.active_tab().unwrap().kind, WorkTabKind::Project(p)
+        if p.target=="thread:thr-worker-1" && p.path=="src"));
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &key));
+    assert!(wa.is_browser_visible());
+    assert_ne!(browser.tabs[0].id, page);
+    assert_eq!(browser.tabs[0].url, "https://docs.example.org/manual");
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &key));
+    assert_ne!(wa.active_tab().unwrap().id, original);
+    wait_until(&mut wa, &catalog, |wa| matches!(&wa.active_tab().unwrap().kind,
+        WorkTabKind::File(p) if p.target=="thread:thr-worker-1" && p.file_content.is_some()
+            && p.selected_file.as_deref()==Some("src/lib.rs")));
+    assert!(wa.last_closed().is_none());
+    wa.close_tab(wa.active.unwrap());
+    assert!(wa.last_closed().is_some());
+    wa.set_client(WorkAreaClient::unconfigured());
+    assert!(wa.last_closed().is_none());
+}
+
+#[test]
+fn project_picker_reuses_the_catalog_and_preserves_authoritative_titles() {
+    use crate::work_area_client::HostProject;
+    let mut wa = make_state("http://127.0.0.1:1");
+    let mut catalog = sample_catalog();
+    let project = |id: &str, title: &str| HostProject { id: id.into(), title: title.into(), workspace_root: Some("/repo".into()) };
+    wa.host_projects = vec![project("b", "Beta"), project("proj-demo", "Zed"), project("a", "alpha")];
+    wa.sync_catalog(&catalog);
+    let title = wa.catalog_projects[0].title.as_ptr();
+    let list = wa.available_projects().as_ptr();
+    assert_eq!(wa.available_projects().iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Zed", "alpha", "Beta"]);
+    wa.sync_catalog(&catalog);
+    assert_eq!(title, wa.catalog_projects[0].title.as_ptr());
+    assert_eq!(list, wa.available_projects().as_ptr());
+    catalog.project_bots[0].project_id = Some("new".into());
+    wa.sync_catalog(&catalog);
+    assert_eq!(wa.available_projects()[0].id, "new");
+    assert_eq!(wa.available_projects().len(), 4);
+}
+
+#[test]
 fn newly_added_browser_page_follows_interleaved_tools_and_cycles_in_order() {
     use crate::work_area::{Stop, cycle, stops};
     let server = MockWorkbenchServer::start(false);

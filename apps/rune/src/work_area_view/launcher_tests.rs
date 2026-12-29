@@ -75,6 +75,25 @@ fn rects(els: &[ElementInfo], prefix: &str) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn launcher_reopens_a_page_after_the_last_tab_closed() {
+    for width in [375., 900.] {
+        let mut rt = runtime(0, true, (width, 680.));
+        assert!(rt.find("launcher-reopen").is_none());
+        rt.state.browser.new_tab("https://docs.example.org/");
+        rt.state.browser.close_tab(0);
+        rt.invalidate();
+        for _ in 0..18 { rt.frame(1. / 60.); }
+        let [left, top, w, h] = rect(&rt.elements(), "launcher-reopen");
+        let (x, y) = (left + w / 2., top + h / 2.);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert!(rt.state.wa.is_browser_visible(), "width {width} at ({x}, {y})");
+        assert_eq!(rt.state.browser.tabs[0].url, "https://docs.example.org/");
+    }
+}
+
+#[test]
 fn launcher_centres_in_wide_panes_with_equal_gutters() {
     for dark in [true, false] {
         for (size, projects) in [((960., 720.), 6), ((1400., 900.), 3), ((960., 720.), 0)] {

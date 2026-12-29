@@ -16,6 +16,8 @@ use rune::{Key, KeyEvent, Latest, TextEdit, Tx};
 
 pub use crate::work_area_view::view;
 
+mod reopen;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ProjectSubView {
     Brief,
@@ -352,6 +354,7 @@ pub struct WorkAreaState {
     host: Host,
     wake: Option<rune::Waker>,
     pub tabs: Vec<WorkTab>,
+    closed: std::collections::VecDeque<(std::time::Instant, reopen::Location)>,
     pub(crate) recent_context: std::collections::VecDeque<Box<crate::work_area_context::ContextTab>>,
     pub(crate) inset_pulls: Option<WorkTab>,
     pub(crate) inset_pulls_open: bool,
@@ -366,6 +369,7 @@ pub struct WorkAreaState {
     pub host_projects: Vec<HostProject>,
     pub projects_error: Option<String>,
     pub catalog_projects: Vec<HostProject>,
+    ordered_projects: std::cell::OnceCell<Vec<HostProject>>,
     pub project_jobs: ProjectJobs,
     pub context_project_id: Option<String>,
     pending_worker: Option<RecordWorker>,
@@ -664,6 +668,10 @@ pub fn active_strip_key(wa: &WorkAreaState, browser: &crate::browser::Browser) -
 /// ⌘M / Ctrl+M toggles the mini chat, ⌘⇧B / Ctrl+Shift+B expands or restores the split,
 /// Ctrl+Tab cycles the whole strip, and ⌘W under a picker closes the browser beneath it.
 pub fn on_key(wa: &mut WorkAreaState, browser: &mut crate::browser::Browser, ev: &KeyEvent) -> bool {
+    if ev.is_command('t') && ev.mods.shift && !ev.mods.alt {
+        wa.reopen_closed(browser.reopen_after(wa.last_closed()));
+        return true;
+    }
     if ev.is_command('m') && !ev.mods.shift && !ev.mods.alt && wa.bench.overlay() {
         wa.mini_chat.toggle();
         return true;
@@ -712,6 +720,7 @@ impl WorkAreaState {
             host,
             wake: None,
             tabs: vec![],
+            closed: Default::default(),
             recent_context: Default::default(),
             inset_pulls: None,
             inset_pulls_open: false,
@@ -724,6 +733,7 @@ impl WorkAreaState {
             host_projects: vec![],
             projects_error: None,
             catalog_projects: vec![],
+            ordered_projects: Default::default(),
             project_jobs: ProjectJobs::default(),
             can_stop_work: false,
             can_reconcile_work: false,
@@ -752,6 +762,16 @@ impl WorkAreaState {
 
     pub fn set_client(&mut self, client: WorkAreaClient) {
         if !self.client.same_connection(&client) {
+            self.closed.clear();
+            self.ordered_projects.take();
+            self.host_projects.clear();
+            self.catalog_projects.clear();
+            self.recent_context.clear();
+            self.projects_job.cancel();
+            self.capabilities_job.cancel();
+            self.capabilities = None;
+            self.capabilities_error = None;
+            self.projects_error = None;
             self.inset_pulls = None;
             self.inset_pulls_open = false;
             for tab in &mut self.tabs {
@@ -842,32 +862,29 @@ impl WorkAreaState {
     }
 
     pub fn sync_catalog(&mut self, catalog: &Catalog) {
-        let mut projects = Vec::new();
-        for bot in &catalog.project_bots {
-            if let Some(pid) = &bot.project_id {
-                projects.push(HostProject {
-                    id: pid.clone(),
-                    title: bot.name.clone(),
-                    workspace_root: None,
-                });
-            }
-        }
-        self.catalog_projects = projects;
+        // Polling an open work area must not rebuild every project for each frame.
+        let incoming = catalog.project_bots.iter().filter_map(|bot| Some((bot.project_id.as_ref()?, &bot.name)));
+        if incoming.clone().eq(self.catalog_projects.iter().map(|p| (&p.id, &p.title))) { return; }
+        self.ordered_projects.take();
+        self.catalog_projects = incoming.map(|(id, title)| HostProject {
+            id: id.clone(), title: title.clone(), workspace_root: None,
+        }).collect();
     }
 
-    /// Available projects combining `/api/projects` and `Catalog.project_bots`, preferring
-    /// authorized projects when capabilities report them.
-    pub fn available_projects(&self) -> Vec<HostProject> {
-        let mut result: Vec<HostProject> = Vec::new();
-        for p in self.host_projects.iter().chain(&self.catalog_projects) {
-            if !result.iter().any(|existing| existing.id == p.id) {
-                result.push(p.clone());
-            }
-        }
-        // The shared catalog is already ordered by pins and message recency.
-        let ranks: std::collections::HashMap<_, _> = self.catalog_projects.iter().enumerate()
-            .map(|(index, p)| (p.id.as_str(), index)).collect();
-        result.sort_by_key(|p| (ranks.get(p.id.as_str()).copied().unwrap_or(usize::MAX), p.title.to_lowercase()));
+    pub fn available_projects(&self) -> &[HostProject] {
+        self.ordered_projects.get_or_init(|| self.order_projects())
+    }
+
+    fn order_projects(&self) -> Vec<HostProject> {
+        // Preserve pin/recency order and prefer the host's authoritative title and root.
+        let mut host = std::collections::HashMap::with_capacity(self.host_projects.len());
+        for project in &self.host_projects { host.entry(project.id.as_str()).or_insert(project); }
+        let mut seen = std::collections::HashSet::with_capacity(self.catalog_projects.len() + host.len());
+        let mut result: Vec<_> = self.catalog_projects.iter().filter(|p| seen.insert(p.id.as_str()))
+            .map(|p| host.get(p.id.as_str()).copied().unwrap_or(p).clone()).collect();
+        let ordered = result.len();
+        result.extend(self.host_projects.iter().filter(|p| seen.insert(p.id.as_str())).cloned());
+        result[ordered..].sort_by_cached_key(|p| p.title.to_lowercase());
         result
     }
 
@@ -927,9 +944,8 @@ impl WorkAreaState {
         if let WorkTabKind::Simulator(sim) = &mut self.tabs[index].kind {
             sim.remote.close_background(self.client.clone());
         }
-        if let WorkTabKind::Context(tab) = self.tabs.remove(index).kind {
-            self.remember_context(tab);
-        }
+        let tab = self.tabs.remove(index);
+        self.remember_closed(tab.kind);
         self.active = match self.active {
             None => None,
             Some(_) if self.tabs.is_empty() => None,
@@ -1645,7 +1661,8 @@ impl WorkAreaState {
                     "p" => {
                         let projects = self.available_projects();
                         if projects.len() == 1 {
-                            self.open_project(&projects[0].id, &projects[0].title);
+                            let project = projects[0].clone();
+                            self.open_project(&project.id, &project.title);
                         } else {
                             tx.focus(LAUNCHER_SEARCH_KEY, true);
                         }
@@ -1916,7 +1933,10 @@ impl WorkAreaState {
         if let Some(res) = self.projects_job.take() {
             match res {
                 Ok(resp) => {
-                    self.host_projects = resp.projects;
+                    if self.host_projects != resp.projects {
+                        self.ordered_projects.take();
+                        self.host_projects = resp.projects;
+                    }
                     self.projects_error = resp.error;
                 }
                 Err(err) => self.projects_error = Some(err),

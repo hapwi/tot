@@ -136,6 +136,20 @@ pub(super) enum DiffView {
 }
 
 impl PullRequestState {
+    /// Keep navigation only. A closed tab must never retain a response, a
+    /// confirmation or an action that could run when the user opens it again.
+    pub(crate) fn location(self) -> Self {
+        Self {
+            source: self.source, repository: self.repository, origin_chat: self.origin_chat,
+            tab: self.tab, file: self.file, wrap_diff: self.wrap_diff,
+            ..Self::new(self.number)
+        }
+    }
+
+    pub(crate) fn same_pull(&self, other: &Self) -> bool {
+        self.source == other.source && self.number == other.number && self.repository == other.repository
+    }
+
     fn forge(&self) -> &'static str {
         if self.source { "source.tanstack.com" } else { "github.com" }
     }

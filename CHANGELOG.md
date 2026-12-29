@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reopen a closed Work area tab from the launcher or with Ctrl+Shift+T (⇧⌘T on Mac). Project files reopen from their original checkout. The project picker also reuses unchanged lists.
 - Tool timeouts now cover input, output and exit. Commands that stop reading or close their output early no longer hold up project checks past their deadline.
 - Open Source pull requests from desktop chat and the Review list on both devices. Inspect changed files on iPhone and see commits and discussion on desktop. Tot keeps reviews from different forges separate and asks you to refresh if a diff changed.
 - In Files, filter the entire folder and page past the first 500 entries. Project reviews can reach those files too. Unchanged previews no longer download again every five seconds on updated hosts.
