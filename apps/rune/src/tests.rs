@@ -7702,6 +7702,7 @@ fn chat_find_opens_the_nearest_earlier_result_without_losing_focus() {
     settle(&mut rt);
     assert!(!rt.state.chat_find.searching());
     assert_eq!(rt.state.older_messages.len(), 51);
+    capture_surface(&mut rt, "history-match", 495, 670);
     assert!(find(&rt, "chat-find-earlier").is_none());
     assert!(rt.elements().into_iter().any(|e| e.key.as_deref() == Some("chat-find-query") && e.focused));
     assert!((0. ..670.).contains(&find(&rt, "entry/old20").unwrap()[1]));
@@ -7736,6 +7737,10 @@ fn chat_find_limits_automatic_pages_and_can_resume_or_stop() {
     press(&mut rt, "chat-find-earlier");
     pump(&mut rt, "end of search batch", |s| !s.chat_find.searching());
     assert_eq!(fixture.lock().unwrap().earlier_pages.len(), 4);
+    settle(&mut rt);
+    assert!(find(&rt, "load-earlier").is_none());
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Continue")));
+    capture_surface(&mut rt, "history-continue", 395, 670);
     rt.poll = None;
     press(&mut rt, "chat-find-earlier");
     assert!(rt.state.chat_find.searching());

@@ -24,12 +24,18 @@ pub(crate) struct Find {
     query: TextEdit,
     pub(crate) current: Option<String>,
     earlier: Option<EarlierSearch>,
+    more_pages: bool,
     return_focus: Option<String>,
 }
 
 impl Find {
     pub(crate) fn stop_search(&mut self) {
         self.earlier = None;
+        self.more_pages = false;
+    }
+
+    pub(super) fn has_query(&self) -> bool {
+        self.open && !self.query.text.trim().is_empty()
     }
 
     pub(crate) fn searching(&self) -> bool {
@@ -41,7 +47,9 @@ fn search_page(s: &mut State) {
     if s.earlier.is_pending() { return; }
     let Some(scan) = &mut s.chat_find.earlier else { return; };
     if !scan.next(s.older.as_ref()) {
+        let limited = scan.requested.len() == PAGE_LIMIT && s.older.is_some();
         s.chat_find.stop_search();
+        s.chat_find.more_pages = limited;
         return;
     }
     if let Some(cursor) = s.older.clone() {
@@ -125,6 +133,7 @@ impl Matches {
             _ if searching => "Searching…".into(),
             Some(i) => format!("{} / {}", i + 1, keys.len()),
             None if self.query.is_empty() => String::new(),
+            None if keys.is_empty() && s.older.is_some() => "No match yet".into(),
             None if keys.is_empty() => "No matches".into(),
             None => format!("{} matches", keys.len()),
         };
@@ -192,7 +201,9 @@ impl Matches {
                 .h(26.).px(7.).center().radius(6.)
                 .hover_fill(c.hover).focus_fill(c.hover).focusable(true)
                 .role("button").label(if searching { "Stop searching earlier messages" } else { "Search earlier messages" })
-                .help(if searching { "Stop after this page" } else { "Find the nearest earlier match in up to eight pages" })
+                .help(if searching { "Stop after this page" } else if s.chat_find.more_pages {
+                    "Searched eight pages. Continue searching earlier messages"
+                } else { "Find the nearest earlier match in up to eight pages" })
                 .press_on_return().cursor(Cursor::Pointer).disabled(loading && !searching)
                 .on_press_tx(move |s: &mut State, tx| {
                     if s.chat_find.searching() {
@@ -203,7 +214,8 @@ impl Matches {
                     }
                     tx.focus_when_shown(FIELD, false);
                 })
-                .child(label(if searching { "Stop" } else if loading { "Loading…" } else { "Earlier" }, META, c.prose)));
+                .child(label(if searching { "Stop" } else if loading { "Loading…" }
+                    else if s.chat_find.more_pages { "Continue" } else { "Earlier" }, META, c.prose)));
         }
         for (key, icon, title) in [
             ("chat-find-prev", &icons::CHEVRON_UP, "Previous matching message"),

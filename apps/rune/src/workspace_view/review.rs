@@ -857,19 +857,26 @@ fn list_view(s: &State, c: &Colors) -> El {
                     .child(label(if !queue.errors.is_empty() { "Some projects couldn’t be checked" } else if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
             }
             let mut projects: Vec<(&str, &str, Vec<&Item>)> = Vec::new();
+            let mut groups = HashMap::new();
+            let mut names = HashMap::new();
             for item in items {
                 let title = item.project.title.as_deref().unwrap_or("Project");
-                match projects.iter_mut().find(|(t, _, _)| *t == title) {
-                    Some((_, _, list)) => list.push(item),
-                    None => projects.push((title, &item.pr.project_id, vec![item])),
-                }
+                let index = *groups.entry(item.pr.project_id.as_str()).or_insert_with(|| {
+                    *names.entry(title).or_insert(0) += 1;
+                    projects.push((title, &item.pr.project_id, Vec::new()));
+                    projects.len() - 1
+                });
+                projects[index].2.push(item);
             }
             for (title, project_id, list) in projects {
-                let mut group = col().w_full().gap(1.)
+                let mut group = col().key(format!("review-project/{project_id}")).w_full().gap(1.)
                     .child(row().w_full().px(10.).h(28.).gap(8.).items_center()
                         .child(project_mark(s, project_id, title, 18., c))
                         .child(label(title, NAV_ITEM, c.secondary).grow(1.).min_w(0.).max_lines(1))
                         .child(label(&list.len().to_string(), BADGE, c.muted)));
+                if names[title] > 1 {
+                    group = group.child(label(&list[0].pr.repository, META, c.muted).px(10.).truncate());
+                }
                 for item in list { group = group.child(list_row(s, item, now, c)); }
                 body = body.child(group);
             }
@@ -1243,6 +1250,26 @@ fn viewer_view(s: &State, id: &str, c: &Colors) -> El {
         .child(col().w_full().grow(1.).min_h(0.).padding(16.).child(picture))
 }
 
+fn review_prompt(panel: &Panel, c: &Colors) -> El {
+    let mut prompt = col().w_full().h_full().center().gap(10.).px(24.)
+        .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 22., c.muted).a11y_hidden());
+    if let Some(item) = panel.queue.iter().flat_map(|q| &q.items).find(|i| panel.filter.matches(&i.status)) {
+        let pick = item.clone();
+        prompt = prompt
+            .child(label("Select a pull request", NAV, c.text))
+            .child(label("See its description, checks and changes.", LABEL, c.secondary).wrap())
+            .child(button_el("review-open-first", &format!("Open #{}", item.pr.number), None, Look::Secondary, true, c)
+                .help(format!("{} · {}", item.pr.repository, item.title))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    select(s, &pick);
+                    tx.focus_when_shown("review-detail-title", tx.by_keys());
+                }));
+    } else if panel.list_error.is_some() {
+        prompt = prompt.child(button_el("review-retry", "Retry", None, Look::Secondary, true, c).on_press(refresh));
+    }
+    prompt
+}
+
 /// The whole Review page.
 pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     let panel = &s.review;
@@ -1263,8 +1290,8 @@ pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     } else {
         row().w_full().h_full().min_h(0.)
             .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c)))
-            .child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(||
-                col().w_full().h_full().center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 22., c.muted).a11y_hidden()))))
+            .child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.)
+                .child(main.unwrap_or_else(|| review_prompt(panel, c))))
     };
     panel_frame(col().key("review-page").grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(body), c)
 }
@@ -1444,12 +1471,37 @@ mod tests {
     }
 
     #[test]
+    fn identically_named_projects_keep_distinct_review_groups_and_a_keyboard_entry_point() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.show_review = true;
+        let mut second = item(2, "updated", "App");
+        second["ref"]["projectId"] = json!("p2");
+        second["project"]["id"] = json!("p2");
+        second["ref"]["repository"] = json!("other/app");
+        second["key"] = json!("github.com/other/app#2");
+        s.review.load_for_test(json!({"items": [item(1, "needs-review", "App"), second]}), None);
+        let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        for key in ["review-project/p1", "review-project/p2", "review-open-first"] {
+            assert!(find(&rt, key).is_some(), "{key}");
+        }
+        for repo in ["me/app", "other/app"] {
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(repo)));
+        }
+        press(&mut rt, "review-open-first");
+        assert_eq!(rt.state.review.selected.as_deref(), Some("github.com/me/app#1"));
+    }
+
+    #[test]
     fn the_queue_filters_by_status_and_opens_a_pull_request_for_a_decision() {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog_loaded = true;
         s.show_review = true;
+        let mut site = item(3, "updated", "Site");
+        site["ref"]["projectId"] = json!("p2");
+        site["project"]["id"] = json!("p2");
         s.review.load_for_test(json!({
-            "items": [item(1, "needs-review", "App"), item(2, "changes-requested", "App"), item(3, "updated", "Site")],
+            "items": [item(1, "needs-review", "App"), item(2, "changes-requested", "App"), site],
             "waiting": 2, "errors": [],
         }), None);
         let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));

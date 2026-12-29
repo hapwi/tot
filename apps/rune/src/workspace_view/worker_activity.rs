@@ -117,11 +117,20 @@ pub(super) fn group(
             }
         })
         .child(glyph(decoration, 16., if failed > 0 { c.error } else { c.secondary }))
-        // A group still running sweeps light across its one-line summary, like the main chat's
-        // working line; settled groups stay still and may wrap.
-        .child(if active.is_some() {
-            el().grow(1.).shrink().min_w(0.)
-                .child(super::shimmer_text(s, &live_key, &summary, LABEL, c, c.secondary))
+        // In a narrow split, lead with what is happening now. The disclosure
+        // and its accessible name still give the complete breakdown.
+        .child(if let Some(step) = active {
+            let compact;
+            let line = if width < 440. && steps.len() > 1 {
+                let current = if step.kind == WorkerActivityKind::Thought {
+                    "Thinking".into()
+                } else { format!("{} {}", step.title, step.status.to_lowercase()) };
+                compact = if failed > 0 { format!("{current} · {failed} failed") }
+                    else { format!("{current} · {} steps", steps.len()) };
+                &compact
+            } else { &summary };
+            el().grow(1.).shrink().min_w(0.).help(summary.clone())
+                .child(super::shimmer_text(s, &live_key, line, LABEL, c, c.secondary))
         } else {
             label(&summary, LABEL, c.secondary).grow(1.).shrink().min_w(0.).wrap().max_lines(2)
         })
@@ -152,9 +161,11 @@ pub(super) fn activity_label(steps: &[&WorkerActivity]) -> String {
         WorkerActivityKind::Thought => None,
     };
     let order = [Work::Edit, Work::Command, Work::Read, Work::Search, Work::Web, Work::Tool, Work::Event];
-    let counts: Vec<(Work, usize)> = order.iter()
-        .map(|kind| (*kind, steps.iter().filter(|step| work(step) == Some(*kind)).count()))
-        .filter(|(_, count)| *count > 0).collect();
+    let mut totals = [0usize; 7];
+    for step in steps {
+        if let Some(kind) = work(step) { totals[kind as usize] += 1; }
+    }
+    let counts: Vec<_> = order.into_iter().zip(totals).filter(|(_, count)| *count > 0).collect();
     let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let clause = |kind: Work, count: usize| match kind {
         Work::Edit => plural(count, "edit", "edits"),
@@ -510,7 +521,7 @@ mod tests {
             s.work_area = true;
             s.catalog.project_bots[0].name = "Project with a particularly long name".into();
             let worker = &mut s.catalog.project_bots[0].workers[0];
-            worker.title = "Fix overlapping booking rows".into();
+            worker.title = "Fix overlapping booking rows when a long reservation spans multiple time zones".into();
             worker.run.model = Some("6.3 Astra".into());
             worker.run.reasoning_label = Some("Medium".into());
             worker.run.timing = serde_json::from_value(json!({"startMs":0, "endMs":55000})).unwrap();
@@ -542,7 +553,6 @@ mod tests {
             assert!((sy - dy).abs() < 1. && (sh - dh).abs() < 1.);
             assert!(sx + sw <= dx && dx + dw < width);
             let [tx, _, tw, _] = find(&rt, "conversation-title").unwrap();
-            let [_, my, _, mh] = find(&rt, "conversation-meta").unwrap();
             let [ax, _, aw, _] = find(&rt, "worker-header-actions").unwrap();
             let [px, _, pw, _] = find(&rt, "conversation-pane").unwrap();
             assert!(ax > px && ax + aw < px + pw, "{width}: actions must be inset");
@@ -558,6 +568,7 @@ mod tests {
                 }
             }
             if embedded {
+                let [_, my, _, mh] = find(&rt, "conversation-meta").unwrap();
                 assert!(
                     tw >= 110. && sy >= my + mh && (ax - tx).abs() <= 1.,
                     "{width}: compact actions should align under the title, title x {tx}, actions x {ax}"

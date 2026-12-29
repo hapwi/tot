@@ -3675,7 +3675,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(label(&format!("Earlier message from {speaker}"), META, c.secondary))
             .child(label(body, thread_body, c.prose).wrap().max_lines(3)));
     }
-    if !opening && s.older.is_some() {
+    if !opening && s.older.is_some() && !s.chat_find.has_query() {
         let loading = s.earlier.is_pending();
         transcript = transcript.child(
             row()
@@ -3708,7 +3708,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             && (!matches!(s.page, Page::Worker { .. }) || (!s.worker_log.pending()
                 && s.worker_log.segments.is_empty() && s.worker_log.error.is_none()))
         {
-            if s.older.is_some() {
+            if s.older.is_some() && s.chat_find.has_query() {
+                Some(("worker-history-filtered", "Search earlier messages to keep looking."))
+            } else if s.older.is_some() {
                 Some(("worker-history-filtered", "No visible messages in this page. Load earlier to keep looking."))
             } else {
                 Some(("worker-history-empty", "No visible messages yet."))
@@ -4619,14 +4621,14 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
 /// Text with a soft light sweep across it while work runs, like a live status line.
 pub(super) fn shimmer_text(s: &State, key: &str, text: &str, style: TextStyle, c: &Colors, color: Color) -> El {
     let mut node = el().key(key).shrink().min_w(0.).clip_rounded(0.)
-        .child(label(text, style, color).max_lines(1));
+        .child(label(text, style, color).min_w(0.).shrink().truncate());
     if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
         let sweep = |from, to| rune::LoopSpec::slide(2.4, [from, 0.], [to, 0.]).easing(rune::Easing::LINEAR);
         node = node.child(
             el().key(format!("{key}-sweep")).pin(Some(0.), Some(0.), Some(0.), Some(0.))
                 .clip_fade(24., 0., 24., 0.).looping(sweep(-1., 1.))
                 .child(el().w_full().h_full().looping(sweep(1., -1.))
-                    .child(label(text, style, c.text).max_lines(1))),
+                    .child(label(text, style, c.text).min_w(0.).shrink().truncate())),
         );
     }
     node
