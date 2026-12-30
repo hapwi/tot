@@ -138,8 +138,17 @@ pub(crate) fn manage(s: &mut State, action: &'static str, id: &str, revision: &s
     let Some(environment) = s.catalog.environment_id.clone() else { return; };
     if action.starts_with("plan-") {
         let Some(plan) = s.attention.plan(&s.catalog).filter(|p| p.revision == revision) else { return };
-        let Some(step) = plan.items.iter().find(|i| i.id == id) else { return };
         if !s.flight_activity_shown() || !s.attention.plan_expanded || !s.can_operate || !s.can_chat { return }
+        if action == "plan-archive" && id == "plan" {
+            if plan.can_archive && s.attention.step_action.as_ref().is_some_and(|(a, i, r)|
+                *a == action && i == id && r == revision) {
+                s.attention.step_action = None;
+                s.attention.step = None;
+                start_action(s, action, id, revision, environment);
+            }
+            return;
+        }
+        let Some(step) = plan.items.iter().find(|i| i.id == id) else { return };
         if action != "plan-inspect" && (!step.actions.iter().any(|a| a == action) ||
             !s.attention.step.as_ref().is_some_and(|d| d.id == id && d.revision == revision) ||
             !s.attention.step_action.as_ref().is_some_and(|(a, i, r)| *a == action && i == id && r == revision)) { return }
@@ -321,7 +330,7 @@ fn work_plan_scopes_rendered_steps_and_requires_a_current_confirmation() {
         s.attention.snapshot = Some(serde_json::from_value(serde_json::json!({
             "environmentId": "home", "projectIds": scope.projects,
             "items": [{"id":"ordered:check","title":"Check","status":"On hold","reason":"Pending"}],
-            "workPlan": {"revision":"current","version":2,"items":[
+            "workPlan": {"revision":"current","canArchive":true,"version":2,"items":[
                 {"id":"check","title":"Check","state":"paused","actions":["plan-resume","plan-cancel"],
                  "workers":[{"threadId":"inspect","projectId":"repo","status":"completed","verdict":"verified"}],
                  "dependencies":[],"waitingFor":[],"attempt":2},
@@ -336,6 +345,17 @@ fn work_plan_scopes_rendered_steps_and_requires_a_current_confirmation() {
         assert!(find(&rt, "unfinished/ordered:check").is_none());
         press(&mut rt, "work-plan-toggle");
         assert!(find(&rt, "plan/worker/check/inspect").is_some());
+        manage(&mut rt.state, "plan-archive", "plan", "current");
+        assert!(rt.state.attention.acting.is_none());
+        press(&mut rt, "plan/archive");
+        settle(&mut rt);
+        assert!(find(&rt, "plan/archive-confirm").is_some());
+        manage(&mut rt.state, "plan-archive", "plan", "expired");
+        assert!(rt.state.attention.acting.is_none());
+        press(&mut rt, "plan/archive-back");
+        settle(&mut rt);
+        assert!(rt.state.attention.step_action.is_none());
+        assert!(find(&rt, "plan/archive-confirm").is_none());
         assert!(find(&rt, "plan/plan-resume/check").is_none());
         let receipt: AttentionReceipt = serde_json::from_str(r#"{"kind":"plan-detail","id":"check",
             "revision":"current","request":"Check this","criteria":"Verify this","projects":["Demo"]}"#).unwrap();

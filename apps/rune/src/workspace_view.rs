@@ -4500,12 +4500,16 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
     if snoozed > 0 {
         return Some(format!("{snoozed} {} snoozed", if snoozed == 1 { "worker" } else { "workers" }));
     }
-    (pending || s.decisions.live_decision_count() > 0 ||
-        s.attention.plan(&s.catalog).is_some_and(|plan| plan.needs_attention()) ||
-        s.attention.items(&s.catalog).is_some_and(|items| !items.is_empty()) ||
-        s.catalog.personas.iter().any(|persona| persona.status().is_some()) ||
-        s.catalog.project_bots.iter().any(|project| activity::project_bot_status(s, project).is_some()))
-        .then(|| "Work in flight".into())
+    // Saved plans and task history belong in the inspector. Only live
+    // activity may advertise work above the composer.
+    let bots = s.catalog.project_bots.iter().filter_map(|p| activity::project_bot_status(s, p));
+    let personas = s.catalog.personas.iter().filter_map(Persona::status);
+    let mut waiting = pending || s.decisions.live_decision_count() > 0;
+    for status in bots.chain(personas) {
+        if matches!(status, "Working" | "Starting") { return Some("Work in flight".into()); }
+        waiting = true;
+    }
+    waiting.then(|| "Needs attention".into())
 }
 
 /// Text with a soft light sweep across it while work runs, like a live status line.
@@ -4634,8 +4638,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
         .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
-    let running = activity.has_workers() || (s.page == Page::Main &&
-        s.attention.plan(&s.catalog).is_some_and(|plan| plan.items.iter().any(|step| step.state == "running")));
+    let running = activity.has_workers() || workers == "Work in flight";
     let indicator = if running {
         shimmer_text(s, "project-workers-indicator", &workers, META, c, c.secondary)
     } else {

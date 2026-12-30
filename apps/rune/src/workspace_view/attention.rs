@@ -245,6 +245,24 @@ pub(super) fn plan(s: &State, plan: &crate::host::WorkPlan, c: &Colors) -> El {
         });
     let mut section = col().key("work-plan").w_full().max_w(720.).gap(6.).child(heading);
     if !expanded { return section }
+    if plan.can_archive && s.can_operate && s.can_chat && s.attention.acting.is_none() {
+        let revision = plan.revision.clone();
+        if s.attention.step_action.as_ref().is_some_and(|(a, _, r)| *a == "plan-archive" && r == &revision) {
+            let message = format!("Archive all {} steps? Tot will stop following this plan. Worker history and existing holds will stay in place.", plan.items.len());
+            section = section.child(label(&message, META, c.secondary).w_full().wrap())
+                .child(row().gap(6.).items_center()
+                    .child(action(s, c, "plan/archive-confirm".into(), "Archive plan", "Confirm archive plan".into(), true,
+                        move |s, _| in_flight::manage(s, "plan-archive", "plan", &revision)))
+                    .child(action(s, c, "plan/archive-back".into(), "Back", "Keep plan".into(), false,
+                        |s, _| s.attention.step_action = None)));
+        } else {
+            section = section.child(row().w_full().justify_end().child(action(s, c, "plan/archive".into(),
+                "Archive plan", "Archive plan".into(), false, move |s, _| {
+                    s.attention.step = None;
+                    s.attention.step_action = Some(("plan-archive", "plan".into(), revision.clone()));
+                })));
+        }
+    }
     for item in &plan.items {
         let status = step_label(&item.state);
         let highlight = matches!(item.state.as_str(), "approval" | "blocked" | "incomplete");

@@ -583,6 +583,8 @@ pub struct AttentionSnapshot {
 
 #[derive(PartialEq, Eq, Deserialize)]
 pub struct WorkPlan {
+    #[serde(default, rename = "canArchive")]
+    pub can_archive: bool,
     pub revision: String,
     pub items: Vec<PlanStep>,
 }

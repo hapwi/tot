@@ -44,6 +44,7 @@ fn reconcile_ordered_plan(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbE
     if plan=="" || scalar(host,"SELECT 1 WHERE json_array_length(?1,'$.items')>0 AND ?1->>'version'<9007199254740990",plan,"")?!="1" { return false }
     let raw = chat_owner(host,tx)?
     if raw=="" || !chat_quiescent(tx,std.json.decode<std.json.Value>(raw)?)? { return false }
+    if retire_ordered_plan(host,tx,plan,false)? { return true }
     let ids = archivable_steps(host,tx,plan)?
     if ids=="[]" { return false }
     let removed = first(host,r#"SELECT json_group_array(json(value)) FROM json_each(?1,'$.items')
@@ -54,4 +55,62 @@ fn reconcile_ordered_plan(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbE
     archive_steps(host,plan,removed)?
     save_setting(host,"ordered-work",next)?
     true
+}
+
+// Older sequential plans can show "waiting" forever after an earlier task
+// was superseded. Retire the whole sequence only when each owner has a
+// terminal lifecycle. Never release a dependent on a superseded result.
+priv fn retire_ordered_plan(host: Tx, tx: Tx, plan: str, manual: bool) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = chat_owner(host,tx)?
+    if raw=="" { return false }
+    let session = std.json.decode<std.json.Value>(raw)?
+    if !chat_quiescent(tx,session)? || !ordered_source_valid(host,tx,session,plan)? ||
+       attr(session,"environmentId")!=connected_environment(host)? { return false }
+    let items = scalar(host,"SELECT ?->'items'",plan,"[]")?
+    if items=="[]" { return false }
+    let owners: Vec<str> = []
+    let rows = statement(host,r#"SELECT value->>'gate',coalesce(value->>'workId',''),value->>'completion',
+        coalesce(value->>'$.delivery.controlWorkId','') FROM json_each(?) ORDER BY key"#,[items.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let gate = column(rows,0)?
+        let work = column(rows,1)?
+        let control = column(rows,3)?
+        if control!="" {
+            let state = control_run_status(tx,session,control)?
+            if state!="completed" && state!="failed" && state!="cancelled" && state!="interrupted" && state!="unknown" { return false }
+        }
+        if work=="" {
+            if !manual && gate!="cancelled" { return false }
+            continue
+        }
+        let root = owner_id(host,work)?
+        if task_live(host,root)? || first(host,r#"SELECT 1 FROM work WHERE id=?1 AND status IN
+            ('completed','cancelled','interrupted','failed','rolled_back')"#,[work.clone()],"")?!="1" { return false }
+        if !manual && gate!="cancelled" {
+            if gate!="continue" { return false }
+            let status = scalar(host,"SELECT value->>'status' FROM settings WHERE key=?","task-lifecycle:$root","")?
+            if status!="superseded" && status!="shipped" && !(status=="done" && column(rows,2)?=="outcome") { return false }
+        }
+        if !owners.contains(root) { owners.push(root.clone()) }
+    }
+    // Keep the original task scope and cancellation gates available to
+    // receipt validation and recovery, outside the dispatchable plan.
+    for root in owners {
+        let history = setting(host,"ordered-history:$root","[]")?
+        let entries = first(host,"$TASK_CANDIDATES$TASK_WORK SELECT json_group_array(json(value) ORDER BY key) FROM json_each(?2) WHERE value->>'workId' IN (SELECT id FROM owned)",
+            [root.clone(),items.clone()],"[]")?
+        let combined = first(host,r#"SELECT json_group_array(json(value)) FROM
+            (SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))"#,[history,entries],"[]")?
+        save_setting(host,"ordered-history:$root",combined)?
+    }
+    archive_steps(host,plan,items)?
+    save_setting(host,"ordered-work",scalar(host,"SELECT json_object('version',(?1->>'version')+1,'items',json_array())",plan,"")?)?
+    true
+}
+
+fn archived_gate(host: Tx, root: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT 1 FROM settings s,json_each(s.value) i WHERE s.key=?
+        AND i.value->>'gate'!='continue' LIMIT 1"#,"ordered-history:$root","")?=="1"
 }

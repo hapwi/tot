@@ -200,3 +200,59 @@ test "idle plan cleanup drains a full plan and retains live dependency chains" {
         assert marked(host,"ordered-archive:s1")?
     }
 }
+
+test "retired plans preserve task receipts and cancelled worker holds" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Review the release"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"Review the release","items":[
+            {"id":"old","title":"Old","request":"Review","finishCriteria":"Checked","gate":"continue","completion":"outcome"},
+            {"id":"stop","title":"Stop","request":"Check","finishCriteria":"Checked","gate":"cancelled","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001",words,args)?!=""
+        for id in ["a","b"] {
+            run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES(?,'p','c','Review','','completed','now','now')",[id.clone()])?
+        }
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.items[0].workId','a','$.items[1].workId','b') WHERE key='ordered-work'",[])?
+        save_setting(host,"task-lifecycle:a",r#"{"status":"superseded"}"#)?
+        let scope = task_scope(host,"a")?
+        save_setting(host,"task-dismissal:a",scalar(host,"SELECT json_object('scopeBasis',?)",scope,"")?)?
+        assert held(host,"b")? && task_dismissed(host,"a")?
+        assert reconcile_ordered_plan(host,tx)?
+        assert ordered_overview(host,tx,"env")?=="null"
+        assert held(host,"b")? && task_dismissed(host,"a")?
+        assert !reconcile_ordered_plan(host,tx)?
+    }
+}
+
+test "manual plan archive requires a current revision and is idempotent" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001","Review","completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"Review","items":[
+            {"id":"later","title":"Later","request":"Review","finishCriteria":"Checked","gate":"deferred","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001","Review",args)?!=""
+        assert !reconcile_ordered_plan(host,tx)?
+        let revision = scalar(host,"SELECT ?->>'revision'",ordered_overview(host,tx,"env")?,"")?
+        assert ordered_signal(host,tx,"env","plan-archive","plan","old")?.status==409
+        assert ordered_signal(host,tx,"env","plan-archive","plan",revision)?.status==200
+        assert ordered_signal(host,tx,"env","plan-archive","plan",revision)?.status==200
+        assert marked(host,"ordered-archive:later")? && ordered_overview(host,tx,"env")?=="null"
+    }
+}
