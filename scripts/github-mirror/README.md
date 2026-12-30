@@ -4,7 +4,7 @@
 
 ## Merged code
 
-TanStack Source’s built-in GitHub sync keeps `main` in sync with `hapwi/tot` on GitHub. Run `src github-sync status` to check readiness and recent activity. If the two tips differ, investigate before starting a release.
+TanStack Source’s built-in GitHub sync keeps `main` in sync with `hapwi/tot` on GitHub. With `main` configured as a synced release branch, Source requires a linked GitHub PR for merges. Development CI runs on Source. Run `src github-sync status` to check readiness and recent activity. If the two tips differ, investigate before starting a release.
 
 ## Stable releases
 
@@ -14,3 +14,12 @@ TanStack Source’s built-in GitHub sync keeps `main` in sync with `hapwi/tot` o
 4. Verify the entry on [Source](https://source.tanstack.com/@hapwi/tot/releases) and the files on [GitHub](https://github.com/hapwi/tot/releases/latest). The page carries the original date and notes, plus links to GitHub. The Source job uses its protected run token only for the Source API. It has the tag permission required to publish notes but never writes Git refs.
 
 The notes job starts after the existing `v2.30.2` entry. It skips unchanged and older versions and never edits a published entry. Drafts, prereleases and Latest snapshots stay out. A local `src ci run stable notes` is read-only.
+
+## PR checks
+
+Source aggregates the desktop, host, packaging and transport jobs in `ci/checks`.
+For iPhone changes or shared Rune and panel changes, check out the exact Source
+PR head on an Apple silicon Mac with Xcode 27.1 and the
+[simulator Rust target](../../apps/native/README.md#development). Run
+`src ci run ios simulator` in that checkout. This unsigned build is manual
+and outside the aggregate until Source provides macOS runners.
