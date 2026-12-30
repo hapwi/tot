@@ -94,6 +94,7 @@
 - Tot keeps listening for Claude’s answer after an empty background notification. Aborted replies, overloads and failed requests no longer count as successful work.
 - The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
 - Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
+- Very long project conversations load their latest and older messages faster.
 - Large libraries open faster and stay responsive while Tot starts a reply, refreshes activity, or checks whether it can restart. Existing questions and worker results are preserved.
 
 - Restarting after an interrupted provider start skips unrelated history when there are no tools, partial replies or steering messages to close.
