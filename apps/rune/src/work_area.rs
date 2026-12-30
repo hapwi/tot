@@ -932,7 +932,6 @@ impl WorkAreaState {
         if kind == PickerKind::Branch
             && let Some(tab) = self.active_tab()
             && let WorkTabKind::Project(p) = &tab.kind
-            && p.targets.is_empty()
             && !p.targets_loading
         {
             let id = tab.id;
@@ -1880,7 +1879,7 @@ impl WorkAreaState {
                                 p.changes_branch = resp.branch;
                                 p.changes_base_ref = resp.base_ref;
                                 prefer_branch = scope == ChangesScope::WorkingTree
-                                    && target.starts_with("thread:")
+                                    && (target.starts_with("thread:") || target.starts_with("worktree:"))
                                     && resp.files.is_empty()
                                     && !resp.truncated
                                     && p.scope_chosen.insert(target.clone());

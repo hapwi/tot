@@ -12,13 +12,14 @@ fn bench_http(host: Tx, tx: Tx, req: http.Request, instance: str) -> http.Respon
     if route==76 { return bench_html(host,tx,query_arg(req,"path",""))? }
     if route==75 { return bench_changed(host,tx)? }
     let project = query_arg(req,"projectId","")
-    let .Some(thread) = bench_thread(query_arg(req,"target",""),query_arg(req,"threadId","")) else {
-        return denied(400,"Choose one checkout or worker thread.")
+    let target = query_arg(req,"target","")
+    let .Some(thread) = bench_thread(target,query_arg(req,"threadId","")) else {
+        return denied(400,"Choose a single checkout or worktree.")
     }
-    if route==68 && thread!="" { return denied(400,"List targets from the project checkout.") }
+    if route==68 && (thread!="" || target.starts_with("worktree:")) { return denied(400,"List targets from the project checkout.") }
     let env = channel_environment(host,tx)?
     if env=="" || query_arg(req,"environmentId",env)!=env { return denied(403,"Refresh the local environment.") }
-    let workspace = bench_workspace(host,tx,project,thread)?
+    let workspace = bench_read_workspace(host,tx,project,target,thread)?
     if workspace=="" { return denied(403,"This checkout is unavailable or no longer registered here.") }
     let response = match route {
         68 => bench_targets(host,tx,workspace)?,
@@ -30,7 +31,7 @@ fn bench_http(host: Tx, tx: Tx, req: http.Request, instance: str) -> http.Respon
     }
     // Git and file reads may outlive a registration. Never hold a write lock
     // across them, and check the environment and live checkout again on return.
-    let current = bench_workspace(host,tx,project,thread)?
+    let current = bench_read_workspace(host,tx,project,target,thread)?
     if current=="" || env!=channel_environment(host,tx)? ||
        first(host,"SELECT 1 WHERE ?->>'root'=?->>'root'",[workspace,current],"")? != "1" {
         return denied(403,"The authorized checkout changed. Refresh before browsing.")

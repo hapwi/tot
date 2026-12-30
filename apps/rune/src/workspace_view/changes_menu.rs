@@ -19,6 +19,8 @@ pub(crate) struct Inventory {
 #[serde(rename_all = "camelCase")]
 struct ChangedProject {
     project_id: String,
+    target: Option<String>,
+    branch: Option<String>,
     title: String,
     additions: u64,
     deletions: u64,
@@ -93,9 +95,12 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
             let id = item.project_id.clone();
             let title = item.title.clone();
             let suffix = if item.truncated { "+" } else { "" };
-            list = list.child(control(&title, c)
-                .key(format!("changed-project/{id}")).w_full()
-                .child(label(&title, NAV_ITEM, c.text).min_w(0.).shrink().grow(1.).max_lines(1))
+            let target = item.target.clone().unwrap_or_else(|| "checkout".into());
+            let name = item.branch.as_ref().map_or_else(|| title.clone(), |branch| format!("{title} · {branch}"));
+            let key = item.target.as_ref().map_or_else(|| format!("changed-project/{id}"), |t| format!("changed-project/{id}/{t}"));
+            list = list.child(control(&name, c)
+                .key(key).w_full()
+                .child(label(&name, NAV_ITEM, c.text).min_w(0.).shrink().grow(1.).max_lines(1))
                 .child(label(&format!("+{}{}", item.additions, suffix), META, if item.additions > 0 { c.working } else { c.muted }))
                 .child(label(&format!("−{}{}", item.deletions, suffix), META, if item.deletions > 0 { c.error } else { c.muted }))
                 .on_press(move |s: &mut State| {
@@ -103,6 +108,7 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
                     s.open_work_area();
                     let wa = &mut s.work_area_state;
                     wa.open_project(&id, &title);
+                    wa.select_target(&target);
                     if let Some(tab) = wa.active_tab() {
                         wa.set_project_view(tab.id, crate::work_area::ProjectSubView::Changes);
                     }
@@ -124,7 +130,7 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
             }
         }
         if data.truncated {
-            list = list.child(label("Showing the first 100 projects", META, c.muted).px(8.));
+            list = list.child(label("Project or worktree scan limit reached", META, c.muted).px(8.));
         }
     } else if menu.error.is_none() {
         list = list.child(label("Checking projects…", META, c.secondary).padding(8.).role("status"));
@@ -260,7 +266,7 @@ mod tests {
             let mut line = String::new();
             BufReader::new(&socket).read_line(&mut line).unwrap();
             assert!(line.starts_with("GET /api/workbench/changed-projects "));
-            let data = r#"{"items":[{"projectId":"registered-id","title":"Notes","additions":4,"deletions":2,"truncated":false}],"unavailable":[]}"#;
+            let data = r#"{"items":[{"projectId":"registered-id","title":"Notes","target":"worktree:abc","branch":"feature","additions":4,"deletions":2,"truncated":false}],"unavailable":[]}"#;
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
         });
         state.open_project_changes();
@@ -273,11 +279,12 @@ mod tests {
         let mut rt = Runtime::new(state, super::super::view, (960., 640.), Env::new(true, 1.));
         settle(&mut rt);
         assert!(find(&rt, "changes-menu").is_some());
-        press(&mut rt, "changed-project/registered-id");
+        press(&mut rt, "changed-project/registered-id/worktree:abc");
         let tab = rt.state.work_area_state.active_tab().unwrap();
         let WorkTabKind::Project(project) = &tab.kind else { panic!("expected project changes") };
         assert!(rt.state.work_area && !rt.state.changes_menu.open);
         assert_eq!(project.project_id, "registered-id");
+        assert_eq!(project.target, "worktree:abc");
         assert_eq!(project.view, ProjectSubView::Changes);
     }
 }

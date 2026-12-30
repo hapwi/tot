@@ -113,7 +113,7 @@ fn bench_targets(host: Tx, tx: Tx, workspace: str) -> http.Response
     let targets: Vec<str> = []
     targets.push(primary)
     let roots: Set<str> = Set.new()
-    let _ = roots.insert(root)
+    let _ = roots.insert(root.clone())
     let rows = statement(tx,r#"SELECT t.thread_id,t.title,coalesce(t.payload_json->>'worktreePath','')
         FROM orchestration_v2_projection_threads t
         WHERE t.project_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL
@@ -138,7 +138,78 @@ fn bench_targets(host: Tx, tx: Tx, workspace: str) -> http.Response
             'branch',?3,'baseRef',nullif(?4,'')->>'ref','dirty',NULL,'workspace',json(?5))"#,
             [thread,column(rows,1)?,current,base.clone(),raw],"")?)
     }
-    let list = std.text.join(targets,",")
     let truncated = count>300
+    for tree in bench_trees(root) {
+        if targets.len()>300 { truncated = true; break }
+        if !roots.insert(tree.root.clone()) { continue }
+        let location = bench_tree_workspace(host,workspace,tree)?
+        targets.push(first(tx,r#"SELECT json_object('id',?,'kind','worktree','title',?,'branch',?,
+            'baseRef',nullif(?,'')->>'ref','dirty',NULL,'workspace',json(?))"#,
+            [tree.id.clone(),tree.root.clone(),tree.branch.clone(),base.clone(),location],"")?)
+    }
+    let list = std.text.join(targets,",")
     http.Response.json(200,std.json.decode<std.json.Value>("{\"targets\":[$list],\"truncated\":$truncated}")?)
+}
+
+priv struct BenchTree { root: str, id: str, branch: str }
+
+priv fn bench_link(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return "" }
+    if info.kind!=.File || info.len>8192 || !canonical(path) { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+// Only accept reciprocal Git links inside this repository's administrative
+// directory. A stale worktree record alone must never authorize a folder.
+priv fn bench_linked(common: str, root: str) -> bool needs { std.sys.Fs } {
+    if root=="/" || !root.starts_with("/") || root!=std.path.normalize(root) || !canonical(root) { return false }
+    if "$root/.git"==common { return true }
+    let .Ok(raw) = try std.text.strip_prefix(bench_link("$root/.git"),"gitdir: ") else { return false }
+    let admin = raw.trim()
+    (std.path.parent(admin) ?? "")=="$common/worktrees" && canonical(admin) &&
+        bench_link("$admin/gitdir")=="$root/.git\n" && bench_link("$admin/commondir").trim()=="../.."
+}
+
+priv fn bench_trees(primary: str) -> Vec<BenchTree> needs { std.sys.Process, std.sys.Fs } {
+    let result: Vec<BenchTree> = []
+    let .Ok(info) = try std.sys.Fs.lstat("$primary/.git") else { return result }
+    let common = "$primary/.git"
+    if info.kind==.File {
+        common = (bench_git(primary,["rev-parse","--path-format=absolute","--git-common-dir"]) ?? "").trim()
+    }
+    if !common.starts_with("/") || !canonical(common) || !((try std.sys.Fs.lstat("$common/worktrees")) is .Ok(_)) { return result }
+    let .Some(raw) = bench_git(primary,["worktree","list","--porcelain","-z"]) else { return result }
+    for record in raw.split("\0\0") {
+        let fields = record.split("\0")
+        if fields.len()<3 { continue }
+        let .Ok(root) = try std.text.strip_prefix(fields[0],"worktree ") else { continue }
+        // Managed workers retain the delegation checks in bench_workspace.
+        if root==primary || root.starts_with("$primary-tot-") || !bench_linked(common,root) { continue }
+        let branch = "(detached)"
+        let stale = false
+        for field in fields {
+            if field.starts_with("prunable") { stale = true }
+            if (try std.text.strip_prefix(field,"branch refs/heads/")) is .Ok(name) { branch = name.clone() }
+        }
+        if stale { continue }
+        result.push(BenchTree { root: root.clone(), id: "worktree:${digest(root)}", branch })
+        if result.len()>300 { break }
+    }
+    result
+}
+
+priv fn bench_tree_workspace(host: Tx, workspace: str, tree: BenchTree) -> str needs { SQLite } fails { DbError } {
+    first(host,"SELECT json_set(?,'$.root',?,'$.scope','git-worktree','$.target',?)",
+        [workspace.clone(),tree.root.clone(),tree.id.clone()],"")?
+}
+
+fn bench_read_workspace(host: Tx, tx: Tx, project: str, target: str, thread: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" || !target.starts_with("worktree:") { return workspace }
+    if thread!="" { return "" }
+    for tree in bench_trees(attr(std.json.decode<std.json.Value>(workspace)?,"root")) {
+        if tree.id==target { return bench_tree_workspace(host,workspace,tree)? }
+    }
+    ""
 }

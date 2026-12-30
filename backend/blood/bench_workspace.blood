@@ -51,7 +51,7 @@ fn bench_workspace(host: Tx, tx: Tx, project: str, thread: str) -> str
 
 fn bench_thread(target: str, thread: str) -> Option<str> {
     if target=="" { return .Some(thread.clone()) }
-    if target=="checkout" && thread=="" { return .Some("") }
+    if (target=="checkout" || target.starts_with("worktree:")) && thread=="" { return .Some("") }
     let .Ok(id) = try std.text.strip_prefix(target,"thread:") else { return .None }
     if !valid_id(id) || (thread!="" && id!=thread) { return .None }
     .Some(id)

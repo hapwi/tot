@@ -164,7 +164,7 @@ fn bench_changes(host: Tx, req: http.Request, workspace: str) -> http.Response
     let truncated = list.truncated
     let .Some(branch) = bench_git(root,["branch","--show-current"]) else { return denied(400,"Cannot read this Git branch.") }
     let result = first(host,r#"SELECT json_object('projectId',?1->>'projectId','workspace',json(?1),
-        'target',coalesce('thread:'||(?1->>'threadId'),'checkout'),'scope',?2,'branch',coalesce(nullif(?3,''),'(detached)'),
+        'target',coalesce(?1->>'target','thread:'||(?1->>'threadId'),'checkout'),'scope',?2,'branch',coalesce(nullif(?3,''),'(detached)'),
         'baseRef',nullif(?4,''),'headRef','HEAD','files',
         json((SELECT json_group_array(json(CASE WHEN value->>'previousPath' IS NULL
             THEN json_remove(value,'$.previousPath') ELSE value END)) FROM json_each(?5))),
@@ -199,6 +199,8 @@ fn bench_changed(host: Tx, tx: Tx) -> http.Response
     let items: Vec<std.json.Value> = Vec.new()
     let unavailable: Vec<std.json.Value> = Vec.new()
     let plain: Vec<std.json.Value> = Vec.new()
+    let scanned = 0u64
+    let truncated = projects.len()>100
     for i in 0..std.num.min(projects.len(),100u64) {
         let item = projects[i]
         let project = std.json.encode(item.entry)
@@ -208,28 +210,42 @@ fn bench_changed(host: Tx, tx: Tx) -> http.Response
                 plain.push(std.json.decode<std.json.Value>(project)?)
                 continue
             }
-            if change_list(root,"","",filter)? is .Some(list) {
+            let checkouts: Vec<BenchTree> = [BenchTree { root: root.clone(), id: "checkout", branch: "" }]
+            for tree in bench_trees(root) {
+                if scanned>=100 { truncated = true; break }
+                checkouts.push(tree.clone())
+                scanned += 1
+            }
+            for tree in checkouts {
+                let entry = if tree.id=="checkout" { project.clone() } else {
+                    first(host,"SELECT json_set(?,'$.target',?,'$.branch',?)",[project.clone(),tree.id.clone(),tree.branch.clone()],"")?
+                }
+                let .Some(list) = change_list(tree.root,"","",filter)? else {
+                    unavailable.push(bench_skipped(host,entry)?)
+                    continue
+                }
+                if list.files.len()==0 { continue }
                 let adds = 0u64
                 let dels = 0u64
                 for file in list.files {
                     adds += file.additions ?? 0
                     dels += file.deletions ?? 0
                 }
-                if list.files.len() != 0 {
-                    let result = first(host,"SELECT json_set(?,'$.additions',json(?),'$.deletions',json(?),'$.truncated',json(?))",
-                        [project.clone(),"$adds","$dels",if list.truncated { "true" } else { "false" }],"")?
-                    items.push(std.json.decode<std.json.Value>(result)?)
-                }
-                continue
+                let result = first(host,"SELECT json_set(?,'$.additions',json(?),'$.deletions',json(?),'$.truncated',json(?))",
+                    [entry,"$adds","$dels",if list.truncated { "true" } else { "false" }],"")?
+                items.push(std.json.decode<std.json.Value>(result)?)
             }
-        }
-        let error = scalar(host,r#"SELECT json_set(?,'$.error',
-            'Could not read this project’s changes. Check that its folder and Git repository are accessible.')"#,project,"")?
-        unavailable.push(std.json.decode<std.json.Value>(error)?)
+        } else { unavailable.push(bench_skipped(host,project)?) }
     }
     if channel_environment(host,tx)? != env { return denied(403,"The project environment changed.") }
     let page = first(host,r#"SELECT json_object('items',json(?),'unavailable',json(?),'nonGit',json(?),
         'truncated',json(?),'scope','working-tree')"#,
-        [std.json.encode(items),std.json.encode(unavailable),std.json.encode(plain),if projects.len()>100 { "true" } else { "false" }],"")?
+        [std.json.encode(items),std.json.encode(unavailable),std.json.encode(plain),if truncated { "true" } else { "false" }],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}
+
+priv fn bench_skipped(host: Tx, project: str) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+    let error = scalar(host,r#"SELECT json_set(?,'$.error',
+        'Could not read this project’s changes. Check that its folder and Git repository are accessible.')"#,project,"")?
+    std.json.decode<std.json.Value>(error)?
 }
