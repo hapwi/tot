@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
 - Project chats show a centered “Message from Tot” marker without repeating your message. Tot can finish the current turn and report back when the project replies.
 - A temporary database lock no longer stops chat. After a restart, Tot can receive a finished project report even if the original chat turn failed.
 - Fixed follow-up messages failing with database error 18 during active turns in long conversations.

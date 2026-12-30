@@ -1280,6 +1280,7 @@ impl State {
                     || previous.inline_chat_window != self.catalog.inline_chat_window
                     || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
+                    || previous.provider_startup != self.catalog.provider_startup
                     || previous.activity_workers != self.catalog.activity_workers
                     || previous.activity_workers_current != self.catalog.activity_workers_current
                     || previous.unfinished_work != self.catalog.unfinished_work

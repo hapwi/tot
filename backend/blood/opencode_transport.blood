@@ -40,6 +40,7 @@ linear struct OpenCodeMcpServer {
     name: str,
     auth_header: str,
     active: bool,
+    registered: bool = false,
     apps: AppSessions = AppSessions {},
     streak: ToolStreak = ToolStreak {}
 }
@@ -1813,6 +1814,19 @@ priv fn opencode_stream_v2(
     }
 }
 
+// Local servers own one tool registration for their entire lifetime. V2
+// also exposes an explicit removal endpoint. Never change external servers.
+fn opencode_unregister_tools(handle: OpenCodeServerHandle, cwd: str, name: str)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let name_enc = opencode_percent_encode(name)
+    let dir_q = opencode_percent_encode(cwd)
+    let _: Option<OpenCodeHttpResponse> = try opencode_http_request(handle.url, OpenCodeHttpRequest {
+        method: "DELETE",
+        path_and_query: "/api/experimental/mcp/$name_enc?directory=$dir_q",
+        auth_header: handle.auth_header.clone(), directory: cwd.clone(), body: ""
+    },std.sys.Clock.now()+1_000_000_000)
+}
+
 priv fn opencode_run_session(
     db: u64,
     claim: EffectClaim,
@@ -1822,9 +1836,11 @@ priv fn opencode_run_session(
     project_lead: bool,
     mode: str,
     read_only_worker: bool,
-    has_tot_tools: bool,
+    mut mcp: OpenCodeMcpServer,
+    mut events: Option<OpenCodeSseStream>,
+    display_name: str,
     files: CodexFiles
-) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) -> (str,str) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
     let .Some(parsed_model) = parse_opencode_model_slug(plan.model) else {
@@ -1837,17 +1853,8 @@ priv fn opencode_run_session(
     let is_v2 = handle.generation == "v2"
     let deadline = std.sys.Clock.now() + 120_000_000_000
 
-    // Host an ephemeral loopback HTTP MCP server for local OpenCode servers only.
-    let mcp = if has_tot_tools && !handle.external {
-        opencode_start_mcp_server(plan.thread)?
-    } else {
-        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
-    }
-    defer opencode_close_mcp_server(move mcp)
-
-    let mcp_registered = false
-    let mcp_name = if mcp.active { mcp.name.clone() } else { "" }
-    if mcp.active {
+    if mcp.active && !mcp.registered {
+        report_provider_startup(db,claim.id,display_name,"mcp")?
         let mcp_url = "http://127.0.0.1:${mcp.port}/mcp"
         let res = if is_v2 {
             let body = first(tx, r#"SELECT json_object('config', json_object(
@@ -1874,24 +1881,9 @@ priv fn opencode_run_session(
             }, std.sys.Clock.now() + 15_000_000_000)?
         }
         if res.status >= 200 && res.status < 300 {
-            mcp_registered = true
+            mcp.registered = true
         }
-    }
-    defer {
-        if mcp_registered && is_v2 {
-            let name_enc = opencode_percent_encode(mcp_name)
-            let _ = try {
-                opencode_http_request(handle.url, OpenCodeHttpRequest {
-                    method: "DELETE",
-                    path_and_query: "/api/experimental/mcp/$name_enc?directory=$dir_q",
-                    auth_header: handle.auth_header.clone(),
-                    directory: plan.cwd.clone(),
-                    body: ""
-                }, std.sys.Clock.now() + 3_000_000_000)?
-            } catch {
-                CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => OpenCodeHttpResponse { status: 0, content_type: "", body: "" }
-            }
-        }
+        if plan.native!="" { report_provider_startup(db,claim.id,display_name,"resume")? }
     }
 
     let perm_role = if project_lead {
@@ -1901,14 +1893,15 @@ priv fn opencode_run_session(
     } else {
         OpenCodePermissionRole.Standard
     }
+    let mcp_name = if mcp.registered { mcp.name.clone() } else { "" }
     let rules_json = if is_v2 {
-        opencode_v2_permission_rules(mode, plan.interaction, perm_role, if mcp_registered { mcp_name.clone() } else { "" })?
+        opencode_v2_permission_rules(mode, plan.interaction, perm_role, mcp_name)?
     } else {
-        opencode_v1_permission_rules(mode, plan.interaction, perm_role, if mcp_registered { mcp_name.clone() } else { "" })?
+        opencode_v1_permission_rules(mode, plan.interaction, perm_role, mcp_name)?
     }
 
     // Re-check startup cancellation before opening/resuming OpenCode session.
-    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return ("","cancelled") }
     if direct && authorized_codex_mode(db, claim, plan)? != plan.mode {
         fail CodexError { reason: "Chat access changed before thread open." }
     }
@@ -1918,8 +1911,14 @@ priv fn opencode_run_session(
 
     // Subscribe to the volatile SSE stream BEFORE creating/prompting the session.
     let sse_path = if is_v2 { "/api/event" } else { "/event?directory=$dir_q" }
-    let sse = opencode_sse_open(handle.url, sse_path, handle.auth_header, plan.cwd, deadline)?
-    defer opencode_sse_close(move sse)
+    let sse = match std.mem.replace(mut events,.None) {
+        .Some(open) => move open,
+        .None => opencode_sse_open(handle.url, sse_path, handle.auth_header, plan.cwd, deadline)?
+    }
+    defer {
+        if is_v2 || handle.external { opencode_sse_close(move sse) }
+        else if std.mem.replace(mut events,.Some(move sse)) is .Some(old) { opencode_sse_close(move old) }
+    }
 
     // Create or resume native OpenCode session.
     let session_id = plan.native.clone()
@@ -2050,7 +2049,7 @@ priv fn opencode_run_session(
     }
 
     // Re-check startup cancellation right before the durable delivery boundary commit.
-    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return ("","cancelled") }
     if direct {
         commit_direct_codex(db, claim, plan, plan.mode, session_id)?
     } else {
@@ -2086,11 +2085,12 @@ priv fn opencode_run_session(
 
     let max_tokens = opencode_lookup_context_window(plan.instance, plan.model)
     let stream_deadline = std.sys.Clock.now() + 3_600_000_000_000
-    if is_v2 {
-        let _ = opencode_stream_v2(db, plan, started, handle, dir_q, mut mcp, mut sse, max_tokens, stream_deadline)?
+    let status = if is_v2 {
+        opencode_stream_v2(db, plan, started, handle, dir_q, mut mcp, mut sse, max_tokens, stream_deadline)?
     } else {
-        let _ = opencode_stream_v1(db, plan, started, handle, dir_q, mut mcp, mut sse, max_tokens, msg_id, parsed_model, stream_deadline)?
+        opencode_stream_v1(db, plan, started, handle, dir_q, mut mcp, mut sse, max_tokens, msg_id, parsed_model, stream_deadline)?
     }
+    (session_id,status)
 }
 
 fn execute_opencode(
@@ -2100,7 +2100,8 @@ fn execute_opencode(
     fallbacks: ProviderFallbacks,
     host_home: str,
     path_env: str,
-    base_env: [(str, str)]
+    base_env: [(str, str)],
+    pool: std.sync.Mutex<ProviderSessions>
 ) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
@@ -2155,6 +2156,9 @@ fn execute_opencode(
 
     let ext_url = spec.server_url.trim()
     if ext_url != "" {
+        // External servers own their lifetime and never get Tot's local tool endpoint.
+        if take_provider_session(pool,plan.thread) is .Some(old) { close_provider_session(move old) }
+        report_provider_startup(db,claim.id,spec.display_name,"connecting")?
         let .Ok(parsed_url) = parse_opencode_url(ext_url) else {
             fail CodexError { reason: "Invalid OpenCode server URL." }
         }
@@ -2173,10 +2177,36 @@ fn execute_opencode(
             version: probed.version,
             external: true
         }
-        opencode_run_session(db, claim, plan, handle, direct, project_lead, mode, read_only_worker, has_tot_tools, files)?
+        let mcp = inactive_mcp()
+        defer opencode_close_mcp_server(move mcp)
+        let events: Option<OpenCodeSseStream> = .None
+        defer { if (move events) is .Some(sse) { opencode_sse_close(move sse) } }
+        let _ = opencode_run_session(db,claim,plan,handle,direct,project_lead,mode,read_only_worker,mut mcp,mut events,spec.display_name,files)?
         return
     }
 
+    let key = provider_session_key(tx,plan,spec,main && !human)?
+    let live = match reuse_provider_session(pool,db,claim,plan,key)? {
+        .Some(existing) => move existing,
+        .None => {
+            let mcp = if has_tot_tools { opencode_start_mcp_server(plan.thread)? } else { inactive_mcp() }
+            errdefer opencode_close_mcp_server(move mcp)
+            let (child,server) = start_local_opencode(spec,plan,direct,host_home,base_env)?
+            ProviderSession { key, child: move child, server: .Some(server), mcp: move mcp }
+        }
+    }
+    errdefer close_provider_session(move live)
+    let .Some(handle) = live.server else { fail CodexError { reason: "Missing OpenCode server." } }
+    let (native,status) = opencode_run_session(db,claim,plan,handle,direct,project_lead,mode,read_only_worker,
+        mut live.mcp,mut live.events,spec.display_name,files)?
+    live.native = native
+    finish_provider_session(pool,move live,status)
+}
+
+priv fn start_local_opencode(spec: ProviderLaunchSpec, plan: CodexStart, direct: bool, host_home: str, base_env: [(str,str)])
+    -> (std.sys.IoChild,OpenCodeServerHandle)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env }
+    fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.os.Errno, std.Malformed } {
     // Local spawned server: check binary generation first, then isolate coordinator config.
     let ver_env = opencode_build_env(spec.home_path, spec.env_json, host_home, base_env, "", false, "")?
     let ver_res = run_opencode_version(spec.binary, plan.cwd, ver_env, std.sys.Clock.now() + 5_000_000_000)
@@ -2203,9 +2233,5 @@ fn execute_opencode(
         dir
     } else { "" }
 
-    let pair = opencode_spawn_local_server(spec, plan.cwd, host_home, base_env, is_v2, isolate_dir, std.sys.Clock.now() + 30_000_000_000)?
-    let child = pair.0
-    let handle = pair.1
-    defer std.sys.IoChild.abort(move child)
-    opencode_run_session(db, claim, plan, handle, direct, project_lead, mode, read_only_worker, has_tot_tools, files)?
+    opencode_spawn_local_server(spec, plan.cwd, host_home, base_env, is_v2, isolate_dir, std.sys.Clock.now() + 30_000_000_000)?
 }

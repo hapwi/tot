@@ -1176,7 +1176,8 @@ fn execute_grok(
     fallbacks: ProviderFallbacks,
     host_home: str,
     path_env: str,
-    base_env: [(str, str)]
+    base_env: [(str, str)],
+    pool: std.sync.Mutex<ProviderSessions>
 ) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
@@ -1245,22 +1246,85 @@ fn execute_grok(
     let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
     if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
 
-    let mcp = if has_tot_tools {
-        opencode_start_mcp_server(plan.thread)?
-    } else {
-        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    let key = provider_session_key(tx,plan,spec,main && !human)?
+    let live = match reuse_provider_session(pool,db,claim,plan,key)? {
+        .Some(existing) => move existing,
+        .None => {
+            let mcp = if has_tot_tools { opencode_start_mcp_server(plan.thread)? } else { inactive_mcp() }
+            errdefer opencode_close_mcp_server(move mcp)
+            ProviderSession { key, child: codex_spawn(cmd)?, mcp: move mcp }
+        }
     }
-    defer opencode_close_mcp_server(move mcp)
-
-    let child = codex_spawn(cmd)?
-    defer std.sys.IoChild.abort(move child)
-    let wire = codex_wire()
-    wire.startup_db = db
-    wire.startup_effect = claim.id.clone()
+    errdefer close_provider_session(move live)
+    live.wire.startup_db = db
+    live.wire.startup_effect = claim.id.clone()
     let deadline = std.sys.Clock.now() + 120_000_000_000
 
+    if live.native=="" {
+        open_grok_session(db,plan,mut live,uses_api_key,deadline)?
+    }
+    let session_id = live.native.clone()
+
+    // Prepend coordinator harness instructions on the first turn of each coordinator session.
+    let prompt_text = if direct && !is_resume {
+        let instructions = coordinator_instructions(plan.thread)
+        if files.prompt != "" { "$instructions\n\n${files.prompt}" } else { instructions }
+    } else {
+        files.prompt.clone()
+    }
+    let prompt_blocks = grok_prompt_blocks_json(tx, plan, prompt_text)?
+
+    // Delivery boundary commit before sending `session/prompt`.
+    if direct {
+        commit_direct_codex(db, claim, plan, plan.mode, session_id)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_id)?
+    }
+    live.wire.startup_db = 0
+    live.wire.startup_effect = ""
+
+    let provider_turn_id = "provider-turn:provider:grok:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+
+    let prompt_id = "tot-xai-prompt-${plan.run}"
+    live.wire.serial += 1
+    let prompt_rpc_id = live.wire.serial
+    let prompt_req = first(tx, r#"SELECT json_object(
+        'jsonrpc', '2.0',
+        'id', CAST(?1 AS INTEGER),
+        'method', 'session/prompt',
+        'params', json_object(
+            'sessionId', ?2,
+            'prompt', json(?3),
+            '_meta', json_object('promptId', ?4, 'requestId', ?4)
+        )
+    )"#, ["$prompt_rpc_id", session_id.clone(), prompt_blocks, prompt_id.clone()], "")?
+    codex_send(mut live.child, prompt_req, deadline)?
+
+    let started = CodexStarted {
+        native_thread: session_id,
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+    let ctx_window = grok_catalog_model_context_window(plan.instance, plan.model)
+    let status = grok_stream(
+        db, plan, started, prompt_rpc_id, prompt_id, mode, role,
+        ctx_window, mut live.mcp, mut live.child, mut live.wire, std.sys.Clock.now() + 3_600_000_000_000
+    )?
+    finish_provider_session(pool,move live,status)
+}
+
+priv fn open_grok_session(db: u64, plan: CodexStart, mut live: ProviderSession,
+    uses_api_key: bool, deadline: u64)
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    let is_resume = plan.native!=""
     let init_params = r#"{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"tot","version":"0.1.0"},"_meta":{"clientType":"extension"}}"#
-    let init_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
+    let init_res = grok_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "initialize", init_params, false, deadline)?
     let .Ok(init_val) = init_res else {
         fail CodexError { reason: "Grok ACP initialize failed." }
     }
@@ -1270,8 +1334,8 @@ fn execute_grok(
         let mcaps = caps.get("mcpCapabilities") ?? std.json.Value.Null
         (mcaps.get("http") ?? std.json.Value.Null).as_bool() == .Some(true)
     }
-    let mcp_servers_json = if mcp.active && http_mcp_ok {
-        grok_mcp_servers_json(tx, mcp)?
+    let mcp_servers_json = if live.mcp.active && http_mcp_ok {
+        grok_mcp_servers_json(tx, live.mcp)?
     } else { "[]" }
 
     // Detect available auth methods from initialize.
@@ -1290,6 +1354,7 @@ fn execute_grok(
 
     // Create or resume the native Grok ACP session, authenticating on auth-required (-32000).
     let auth_method = if uses_api_key { "xai.api_key" } else { "cached_token" }
+    if is_resume { report_provider_startup(db,live.wire.startup_effect,live.key.spec.display_name,"resume")? }
     let setup_method = if is_resume { "session/load" } else { "session/new" }
     let setup_params = if is_resume {
         first(tx, "SELECT json_object('sessionId',?1,'cwd',?2,'mcpServers',json(?3))",
@@ -1298,7 +1363,7 @@ fn execute_grok(
         first(tx, "SELECT json_object('cwd',?1,'mcpServers',json(?2))",
             [plan.cwd.clone(), mcp_servers_json.clone()], "")?
     }
-    let setup_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
+    let setup_res = grok_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, setup_method, setup_params, is_resume, deadline)?
     let setup_val = match setup_res {
         .Ok(v) => v,
         .Err(err_v) => {
@@ -1309,11 +1374,11 @@ fn execute_grok(
                 fail CodexError { reason: "Grok CLI requires browser sign-in. Run `grok login` to authenticate." }
             }
             let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
-            let auth_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
+            let auth_res = grok_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "authenticate", auth_params, false, deadline)?
             if auth_res.is_err() {
                 fail CodexError { reason: "Grok authentication failed." }
             }
-            let retry_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
+            let retry_res = grok_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, setup_method, setup_params, is_resume, deadline)?
             let .Ok(v2) = retry_res else {
                 fail CodexError { reason: if is_resume { "Grok session/load failed." } else { "Grok session/new failed." } }
             }
@@ -1352,7 +1417,7 @@ fn execute_grok(
         if protocol_version >= 2 && model_config_id != "" && !effort_changed {
             let cfg_params = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
                 [session_id.clone(), model_config_id, target_model_id.clone()], "")?
-            let cfg_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_config_option", cfg_params, false, deadline)?
+            let cfg_res = grok_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "session/set_config_option", cfg_params, false, deadline)?
             if cfg_res.is_err() {
                 fail CodexError { reason: "Grok model selection failed." }
             }
@@ -1364,60 +1429,11 @@ fn execute_grok(
                 first(tx, "SELECT json_object('sessionId',?1,'modelId',?2)",
                     [session_id.clone(), target_model_id.clone()], "")?
             }
-            let model_res = grok_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_model", model_params, false, deadline)?
+            let model_res = grok_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "session/set_model", model_params, false, deadline)?
             if model_res.is_err() {
                 fail CodexError { reason: "Grok model selection failed." }
             }
         }
     }
-
-    // Prepend coordinator harness instructions on the first turn of each coordinator session.
-    let prompt_text = if direct && !is_resume {
-        let instructions = coordinator_instructions(plan.thread)
-        if files.prompt != "" { "$instructions\n\n${files.prompt}" } else { instructions }
-    } else {
-        files.prompt.clone()
-    }
-    let prompt_blocks = grok_prompt_blocks_json(tx, plan, prompt_text)?
-
-    // Delivery boundary commit before sending `session/prompt`.
-    if direct {
-        commit_direct_codex(db, claim, plan, plan.mode, session_id)?
-    } else {
-        if !verify_delegation(tx, plan)? {
-            fail CodexError { reason: "Worker access changed before turn start." }
-        }
-        commit_codex_running(db, claim, plan, session_id)?
-    }
-    wire.startup_db = 0
-    wire.startup_effect = ""
-
-    let provider_turn_id = "provider-turn:provider:grok:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
-    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
-
-    let prompt_id = "tot-xai-prompt-${plan.run}"
-    wire.serial += 1
-    let prompt_rpc_id = wire.serial
-    let prompt_req = first(tx, r#"SELECT json_object(
-        'jsonrpc', '2.0',
-        'id', CAST(?1 AS INTEGER),
-        'method', 'session/prompt',
-        'params', json_object(
-            'sessionId', ?2,
-            'prompt', json(?3),
-            '_meta', json_object('promptId', ?4, 'requestId', ?4)
-        )
-    )"#, ["$prompt_rpc_id", session_id.clone(), prompt_blocks, prompt_id.clone()], "")?
-    codex_send(mut child, prompt_req, deadline)?
-
-    let started = CodexStarted {
-        native_thread: session_id,
-        native_turn: "",
-        provider_turn: provider_turn_id
-    }
-    let ctx_window = grok_catalog_model_context_window(plan.instance, plan.model)
-    let _ = grok_stream(
-        db, plan, started, prompt_rpc_id, prompt_id, mode, role,
-        ctx_window, mut mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
-    )?
+    live.native = session_id
 }

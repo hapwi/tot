@@ -1240,7 +1240,8 @@ fn execute_pi(
     fallbacks: ProviderFallbacks,
     host_home: str,
     path_env: str,
-    base_env: [(str, str)]
+    base_env: [(str, str)],
+    pool: std.sync.Mutex<ProviderSessions>
 ) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
@@ -1305,25 +1306,26 @@ fn execute_pi(
     let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
     if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
 
-    let mcp = if has_tot_tools {
-        opencode_start_mcp_server(plan.thread)?
-    } else {
-        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    let key = provider_session_key(tx,plan,spec,main && !human)?
+    let live = match reuse_provider_session(pool,db,claim,plan,key)? {
+        .Some(existing) => move existing,
+        .None => {
+            let mcp = if has_tot_tools { opencode_start_mcp_server(plan.thread)? } else { inactive_mcp() }
+            errdefer opencode_close_mcp_server(move mcp)
+            let cmd = pi_exec_command_with_env(spec, plan, mode, role, ext_path, mcp, host_home, base_env)?
+            ProviderSession { key, child: codex_spawn(cmd)?, mcp: move mcp }
+        }
     }
-    defer opencode_close_mcp_server(move mcp)
-
-    let cmd = pi_exec_command_with_env(spec, plan, mode, role, ext_path, mcp, host_home, base_env)?
-    let child = codex_spawn(cmd)?
-    defer std.sys.IoChild.abort(move child)
-    let wire = codex_wire()
-    wire.startup_db = db
-    wire.startup_effect = claim.id.clone()
+    errdefer close_provider_session(move live)
+    live.wire.startup_db = db
+    live.wire.startup_effect = claim.id.clone()
     let deadline = std.sys.Clock.now() + 120_000_000_000
 
     // Resume an existing Pi session file via `switch_session`.
-    if is_resume {
+    if is_resume && live.native=="" {
+        report_provider_startup(db,claim.id,spec.display_name,"resume")?
         let sw_body = first(tx, "SELECT json_object('type','switch_session','sessionPath',?1)", [plan.native.clone()], "")?
-        let sw_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, sw_body, deadline)?
+        let sw_res = pi_rpc_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, sw_body, deadline)?
         let .Ok(sw_val) = sw_res else {
             fail CodexError { reason: "Pi switch_session failed." }
         }
@@ -1333,7 +1335,7 @@ fn execute_pi(
     }
 
     // Read sessionFile, active model, thinkingLevel and contextWindow from `get_state`.
-    let state_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, r#"{"type":"get_state"}"#, deadline)?
+    let state_res = pi_rpc_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, r#"{"type":"get_state"}"#, deadline)?
     let .Ok(state_val) = state_res else {
         fail CodexError { reason: "Pi get_state failed." }
     }
@@ -1345,6 +1347,7 @@ fn execute_pi(
         fail CodexError { reason: "Pi switch_session returned mismatched sessionFile." }
     }
 
+    live.native = session_file.clone()
     let state_model = state_val.get("model") ?? std.json.Value.Null
     let cur_provider = if state_model.is_object() { attr(state_model, "provider").trim() } else { "" }
     let cur_model_id = if state_model.is_object() { attr(state_model, "id").trim() } else { "" }
@@ -1367,7 +1370,7 @@ fn execute_pi(
         }
         let set_body = first(tx, "SELECT json_object('type','set_model','provider',?1,'modelId',?2)",
             [parsed_slug.0, parsed_slug.1], "")?
-        let set_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, set_body, deadline)?
+        let set_res = pi_rpc_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, set_body, deadline)?
         let .Ok(set_val) = set_res else {
             fail CodexError { reason: "Pi set_model failed." }
         }
@@ -1382,7 +1385,7 @@ fn execute_pi(
     let requested_thinking = pi_extract_requested_thinking(plan.options)?
     if requested_thinking != "" && requested_thinking != cur_thinking {
         let th_body = first(tx, "SELECT json_object('type','set_thinking_level','level',?1)", [requested_thinking], "")?
-        let th_res = pi_rpc_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, th_body, deadline)?
+        let th_res = pi_rpc_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, th_body, deadline)?
         if th_res.is_err() {
             fail CodexError { reason: "Pi set_thinking_level failed." }
         }
@@ -1407,8 +1410,8 @@ fn execute_pi(
         }
         commit_codex_running(db, claim, plan, session_file)?
     }
-    wire.startup_db = 0
-    wire.startup_effect = ""
+    live.wire.startup_db = 0
+    live.wire.startup_effect = ""
 
     let provider_turn_id = "provider-turn:provider:pi:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
@@ -1419,7 +1422,7 @@ fn execute_pi(
         } else {
             r#"{"type":"compact"}"#
         }
-        codex_send(mut child, compact_req, deadline)?
+        codex_send(mut live.child, compact_req, deadline)?
     } else {
         let prompt_req = if prompt_images != "[]" {
             first(tx, r#"SELECT json_object('type','prompt','message',?1,'streamingBehavior','steer','images',json(?2))"#,
@@ -1428,7 +1431,7 @@ fn execute_pi(
             first(tx, r#"SELECT json_object('type','prompt','message',?1,'streamingBehavior','steer')"#,
                 [prompt_text], "")?
         }
-        codex_send(mut child, prompt_req, deadline)?
+        codex_send(mut live.child, prompt_req, deadline)?
     }
 
     let started = CodexStarted {
@@ -1436,8 +1439,9 @@ fn execute_pi(
         native_turn: "",
         provider_turn: provider_turn_id
     }
-    let _ = pi_stream(
+    let status = pi_stream(
         db, plan, started, mode, role, ctx_window, compact_spec.matched,
-        mut mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+        mut live.mcp, mut live.child, mut live.wire, std.sys.Clock.now() + 3_600_000_000_000
     )?
+    finish_provider_session(pool,move live,status)
 }

@@ -4091,7 +4091,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if in_worker && !opening && !latest_has_live_work && s.history_error.is_none()
         && let Some(status @ ("Starting" | "Working")) = s.worker_response_status()
     {
-        transcript = transcript.child(worker_activity::receipt(s, status, column, &c));
+        let startup = match &s.page {
+            Page::Worker { thread, .. } if s.catalog_error.is_none() =>
+                s.catalog.provider_startup.get(thread).map(String::as_str),
+            _ => None,
+        };
+        transcript = transcript.child(worker_activity::receipt(s, startup.unwrap_or(status), column, &c));
         rendered_entries += 1;
     }
 
@@ -4657,7 +4662,9 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
             Page::Project(id) => s.catalog.project_bots.iter().find(|bot| bot.id == *id),
             _ => None,
         };
-        let phrase = if working {
+        let phrase = if working && let Some(startup) = activity.startup {
+            format!("{startup}…")
+        } else if working {
             let (step, since) = match project {
                 Some(bot) if bot.working => (bot.step.as_deref(), bot.started_at.as_deref()),
                 Some(_) => (None, None),
@@ -4679,7 +4686,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
             reply.to_owned()
         };
         // A steady label, so assistive tech is not re-announced on every step change.
-        let status = if working { format!("{title} is working") } else { phrase.clone() };
+        let status = if working && activity.startup.is_none() { format!("{title} is working") } else { phrase.clone() };
         let key = if working { "working-indicator" } else { "composer-send-status" };
         let mut bot = row().key("composer-bot-activity").gap(7.).items_center().shrink().min_w(0.)
             .role("status").label(status);

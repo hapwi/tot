@@ -432,7 +432,12 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
             [page,id,thread.clone()],"")?
     }
     if thread!="" { page=chat_exchanges(host,tx,move page)? }
-    if req.route_id() == 45 { page = native_state(host,page,thread)? }
+    if req.route_id() == 45 {
+        page = native_state(host,page,thread)?
+        if channel_environment(host,tx)?!="" {
+            page = first(host,"SELECT json_set(?,'$.providerStartup',json(?))",[page,provider_startup_phases(tx)?],"")?
+        }
+    }
     // Keep at most one small response per connection.
     if cache && page.len()<=1048576 {
         run_sql(session_store(host)?,"INSERT OR REPLACE INTO tot_last_state VALUES(1,?1,?2,?3,nullif(?4,''),?5)",

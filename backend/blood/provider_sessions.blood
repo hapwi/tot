@@ -1,0 +1,201 @@
+namespace tot
+
+// A lane owns the pipe exclusively during a turn. Only idle sessions cross
+// lanes, and only the same Tot thread can take its own native conversation.
+@derive(Eq)
+struct ProviderSessionKey {
+    thread: str, binding: str, instance: str, cwd: str, folder: Option<std.sys.FileId>,
+    driver: str, spec: ProviderLaunchSpec, background: bool, attachments: str, model: str, options: str, mode: str, interaction: str
+}
+
+fn provider_session_key(tx: Tx, plan: CodexStart, spec: ProviderLaunchSpec, background: bool=false, attachments: str="") -> ProviderSessionKey
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    // Reasoning effort is applied by turn/start. Retain other launch options.
+    let options = if plan.driver=="codex" {
+        scalar(tx,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'id'!='reasoningEffort'",plan.options,"[]")?
+    } else { plan.options.clone() }
+    ProviderSessionKey { thread: plan.thread.clone(), binding: plan.binding.clone(), instance: plan.instance.clone(),
+        cwd: plan.cwd.clone(), folder: std.sys.Fs.stat(plan.cwd)?.file_id(),
+        driver: plan.driver.clone(), spec: spec.clone(), background, attachments: attachments.clone(),
+        model: plan.model.clone(), options, mode: plan.mode.clone(), interaction: plan.interaction.clone() }
+}
+
+linear struct ProviderSession {
+    key: ProviderSessionKey, child: std.sys.IoChild, native: str = "", wire: CodexWire = codex_wire(), idle_since: u64 = 0,
+    mcp: OpenCodeMcpServer = inactive_mcp(),
+    server: Option<OpenCodeServerHandle> = .None, events: Option<OpenCodeSseStream> = .None,
+    steers_with_prompt: bool = false, supports_audio: bool = false
+}
+
+fn inactive_mcp() -> OpenCodeMcpServer {
+    OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+}
+
+linear struct ProviderSessions {
+    idle: Vec<ProviderSession> = Vec.new_linear<ProviderSession>(), next_sweep: u64 = 0
+}
+
+fn close_provider_session(move session: ProviderSession) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let ProviderSession { child, mcp, events, server, key, .. } = session
+    if server is .Some(handle) && mcp.registered && handle.generation=="v2" &&
+        (try child.try_wait()) is .Ok(.None) {
+        opencode_unregister_tools(handle,key.cwd,mcp.name)
+    }
+    if (move events) is .Some(sse) { opencode_sse_close(move sse) }
+    opencode_close_mcp_server(move mcp)
+    std.sys.IoChild.abort(move child)
+}
+
+fn close_provider_sessions(move sessions: ProviderSessions) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let ProviderSessions { idle, .. } = sessions
+    for session in move idle { close_provider_session(move session) }
+}
+
+fn take_provider_session(pool: std.sync.Mutex<ProviderSessions>, thread: str) -> Option<ProviderSession> {
+    std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> Option<ProviderSession> {
+        for i in 0..sessions.idle.len_linear() {
+            if sessions.idle[i].key.thread == thread { return (try sessions.idle.swap_remove(i)).ok() }
+        }
+        .None
+    })
+}
+
+priv fn retention(thread: str) -> u8 {
+    if thread.starts_with("tot-chat:") { 2 } else if direct_bot_thread(thread) { 1 } else { 0 }
+}
+
+priv fn expired_session(session: ProviderSession, now: u64) -> bool {
+    let minutes = if session.key.driver=="pi" || session.key.driver=="antigravity" { 30u64 }
+        else if retention(session.key.thread)>0 { 8u64 } else { 2u64 }
+    now >= session.idle_since + minutes * 60_000_000_000
+}
+
+// The existing job pollers handle expiry. Never hold the mutex during teardown.
+fn sweep_provider_sessions(pool: std.sync.Mutex<ProviderSessions>)
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let now = std.sys.Clock.now()
+    let expired = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> ProviderSessions {
+        let retired = ProviderSessions {}
+        if now >= sessions.next_sweep {
+            sessions.next_sweep = now + 15_000_000_000
+            let idle = std.mem.replace(mut sessions.idle,Vec.new_linear<ProviderSession>())
+            for session in move idle {
+                if expired_session(session,now) || (session.child.try_wait() ?? .None).is_some() {
+                    retired.idle.push_linear(move session)
+                } else { sessions.idle.push_linear(move session) }
+            }
+        }
+        retired
+    })
+    close_provider_sessions(move expired)
+}
+
+// Bound the number of idle app-servers even when many work threads finish at once.
+// Prefer the main conversation and project leads over older worker sessions.
+fn finish_provider_session(pool: std.sync.Mutex<ProviderSessions>, move session: ProviderSession, status: str)
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    if status!="completed" || session.native=="" || std.tasks.scope_cancelled() {
+        close_provider_session(move session)
+        return
+    }
+    // The loopback endpoint belongs to this child, but app tools and their
+    // authorizations belong to the just-finished turn.
+    close_apps(std.mem.replace(mut session.mcp.apps,AppSessions {}))
+    session.mcp.streak = ToolStreak {}
+    session.wire.deltas = AssistantDeltas {}
+    session.wire.startup_db = 0
+    session.wire.startup_effect = ""
+    session.wire.pending.clear()
+    session.wire.pending_index = 0
+    session.wire.pending_bytes = 0
+    session.wire.poll = false
+    session.idle_since = std.sys.Clock.now()
+    let incoming = Option.Some(move session)
+    let evicted = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> Option<ProviderSession> {
+        if std.mem.replace(mut incoming,.None) is .Some(next) { sessions.idle.push_linear(move next) }
+        if sessions.idle.len_linear() <= WORK_LANES { return .None }
+        let oldest = 0u64
+        for i in 1..sessions.idle.len_linear() {
+            let rank = retention(sessions.idle[i].key.thread)
+            let best = retention(sessions.idle[oldest].key.thread)
+            if rank < best || (rank == best && sessions.idle[i].idle_since < sessions.idle[oldest].idle_since) { oldest = i }
+        }
+        (try sessions.idle.swap_remove(oldest)).ok()
+    })
+    if (move incoming) is .Some(unused) { close_provider_session(move unused) }
+    if (move evicted) is .Some(old) { close_provider_session(move old) }
+}
+
+// A process can exit or Codex can unload the thread while idle. A read-only
+// request also drains late notifications before the next turn owns the pipe.
+// Never retry after sending turn/start, even if its acknowledgement was lost.
+fn codex_still_loaded(mut session: ProviderSession) -> bool
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    session.wire.poll = false
+    let result = codex_call(mut session.child,mut session.wire,"thread/loaded/list",
+        std.json.decode<std.json.Value>(r#"{"limit":100}"#)?,std.sys.Clock.now()+2_000_000_000)?
+    session.wire.pending.clear()
+    session.wire.pending_index = 0
+    session.wire.pending_bytes = 0
+    let ids = result.get("data") ?? .Null
+    for i in 0..ids.len() {
+        if (ids.at(i) ?? .Null).as_str() == .Some(session.native.clone()) { return true }
+    }
+    false
+}
+
+// Reject queued tool requests from the idle interval. They have no active
+// run to authorize them, even when the same user is sending the next prompt.
+priv fn session_ready(mut session: ProviderSession) -> bool
+    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Fs } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    if expired_session(session,std.sys.Clock.now()) || session.child.try_wait()?.is_some() { return false }
+    if session.mcp.listener is .Some(listener) {
+        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
+            std.sys.Net.close_quiet(move fd)
+            return false
+        }
+    }
+    let driver = session.key.driver
+    if driver=="codex" { return codex_still_loaded(mut session)? }
+    if driver=="opencode" {
+        if std.mem.replace(mut session.events,.None) is .Some(stream) {
+            defer { if std.mem.replace(mut session.events,.Some(move stream)) is .Some(old) { opencode_sse_close(move old) } }
+            // Discard idle heartbeats and late events, and catch a closed SSE
+            // subscription before sending anything to a local server.
+            for _ in 0..256 {
+                if opencode_sse_poll(mut stream)?.is_none() { return true }
+            }
+            return false
+        }
+        return true
+    }
+    // A provider can send trailing results or telemetry after completion.
+    // These frames belong to the previous turn. Never run a queued tool.
+    session.wire.poll = true
+    defer { session.wire.poll = false }
+    let deadline = std.sys.Clock.now()+3_000_000
+    loop {
+        let frame = match driver {
+            "pi" => pi_read_frame(mut session.child,mut session.wire,deadline)?,
+            "antigravity" => antigravity_read_frame(mut session.child,mut session.wire,deadline)?,
+            _ => codex_read(mut session.child,mut session.wire,deadline)?
+        }
+        if frame.is_null() { return session.wire.line.len()==0 }
+        if (frame.get_view("method").is_some() && frame.get_view("id").is_some()) ||
+            attr(frame,"type")=="control_request" || attr(frame,"type")=="extension_ui_request" { return false }
+    }
+}
+
+fn reuse_provider_session(pool: std.sync.Mutex<ProviderSessions>, db: u64, claim: EffectClaim,
+    plan: CodexStart, key: ProviderSessionKey) -> Option<ProviderSession>
+    needs { SQLite, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } fails { DbError } {
+    if take_provider_session(pool,plan.thread) is .Some(session) {
+        if plan.native!="" && plan.native==session.native && session.key==key && key.folder.is_some() &&
+            (session_ready(mut session) ?? false) {
+            return .Some(move session)
+        }
+        close_provider_session(move session)
+    }
+    report_provider_startup(db,claim.id,key.spec.display_name,if plan.native!="" && plan.driver=="claudeAgent" { "resume" } else { "launch" })?
+    .None
+}

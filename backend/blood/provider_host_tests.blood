@@ -78,11 +78,15 @@ priv fn provider_start_log(path: str) -> str needs { std.sys.Fs,std.sys.Clock } 
     ""
 }
 
-priv fn provider_wait_complete(tx: Tx, key: str) needs { SQLite,std.sys.Clock } fails { DbError } {
+priv fn provider_wait_complete(tx: Tx, key: str) needs { SQLite,std.sys.Clock,std.sys.Stdio } fails { DbError } {
     let deadline = std.sys.Clock.now()+10000000000
     while std.sys.Clock.now()<deadline {
         let status = scalar(tx,"SELECT status FROM work WHERE id=?",key,"")?
         if status=="completed" { return }
+        if status=="failed" {
+            let why = scalar(tx,"SELECT error FROM work WHERE id=?",key,"")?
+            std.sys.Stdio.eprintln("$key failed $why")
+        }
         assert status!="failed"
         std.sys.Clock.sleep(std.time.millis(50))
     }
@@ -277,6 +281,8 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
                         std.sys.Clock.sleep(std.time.millis(50))
                     }
                 }
+                let _ = provider_site_call(site,"api/message",r#"{"id":"warm-provider-000001","text":"CHECK_LIVE_FOLLOWUP"}"#,202)?
+                provider_wait_complete(tx,"warm-provider-000001")?
                 let original = first(tx,"SELECT json_object('providerId',?1,'modelId',?2,'runtimeMode','approval-required','options',json(?3))",[name.clone(),model.clone(),options.clone()],"")?
                 provider_handoff(tx,site,name,original)?
                 let _ = provider_site_call(site,"api/message",r#"{"id":"provider-interrupt-00001","text":"HOLD_FOR_INTERRUPT"}"#,202)?
@@ -344,8 +350,100 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
             _ => r#""is_resume":true"#
         }
         assert log.contains(marker)
-        assert log.split(if name=="claudeAgent" { "claude_prompt" } else { "prompt" }).len()==5
+        assert log.split(if name=="claudeAgent" { "claude_prompt" } else { "prompt" }).len()==6
     })?
+}
+
+priv fn codex_project_continuation(site: ProviderSite, tx: Tx, root: str, main: str)
+    needs { SQLite,std.sys.Host } fails { DbError,std.sys.IoError,std.Malformed } {
+    let repo = "$root/project"
+    std.sys.Fs.make_dir_all(repo)?
+    provider_git(repo,["init","-q","-b","main"])?
+    provider_git(repo,["-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-qm","baseline"])?
+    let _ = provider_site_call(site,"api/projects/add",scalar(tx,"SELECT json_object('title','Live','workspaceRoot',?)",repo,"")?,200)?
+    let bot = scalar(tx,"SELECT ?->>'$.projectBots[0].id'",provider_site_call(site,"api/act-as","",200)?,"")?
+    let model = scalar(tx,"SELECT json_object('id',?,'model',json_object('providerId','codex','modelId','gpt-5.4','runtimeMode','approval-required'))",bot,"")?
+    let _ = provider_site_call(site,"api/project-chat/model",model,200)?
+    let start = r#"Inspect the checkout. TOOL::{"tool":"tot_thread_start","arguments":{"title":"Inspect","task":"First worker request","clientRequestId":"offline-codex-check","readOnly":true,"isolation":"shared","target":{"providerInstanceId":"codex","model":"gpt-5.4"}}}"#
+    let message = first(tx,"SELECT json_object('id',?,'messageId','codex-lead-000001','text',?)",[bot.clone(),start],"")?
+    let _ = provider_site_call(site,"api/project-chat/message",message,200)?
+    let completed = "SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id IN (SELECT thread_id FROM tot_delegations) AND status=?"
+    provider_wait_value(tx,completed,"completed","1")?
+    let follow = first(tx,r#"SELECT 'Continue inspection. TOOL::'||json_object('tool','tot_worker_control','arguments',
+        json_object('action','follow-up','threadId',thread_id,'runId',run_id,'message','Second worker request',
+        'clientRequestId','offline-codex-next','evidence','Continue inspection')) FROM tot_delegations LIMIT 1"#,[],"")?
+    let next = first(tx,"SELECT json_object('id',?,'messageId','codex-lead-000002','text',?)",[bot,follow],"")?
+    let _ = provider_site_call(site,"api/project-chat/message",next,200)?
+    provider_wait_value(tx,completed,"completed","2")?
+    let lead = ""
+    let worker = ""
+    let turns = 0u64
+    for line in std.sys.Fs.read_text("$root/codex.jsonl")?.lines() {
+        if scalar(tx,"SELECT ?->>'event'",line,"")?!="turn" { continue }
+        let text = scalar(tx,"SELECT ?->>'text'",line,"")?
+        let process = scalar(tx,"SELECT ?->>'process'",line,"")?
+        if text.contains("TOOL::") {
+            if lead=="" { lead=process.clone() }
+            assert lead==process
+        } else if text.contains("worker request") {
+            if worker=="" { worker=process.clone() }
+            assert worker==process
+        } else { continue }
+        turns+=1
+    }
+    assert turns==4 && worker!="" && lead!="" && worker!=lead && worker!=main && lead!=main
+}
+
+test "provider host Codex tracks MCP startup, reuses the loaded thread and recovers from unload" {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live-codex",|dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let _ = std.sys.Fs.copy_file_with(".blood/strict_codex","$root/primary",std.sys.CopyOptions { mode: .Preserve })?
+            let host = std.sys.spawn_io(provider_test_host(root,[])?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let site = ProviderSite { origin: provider_test_origin(mut host)? }
+            let db = SQLite.open("$root/tot.db")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+            let native = "api/state?native=1&messages=1"
+            let label = "Starting Codex MCP servers"
+            let _ = provider_site_call(site,"api/chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required"}"#,200)?
+            std.sys.write_text("$root/wait-for-mcp","")?
+            std.sys.write_text("$root/wait-for-reply","")?
+            let _ = provider_site_call(site,"api/message",r#"{"id":"codex-warm-start-0001","text":"CHECK_TURN_STARTED"}"#,202)?
+            provider_wait_text(site,"api/act-as",label)?
+            provider_wait_text(site,native,label)?
+            std.sys.Fs.remove("$root/wait-for-mcp")?
+            provider_wait_value(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_turns WHERE status=?","running","1")?
+            for route in ["api/act-as",native.clone()] {
+                assert scalar(tx,"SELECT ?->>'providerStartup'",provider_site_call(site,route,"",200)?,"")?=="{}"
+            }
+            std.sys.Fs.remove("$root/wait-for-reply")?
+            provider_wait_complete(tx,"codex-warm-start-0001")?
+            let _ = provider_site_call(site,"api/chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required","options":{"reasoningEffort":"high"}}"#,200)?
+            let _ = provider_site_call(site,"api/message",r#"{"id":"codex-warm-next-0001","text":"Second turn"}"#,202)?
+            provider_wait_complete(tx,"codex-warm-next-0001")?
+            std.sys.write_text("$root/unload","")?
+            let _ = provider_site_call(site,"api/message",r#"{"id":"codex-warm-fallback-0001","text":"After unload"}"#,202)?
+            provider_wait_complete(tx,"codex-warm-fallback-0001")?
+            let log = std.sys.Fs.read_text("$root/codex.jsonl")?
+            assert log.split("thread/start").len()==2 && log.split("thread/resume").len()==2
+            let ids: Vec<str> = []
+            let threads = Set.new<str>()
+            for line in log.lines() {
+                if scalar(tx,"SELECT ?->>'event'",line,"")?=="turn" {
+                    if ids.len()==1 { assert scalar(tx,"SELECT ?->>'effort'",line,"")?=="high" }
+                    ids.push(scalar(tx,"SELECT ?->>'process'",line,"")?)
+                    let _ = threads.insert(scalar(tx,"SELECT ?->>'thread'",line,"")?)
+                }
+            }
+            assert threads.len()==1 && ids.len()==3 && ids[0]!="" && ids[0]==ids[1] && ids[1]!=ids[2]
+            std.sys.Fs.remove("$root/unload")?
+            codex_project_continuation(site,tx,root,ids[2])?
+        })?
+    }
 }
 
 test "provider host Grok ACP resumes without replay" {
@@ -474,6 +572,16 @@ test "provider host OpenCode v1 and authenticated v2 deliver SSE and reject unsa
                 }
             }
             provider_v2_project(root,site,exec)?
+            // A local v2 process keeps its tool registration while each turn
+            // establishes a new volatile event subscription.
+            let _ = std.sys.Fs.copy_file_with(peer,"$root/opencode-live",std.sys.CopyOptions { mode: .Preserve })?
+            let _ = provider_site_call(site,"api/providers/create",r#"{"instanceId":"opencode-live","driver":"opencode"}"#,200)?
+            let _ = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"opencode-live\",\"binaryPath\":\"$root/opencode-live\"}",200)?
+            let _ = provider_site_call(site,"api/chat/selection",r#"{"providerId":"opencode-live","modelId":"zen/step-5","runtimeMode":"approval-required"}"#,200)?
+            let _ = provider_site_call(site,"api/message",r#"{"id":"oc-local-v2-first-01","text":"First local v2 turn"}"#,202)?
+            provider_wait_complete(tx,"oc-local-v2-first-01")?
+            let _ = provider_site_call(site,"api/message",r#"{"id":"oc-local-v2-second-01","text":"CHECK_LOCAL_SERVER"}"#,202)?
+            provider_wait_complete(tx,"oc-local-v2-second-01")?
         })?
     }
 }
@@ -675,6 +783,9 @@ priv fn provider_worker(name: str, binary: str, variable: str, model: str)
             std.sys.Clock.sleep(std.time.millis(60))
         }
         assert first(tx,lead,[],"")?=="completed"
+        let next = scalar(tx,"SELECT json_object('id',?,'messageId','offline-project-00002','text','CHECK_LIVE_FOLLOWUP')",bot,"")?
+        let _ = provider_site_call(site,"api/project-chat/message",next,200)?
+        provider_wait_value(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id LIKE ? AND status='completed'","tot-project-bot:%","2")?
         let _ = provider_site_call(site,"api/message",r#"{"id":"offline-delegate-0001","text":"LAUNCH_ISOLATED"}"#,202)?
         let card = ""
         for _ in 0..150 {
@@ -699,6 +810,10 @@ priv fn provider_worker(name: str, binary: str, variable: str, model: str)
             std.sys.Clock.sleep(std.time.millis(60))
         }
         assert first(tx,reported,[],"")?=="1"
+        let followup = first(tx,r#"SELECT json_object('id',?1,'messageId','offline-project-00003',
+            'text','CONTINUE_WORKER|'||(?2->>'threadId')||'|'||(?2->>'runId')||'|')"#,[bot,card.clone()],"")?
+        let _ = provider_site_call(site,"api/project-chat/message",followup,200)?
+        provider_wait_value(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id=?1->>'threadId' AND status='completed'",card,"2")?
         assert !std.sys.Fs.exists("$repo/created.txt")? && !std.sys.Fs.exists("$root/escape.txt")?
         let worktree = std.sys.Fs.read_text("$root/edited")?
         assert worktree!=repo && std.sys.Fs.read_text("$worktree/created.txt")?=="offline edit\n"

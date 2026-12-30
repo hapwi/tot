@@ -164,11 +164,13 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
         w.end_object()
         return json_text_response(200,w.finish())
     }
+    // Startup is transient and changes independently of the saved worker inventory.
+    let startup_phases = if env=="" { "{}" } else { provider_startup_phases(tx)? }
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,
+        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,'$.providerStartup',json(?7),
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4))"#,
-        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone()],"")?
+        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone(),startup_phases],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }

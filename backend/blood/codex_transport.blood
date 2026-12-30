@@ -8,6 +8,10 @@ struct CodexWire {
     poll: bool = false,
     startup_db: u64 = 0,
     startup_effect: str = "",
+    startup_native: str = "",
+    startup_name: str = "",
+    startup_phase: str = "",
+    starting_servers: Set<str> = Set.new<str>(),
     offset: u64 = 0,
     pending: Vec<std.json.Value>,
     pending_index: u64 = 0,
@@ -119,6 +123,10 @@ fn codex_call(mut child: std.sys.IoChild, mut wire: CodexWire, method: str, para
             if scalar(Tx { db: wire.startup_db },"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",wire.startup_effect,"")? == "" {
                 fail CodexError { reason: "start withdrawn" }
             }
+            continue
+        }
+        if attr(frame,"method") == "mcpServer/startupStatus/updated" && wire.startup_phase!="" {
+            codex_mcp_progress(mut wire,frame.get("params") ?? .Null)?
             continue
         }
         if attr(frame,"method") != "" {

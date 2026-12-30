@@ -381,9 +381,9 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
     entry
 }
 
-pub(super) fn receipt(s: &State, status: &'static str, width: f32, c: &Colors) -> El {
+pub(super) fn receipt(s: &State, status: &str, width: f32, c: &Colors) -> El {
     row().key("worker-response-status").w(width).min_h(if s.embedded { 44. } else { 30. })
-        .px(8.).gap(8.).items_center().role("status").label(status)
+        .px(8.).gap(8.).items_center().role("status").label(status.to_owned())
         .child(glyph(&icons::STATUS_WORKING, 15., c.secondary))
         .child(super::shimmer_text(s, "worker-response-status-text", &format!("{status}…"), LABEL, c, c.secondary))
 }
