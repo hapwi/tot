@@ -17,6 +17,7 @@ use rune::{
 
 mod chrome;
 mod code_find;
+mod project_search;
 mod context;
 mod launcher;
 mod simulator;
@@ -987,6 +988,7 @@ fn files_list_pane<S: 'static>(
     _narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
+    if p.search.open { return project_search::pane(tab_id, p, c, get_mut); }
     let mut crumbs = row()
         .key("files-breadcrumbs")
         .w_full()
@@ -1017,6 +1019,8 @@ fn files_list_pane<S: 'static>(
         crumbs = crumbs.child(el().grow(1.));
     }
 
+    crumbs = crumbs.child(viewer_action("files-search", "Search project (Ctrl+Shift+F)", &icons::SEARCH,
+        false, c, move |s: &mut S, tx| get_mut(s).search_project(tab_id, tx)).press_on_return());
     let current_path = p.path.clone();
     crumbs = crumbs.child(
         el().key("files-refresh")

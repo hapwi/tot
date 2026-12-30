@@ -2339,3 +2339,42 @@ fn geist_project_code_preserves_source_and_patch_text() {
         }
     }
 }
+
+#[test]
+fn project_search_navigates_lines_by_keyboard_and_clears_on_workspace_change() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.open_work_area();
+        s.work_area_state.open_project("demo", "Demo");
+    });
+    settle_app(&mut rt);
+    assert!(on(&rt, "files-search"));
+    rt.key(chord('f', true));
+    settle_app(&mut rt);
+    assert!(on(&rt, "project-query"));
+    rt.update(|s, _| {
+        let wa = &mut s.work_area_state;
+        let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+        p.search.query.text = "needle".into();
+        p.search.page = Some(serde_json::from_value(json!({"matches":[
+            {"path":"a.rs","line":1,"text":"needle"},
+            {"path":"src/b.rs","line":398,"text":"let needle = 2;"}
+        ], "total":20,"scanned":12,"skipped":1,"cursor":"next"})).unwrap());
+    });
+    settle_app(&mut rt);
+    assert!(on(&rt, "project-hit-1") && on(&rt,"next-search-page"));
+    for key in [Key::Down, Key::Enter] {
+        rt.key(KeyEvent {key, mods: Mods::default()});
+        settle_app(&mut rt);
+    }
+    rt.update(|s, _| {
+        let wa = &mut s.work_area_state;
+        let id = wa.active_tab().unwrap().id;
+        let p = wa.project_tab_mut(id).unwrap();
+        assert_eq!(p.selected_file.as_deref(), Some("src/b.rs"));
+        assert_eq!(p.extra.document.line.map(|line|line.0), Some(398));
+        wa.select_target("thread:thr-worker-1");
+        let p = wa.project_tab_mut(id).unwrap();
+        assert!(!p.search.open && p.search.page.is_none());
+    });
+}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search an entire checkout from Files with Ctrl+Shift+F, narrow by case, whole word or pattern, and jump directly to a matching line.
 - Watched pull requests keep updating during long replies. Tot reports edited comments, new commits and interruptions in monitoring, then delivers the changes together when the conversation is free.
 
 - Ask Tot to list or configure MCP servers for the host or one project. Review changes before saving, supply secrets privately and choose which conversations can use a connection in Apps.

@@ -22,7 +22,8 @@ fn bench_http(host: Tx, tx: Tx, req: http.Request, instance: str) -> http.Respon
     if workspace=="" { return denied(403,"This checkout is unavailable or no longer registered here.") }
     let response = match route {
         68 => bench_targets(host,tx,workspace)?,
-        69 | 70 | 71 => bench_files(host,req,workspace)?,
+        69 => if query_arg(req,"view","")=="search" { bench_search(req,workspace)? } else { bench_files(host,req,workspace)? },
+        70 | 71 => bench_files(host,req,workspace)?,
         72 | 73 => bench_changes(host,req,workspace)?,
         74 => bench_changelogs(host,workspace,query_arg(req,"preferredPath",""),query_arg(req,"includeFile","")=="1")?,
         _ => http.Response.status(404)

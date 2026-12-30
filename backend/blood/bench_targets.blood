@@ -3,6 +3,10 @@ namespace tot
 // Pin both paths so a non-repository project can never inherit its parent
 // repository. Do not inherit Git overrides or invoke hooks, pagers or remotes.
 priv fn bench_run(root: str, args: [str], patch: bool) -> Option<str> needs { std.sys.Process } {
+    bench_run_limited(root,args,patch,1_114_112)
+}
+
+priv fn bench_run_limited(root: str, args: [str], patch: bool, limit: u64) -> Option<str> needs { std.sys.Process } {
     if !root.starts_with("/") || root.contains("\0") || root!=std.path.normalize(root) { return .None }
     let cmd = std.sys.command("/usr/bin/git")
     cmd.cwd = root.clone()
@@ -17,7 +21,6 @@ priv fn bench_run(root: str, args: [str], patch: bool) -> Option<str> needs { st
         if arg.contains("\0") { return .None }
         std.sys.arg(mut cmd,arg)
     }
-    let limit = 1_114_112u64
     let .Ok(out) = try std.sys.run_bytes(cmd,limit) else { return .None }
     if out.truncated {
         // Only the patch preview can consume an incomplete result. A byte

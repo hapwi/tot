@@ -54,6 +54,12 @@ priv struct BenchRead { data: Vec<u8>, size: u64, modified: i64 }
 
 priv fn bench_read(root: str, path: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(target) = bench_location(root,path) else { return .None }
+    bench_read_target(target,limit)
+}
+
+// The caller has resolved an allowed project path. Verify the exact
+// descriptor before and after the read, including when scanning many files.
+priv fn bench_read_target(target: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs, WorkspaceFiles } {
     let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
     if before.kind!=.File { return .None }
     let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }

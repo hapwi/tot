@@ -207,6 +207,15 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/targets", &[("projectId", project_id)])
     }
 
+    pub(crate) fn search_project(&self, query: &CodeQuery) -> Result<SearchPage, String> {
+        let flag = |enabled| if enabled { "1" } else { "0" };
+        self.get_json("/api/workbench/files", &[
+            ("projectId", &query.project), ("target", &query.target),
+            ("view", "search"), ("q", &query.text), ("case", flag(query.case)),
+            ("word", flag(query.word)), ("regex", flag(query.regex)), ("cursor", &query.cursor),
+        ])
+    }
+
     pub fn files(
         &self,
         project_id: &str,
@@ -675,6 +684,33 @@ pub struct FilesResponse {
     pub next_offset: Option<usize>,
     #[serde(default)]
     pub total: Option<usize>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CodeQuery {
+    pub project: String,
+    pub target: String,
+    pub text: String,
+    pub case: bool,
+    pub regex: bool,
+    pub word: bool,
+    pub cursor: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SearchPage {
+    pub matches: Vec<SearchLine>,
+    pub cursor: String,
+    pub scanned: usize,
+    pub total: usize,
+    pub skipped: usize,
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct SearchLine {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

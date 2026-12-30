@@ -45,6 +45,12 @@ Ask for the current branch or a list of checkout paths. A branch search can incl
 
 A full-access worker in a shared checkout can move once. It finishes its turn before continuing in the new folder with the same conversation and access. Tot reports the base commit and whether it fetched from the remote. Request a fresh remote base explicitly to require a successful fetch. Uncommitted changes remain in the original checkout. The project lead stays at the registered root.
 
+## Search a checkout
+
+In Work area, choose a project and checkout, then open Files and select Search project or press Ctrl+Shift+F. Use the arrow keys and Enter to jump to a matching line. Middle-click opens it in a new tab. Escape returns to the folder list. The folder filter and Ctrl+F inside a file still work independently.
+
+Search reads tracked and unignored text files up to 1 MiB in the selected checkout. The same file access limits as preview apply. Next continues through large projects. If the file list or a partially scanned file changes between pages, start the search again to refresh the results.
+
 ## Track an issue
 
 > Find open issues about export failures. Read the latest comments on #42 and link it to this thread.

@@ -17,6 +17,7 @@ use rune::{Key, KeyEvent, Latest, TextEdit, Tx};
 pub use crate::work_area_view::view;
 
 mod reopen;
+mod search;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ProjectSubView {
@@ -89,6 +90,7 @@ pub(crate) struct FolderPage {
 #[derive(Default)]
 struct ProjectLocalJobs {
     targets_job: Latest<(u64, Result<TargetsResponse, String>)>,
+    search_job: Latest<search::SearchResult>,
     files_job: Latest<FolderResult>,
     files_filter_job: Latest<FolderResult>,
     file_job: Latest<(u64, String, String, Result<Option<FileResponse>, String>)>,
@@ -105,6 +107,7 @@ struct ProjectLocalJobs {
 impl ProjectLocalJobs {
     fn set_waker(&self, wake: &rune::Waker) {
         self.targets_job.set_waker(wake.clone());
+        self.search_job.set_waker(wake.clone());
         self.files_job.set_waker(wake.clone());
         self.files_filter_job.set_waker(wake.clone());
         self.file_job.set_waker(wake.clone());
@@ -131,6 +134,7 @@ pub struct ProjectTab {
     pub targets_error: Option<String>,
     pub path: String,
     pub entries: std::rc::Rc<[FileEntry]>,
+    pub(crate) search: search::ProjectSearch,
     pub(crate) folder: FolderPage,
     pub(crate) file_filter: TextEdit,
     pub(crate) change_filter: TextEdit,
@@ -180,6 +184,7 @@ impl ProjectTab {
             extra: ProjectExtra::default(),
             pulls_only: false,
             local: ProjectLocalJobs {
+                search_job: Latest::default().debounce(std::time::Duration::from_millis(250)),
                 files_filter_job: Latest::default().debounce(std::time::Duration::from_millis(180)),
                 ..Default::default()
             },
@@ -191,6 +196,7 @@ impl ProjectTab {
             targets_error: None,
             path: String::new(),
             entries: Default::default(),
+            search: Default::default(),
             folder: Default::default(),
             file_filter: Default::default(),
             change_filter: Default::default(),
@@ -1324,7 +1330,7 @@ impl WorkAreaState {
             if !p.file_loading && p.local.last_file_read.is_none_or(|t| t.elapsed() >= REFRESH) {
                 self.request_file(id, &path, false);
             }
-        } else if !p.files_loading && p.local.last_files_read.is_none_or(|t| t.elapsed() >= REFRESH) {
+        } else if !p.search.open && !p.files_loading && p.local.last_files_read.is_none_or(|t| t.elapsed() >= REFRESH) {
             let path = p.path.clone();
             self.load_files(id, &path);
         }
@@ -1520,6 +1526,8 @@ impl WorkAreaState {
                 p.file_filter = Default::default();
                 p.folder = Default::default();
                 p.files_error = None;
+                p.local.search_job.cancel();
+                p.search = Default::default();
                 p.local.files_job.cancel();
                 p.local.files_filter_job.cancel();
                 p.change_filter = Default::default();
@@ -1662,6 +1670,11 @@ impl WorkAreaState {
                 _ => None,
             };
             if let Some(find) = find && find.open { find.open = false; return true; }
+            if p.view == ProjectSubView::Files && p.search.open {
+                let id = tab.id;
+                self.close_search(id);
+                return true;
+            }
         }
         if self.picker.is_some() {
             self.picker = None;
@@ -1672,6 +1685,13 @@ impl WorkAreaState {
 
     /// Handles keyboard shortcuts when Work area is open and the embedded Browser is NOT visible.
     pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.is_command('f') && ev.mods.shift && !ev.mods.alt && self.picker.is_none()
+            && let Some(tab) = self.active_tab()
+            && matches!(&tab.kind, WorkTabKind::Project(p) if !p.pulls_only)
+        {
+            self.search_project(tab.id, tx);
+            return true;
+        }
         if (ev.is_command('f') || ev.is_command('g')) && !ev.mods.shift && !ev.mods.alt {
             return self.find_code(ev.is_command('g'), tx);
         }
@@ -1729,6 +1749,8 @@ impl WorkAreaState {
         let id = tab.id;
         let (WorkTabKind::Project(p) | WorkTabKind::File(p)) = &mut tab.kind else { return false };
         let mut changed = false;
+        let (search_changed, hit) = p.poll_search(&self.client, visible && p.view == ProjectSubView::Files);
+        changed |= search_changed;
         let mut open_match = false;
         if !visible || p.view != ProjectSubView::Files {
             p.folder.open_on_arrival = false;
@@ -1934,7 +1956,8 @@ impl WorkAreaState {
             changed = true;
         }
         changed |= p.extra.document.poll();
-        if open_match { self.open_folder_match(id); }
+        if open_match && !p.search.open { self.open_folder_match(id); }
+        if let Some(index) = hit { self.open_hit(id, index, false); }
         if prefer_branch { self.set_changes_scope(id, ChangesScope::Branch); }
         if let Some(path) = first_changelog { self.select_changelog(id, &path); }
         changed
