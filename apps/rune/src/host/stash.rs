@@ -32,12 +32,40 @@ impl Prompt {
 }
 
 #[derive(Deserialize)]
-struct List { entries: Vec<Prompt> }
+struct List {
+    revision: Option<u64>,
+    // Only an omitted field means unchanged. Reject explicit null or malformed entries.
+    #[serde(default, deserialize_with = "entries")]
+    entries: Option<Vec<Prompt>>,
+}
+
+fn entries<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Vec<Prompt>>, D::Error> {
+    Vec::deserialize(decoder).map(Some)
+}
+
+pub(crate) enum Refresh {
+    Snapshot { revision: Option<u64>, entries: Vec<Prompt> },
+    Unchanged,
+}
+
+impl List {
+    fn refresh(self, known: Option<u64>) -> Result<Refresh, String> {
+        match self.entries {
+            Some(entries) => Ok(Refresh::Snapshot { revision: self.revision, entries }),
+            None if known.is_some() && known == self.revision => Ok(Refresh::Unchanged),
+            None => Err("The host returned an incomplete saved prompt list.".into()),
+        }
+    }
+}
 
 impl Host {
-    pub fn saved_prompts(&self) -> Result<Vec<Prompt>, String> {
-        let list: List = self.execute(self.client.get(self.origin.join("/api/prompt-stash").unwrap()))?;
-        Ok(list.entries)
+    pub fn saved_prompts(&self, known: Option<u64>) -> Result<Refresh, String> {
+        let mut request = self.client.get(self.origin.join("/api/prompt-stash").unwrap());
+        if let Some(revision) = known {
+            request = request.query(&[("revision", revision)]);
+        }
+        let list: List = self.execute(request)?;
+        list.refresh(known)
     }
 
     fn stash_request<T: serde::de::DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, String> {
@@ -104,4 +132,18 @@ impl Host {
         }
         Ok(restored)
     }
+}
+
+#[test]
+fn saved_prompt_refresh_requires_a_matching_revision_or_a_full_list() {
+    let read = |body: &str, known| serde_json::from_str::<List>(body).unwrap().refresh(known);
+    assert!(read(r#"{"revision":0}"#, None).is_err());
+    assert!(read("{}", None).is_err());
+    assert!(read(r#"{"revision":2}"#, Some(1)).is_err());
+    assert!(serde_json::from_str::<List>(r#"{"revision":1,"entries":null}"#).is_err());
+    assert!(matches!(read(r#"{"revision":0}"#, Some(0)), Ok(Refresh::Unchanged)));
+    assert!(matches!(read(r#"{"entries":[]}"#, Some(1)),
+        Ok(Refresh::Snapshot { revision: None, entries }) if entries.is_empty()));
+    assert!(matches!(read(r#"{"revision":1,"entries":[]}"#, Some(1)),
+        Ok(Refresh::Snapshot { revision: Some(1), entries }) if entries.is_empty()));
 }
