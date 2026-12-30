@@ -272,6 +272,8 @@ private struct RoutineDetail: View {
     let id: String
     @State private var editing = false
     @State private var confirmDelete = false
+    @State private var confirmRun = false
+    @State private var runVersion = ""
 
     var body: some View {
         Group {
@@ -297,6 +299,18 @@ private struct RoutineDetail: View {
                         }
                     }
                     .disabled(!canWrite || busy)
+                }
+                if let version = routine.runVersion, routine.schedule.type != "event", store.connection?.fullControl == true {
+                    Button("Run now", systemImage: "play") { runVersion = version; confirmRun = true }
+                        .disabled(busy || ["running", "pending", "unconfirmed"].contains(routine.lastRunStatus))
+                        .confirmationDialog("Run \(routine.title) once?", isPresented: $confirmRun, titleVisibility: .visible) {
+                            Button("Run now") {
+                                Task { await model.act(store, routine, ["action": "run", "runVersion": runVersion,
+                                                                        "clientRequestId": UUID().uuidString]) }
+                            }
+                        } message: {
+                            Text("This uses the saved instructions and leaves the schedule unchanged.")
+                        }
                 }
                 LabeledContent("Schedule", value: routine.schedule.cadence(timeZone: routine.timeZone))
                 LabeledContent(routine.projectId != nil ? "Project" : "Runs as", value: model.owner(routine))
@@ -692,6 +706,7 @@ private struct RoutineSchedule: Decodable, Sendable {
 private struct RoutineRecord: Decodable, Identifiable, Sendable {
     struct Target: Decodable, Sendable { let title: String? }
     let id: String
+    let runVersion: String?
     let title: String
     let prompt: String
     let timeZone: String

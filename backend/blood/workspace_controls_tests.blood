@@ -90,6 +90,16 @@ priv fn workspace_output_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, 
         wh_pause(deadline)
     }
     assert scalar(h.tx,"SELECT value->>'nextRunAt' FROM tot_routines WHERE id=?","run-demo","")?=="2099-12-01T11:00:00.000Z"
+    let catalog = wh_call(h,"routines","",200)?
+    let version = attr(catalog.get("routines")?.at(0)?,"runVersion")
+    assert version!=""
+    let manual = r#"{"action":"run","id":"run-demo","clientRequestId":"mobile-once","runVersion":"REV"}"#
+    let _ = wh_call(h,"routines",manual,409)?
+    let first_run = wh_call(h,"routines",manual.replace("REV",version),200)?
+    let repeated = wh_call(h,"routines",manual.replace("REV",version),200)?
+    assert attr(first_run,"runId")!="" && attr(first_run,"runId")==attr(repeated,"runId")
+    assert attr(first_run,"nextRunAt")=="2099-12-01T11:00:00.000Z"
+    assert scalar(h.tx,"SELECT count(*) FROM tot_routine_runs WHERE routine_id=?","run-demo","")?=="2"
 }
 
 test "workspace tools open independent conversations and route replies to the selected thread" {

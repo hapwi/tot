@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Check work, message Tot or a project, and start a saved routine from iPhone Shortcuts. Open reviews, terminals, routines and current work from the new Home Screen widget.
 - Respond to a running terminal from desktop or iPhone, including prompts and interrupts. Input follows the selected process and turns off while output is frozen.
 - Draft comments on either side of a pull request diff and post them together after checking the revision. A new push keeps your notes and blocks posting to outdated lines.
 - Search an entire checkout from Files with Ctrl+Shift+F, narrow by case, whole word or pattern, and jump directly to a matching line.

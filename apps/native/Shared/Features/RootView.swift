@@ -351,7 +351,7 @@ struct RootView: View {
             .accessibilityAction(.escape) { activityDrawer = nil }
         }
         .onOpenURL { url in
-            guard url.scheme == "tot", url.host == "project" else { return }
+            guard url.scheme == "tot", url.host == "project" || url.host == "work" else { return }
             activityLink = url
             openLiveActivity()
         }
@@ -468,6 +468,27 @@ struct RootView: View {
     private func openLiveActivity() {
         guard let url = activityLink, scenePhase == .active, store.phase == "Connected", !store.restoredSnapshot else { return }
         activityLink = nil
+        if url.host == "work" {
+            guard url.query == nil, url.fragment == nil, url.user == nil, url.port == nil else { return }
+            // Widget URLs can navigate only. They never send a message or execute work.
+            guard ["/active", "/review", "/terminals", "/routines", "/chat"].contains(url.path) else { return }
+            closeChannels()
+            showBrowser = false
+            section = nil
+            phoneChannel = nil
+            notificationWorker = nil
+            notificationRoutine = nil
+            notificationReply = nil
+            activityDrawer = nil
+            switch url.path {
+            case "/active": openInFlight()
+            case "/review": section = .review
+            case "/terminals": section = .terminals
+            case "/routines": section = .routines
+            default: break
+            }
+            return
+        }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
@@ -543,6 +564,7 @@ struct RootView: View {
             ThreadsView()
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
+        case .routines: NativeRoutines()
         case .limits: TokenUsageView()
         }
     }

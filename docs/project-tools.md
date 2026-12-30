@@ -81,6 +81,12 @@ Tot reads a bounded log tail for failed jobs or an exact check name. Common secr
 - Ask to unlink one pull request or remove links by their last known state. Links with unknown states survive a bulk removal. Unlinking never closes a pull request.
 - If a write loses its reply, retry the same request with the same `clientRequestId`. A stored receipt is returned without resending. When the outcome is uncertain, inspect the repository before asking for a new attempt.
 
+## Work from iPhone
+
+Add Developer controls on the Home Screen or an In flight or Terminals control on the Lock Screen. These open screens in the paired app. They do not store credentials or execute work. Project Live Activities continue to show individual project progress.
+
+Shortcuts can request a current status, send a message to Tot or a project, or run a saved routine. Authenticate on the phone and confirm the destination or routine before sending. For a manual run, use Run now on the routine or its shortcut. This requires full control and full access. It queues one occurrence with the saved instructions, including its original project or persona, without changing the schedule. Event routines require a real event. A changed routine or one with an unfinished run cannot be started by a stale shortcut request.
+
 ## Answer a terminal prompt
 
 Open Terminals and select Output on a running terminal. In full access, a full-control device can send one line, press Return or interrupt the process. On iPhone, Type enters text without Return. The extra keys include arrows, Escape, Tab and Backspace. Freeze suspends input until you resume live output.
