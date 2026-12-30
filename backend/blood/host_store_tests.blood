@@ -33,3 +33,29 @@ test "host upgrade keeps external references and respects future reader requirem
         assert first(tx,"SELECT value FROM settings WHERE key='worker-wake:y'",[],"")? == reference
     }
 }
+
+test "recover only the main persona chat after upgrade" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('tot-chat-project:env','Chat','/chat','[]','a','a')",[])?
+        save_setting(tx,"upgraded-from",r#"{"runtime":{"environmentId":"env"},"upgradedAt":"b"}"#)?
+        save_setting(tx,"act-as-thread:coach",std.json.encode("tot-persona:main"))?
+        save_setting(tx,"act-as-threads:coach",r#"["tot-persona:other","tot-persona:main"]"#)?
+        for thread in ["tot-persona:main","tot-persona:other"] {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?,'tot-chat-project:env','Coach','codex',
+                'approval-required','default',NULL,'a','a',NULL,NULL,'{}','codex')"#,[thread.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES(?1,?1,1,'codex','codex',
+                NULL,'completed','a','a',json_object('userMessageId','message:'||?1))"#,[thread.clone()])?
+        }
+        recover_persona_mains(tx)?
+        recover_persona_mains(tx)?
+        assert persona_conversation(tx,tx,"env","tot-chat-project:env","tot-persona:main")?
+        assert !marked(tx,"act-as-thread-project:tot-persona:other")?
+        assert first(tx,"SELECT count(*) FROM tot_project_chat",[],"")? == "1"
+    }
+}

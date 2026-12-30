@@ -201,6 +201,9 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     let parked = false
     let binding = ""
     if thread == "" {
+        if persona && marked(host,"act-as-thread:$bot")? {
+            return denied(409,"This persona already has a conversation. Reopen it and try again.")
+        }
         if !persona {
             let delivered = first(tx,"SELECT json_group_array(DISTINCT thread_id) FROM tot_project_chat WHERE environment_id=? AND bot_id=?",
                 [send.env.clone(),bot.clone()],"[]")?

@@ -3,9 +3,9 @@
 ## Unreleased
 
 - Removed the Chats section and group messaging on desktop and iPhone. Tot chat, personas and project conversations remain available.
-
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
 - The main desktop chat shows a larger animated orb above your chosen assistant name. Messages fade behind the orb and name as you scroll. Click the name to open settings. Replies from project bots and personas still show who sent them.
+- Restore unavailable main persona chats after upgrading Tot. Personas stay independent of projects and reuse their main conversation for direct messages, slash commands and routines.
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
 - The work area closes automatically when you close its last tab, including the last browser page.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
