@@ -22,6 +22,7 @@ priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbac
         // Re-read the live claim and the preparation result for every provider.
         plan = load_codex_start(Tx { db },claim)?
     }
+    start_project_status(db,claim,plan)?
     if plan.driver == "claudeAgent" {
         execute_claude(db,claim,plan,fallbacks,host_home,path_env,base_env)?
         return

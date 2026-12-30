@@ -1,0 +1,59 @@
+namespace tot
+
+test "project status goes to the lead before Main starts and a confirmed steer reaches only the next lead" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("project-status", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            let _ = bg_test_setup(tx,tx)?
+            for title in ["NFL Pick’em","pickem-host","nicolette-0002"] {
+                std.sys.Fs.make_dir_all("$dir/$title")?
+                assert register_project_folder(tx,db,"$dir/$title",title,"")? is .Ok(_)
+            }
+            refresh_projects(tx,tx,"env")?
+            let endpoint = "http://127.0.0.1:4317"
+            let initial = updates_test_post("/api/message",35u32,r#"{"id":"project-status-01","text":"what was the latest in the pickem app","orderedDelivery":true}"#,"")?
+            assert submit_chat(db,initial,endpoint,"instance",true)?.status==202
+            let .Some(job) = claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+            let plan = load_codex_start(tx,job)?
+            start_project_status(db,job,plan)?
+            start_project_status(db,job,plan)?
+            let receipt = status_result(tx,plan.message)?
+            assert receipt.starts_with("{")
+            assert scalar(tx,"SELECT title FROM projection_projects WHERE project_id=?->>'projectId'",receipt,"")?=="NFL Pick’em"
+            assert codex_files(tx,plan)?.prompt.contains("tot_thread_wait")
+            commit_codex_running(db,job,plan,"native")?
+            commit_codex_turn(db,job,plan,"native-turn")?
+            let args = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('projectId',?->>'projectId','brief','another wording')",receipt,"")?)?
+            assert handoff_project(tx,tx,plan,args)?==receipt
+            assert first(tx,r#"SELECT payload_json->>'$.context.totProjectContext' FROM orchestration_v2_projection_messages
+                WHERE thread_id GLOB 'tot-project-bot:*'"#,[],"")?.contains("recently merged PRs")
+            let next = updates_test_post("/api/message",35u32,r#"{"id":"project-status-02","text":"same with nico please","orderedDelivery":true,"afterMessageId":"project-status-01"}"#,"")?
+            assert submit_chat(db,next,endpoint,"instance",true)?.status==202
+            let started = CodexStarted { native_thread: "native", native_turn: "native-turn" }
+            let request = claim_steer(tx,plan,started,"rpc")?
+            assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="1"
+            let effect = scalar(tx,"SELECT ?->>'effect'",request,"")?
+            settle_provider_steer(tx,plan,effect,"succeeded","now")?
+            settle_provider_steer(tx,plan,effect,"succeeded","now")?
+            assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="2"
+            assert first(tx,r#"SELECT m.payload_json->>'text' FROM tot_project_inputs b JOIN projection_projects p USING(project_id)
+                JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+                WHERE p.title='nicolette-0002'"#,[],"")?=="same with nico please"
+            assert register_project_folder(tx,db,dir,"Nicolas","")? is .Ok(_)
+            refresh_projects(tx,tx,"env")?
+            assert status_project(tx,"nico")?==""
+            assert status_project(tx,"nicolette 0002")?!=""
+            assert status_project(tx,status_subject("don't ask the lead for the latest in pickem"))?==""
+            assert status_project(tx,status_subject("search our previous conversations for recent work in pickem"))?==""
+            assert status_subject("What's the current status of Pick’em?")=="pickem"
+            assert status_subject("what have we been working on in nico?")=="nico"
+            assert status_subject("work on pickem")==""
+            assert status_subject("give me an update on nico")=="nico"
+            assert status_subject("what did we work on recently in NFL Pick'em and any open PRs?")=="nfl pickem"
+        })?
+    }
+}

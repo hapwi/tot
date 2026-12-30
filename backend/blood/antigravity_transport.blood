@@ -1170,7 +1170,7 @@ priv fn antigravity_stream(
             if matched_steer_effect != "" {
                 let steer_status = if is_rpc_err { "failed" } else { "succeeded" }
                 transaction(db, true, |mut t: Tx| -> () {
-                    finish_steers(t, plan.thread, plan.run, matched_steer_effect, steer_status, worker_now(t)?)?
+                    settle_provider_steer(t, plan, matched_steer_effect, steer_status, worker_now(t)?)?
                 })?
                 if !is_rpc_err { mcp.streak = ToolStreak {} }
             }

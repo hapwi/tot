@@ -125,11 +125,12 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
         }
         brief = remaining
     }
-    if !assert_ordered_continuation(host,origin)? { return "This request is on hold." }
-    let chosen = stored_json(host,"chat-selected-project:$origin")?
-    if env=="" || (!chosen.is_null() && chosen.as_str()!=.Some(project.clone())) ||
-       main_project_root(host,tx,project)?=="" || !local_work_enabled(host)? {
-        return "Choose an available registered project on this host."
+    if !retry {
+        let routed = status_result(host,latest)?
+        if routed.starts_with("{") && attr(std.json.decode<std.json.Value>(routed)?,"projectId")!=project {
+            return "This update already went to a different project lead. Wait for its report."
+        }
+        if routed!="" { return routed }
     }
     // A retry sees the same range. Once the lead has the original, send only
     // the new instructions, without replaying an obsolete task.
@@ -138,23 +139,35 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
         [origin.clone(),project.clone(),latest.clone()],"")? }
     let input = handoff_input(tx,plan,original,after,turn)?
     if input=="" { return "Wait for the correction to reach this turn before handing it off." }
+    deliver_project_handoff(host,tx,plan,project,brief,env,origin,latest,input)?
+}
+
+fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, brief: str, env: str,
+    origin: str, latest: str, input: str) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !assert_ordered_continuation(host,origin)? { return "This request is on hold." }
+    let chosen = stored_json(host,"chat-selected-project:$origin")?
+    if env=="" || (!chosen.is_null() && chosen.as_str()!=.Some(project.clone())) ||
+       main_project_root(host,tx,project)?=="" || !local_work_enabled(host)? {
+        return "Choose an available registered project on this host."
+    }
     let ids: Vec<str> = [env.clone(),plan.message.clone(),project.clone(),latest.clone()]
     let source = "project-handoff:${digest(std.json.encode(ids))}"
-    let result = send_direct(host,tx,DirectSend { bot: bot_id(host,env,project)?, thread: "", text: input,
-        source: source.clone(), origin: origin.clone(), brief })?
+    let result = send_direct(host,tx,DirectSend { bot: bot_id(host,env,project)?, thread: "", text: input.clone(),
+        source: source.clone(), origin: origin.clone(), brief: brief.clone() })?
     if !result.starts_with("{") { return result }
     // The grant, project input and return address commit in one execution transaction.
     // Replaying an accepted input can repair host-side records after a crash.
     run_sql(tx,r#"INSERT INTO tot_project_handoffs(source_id,origin,input_id,lead_run)
         SELECT source_id,?,?,run_id FROM tot_project_inputs WHERE source_id=? ON CONFLICT(source_id) DO NOTHING"#,
-        [origin.clone(),latest,source.clone()])?
+        [origin.clone(),latest.clone(),source.clone()])?
     let receipt = first(tx,r#"SELECT json_object('status','accepted','projectId',b.project_id,
         'environmentId',b.environment_id,'threadId',b.thread_id,'runId',b.run_id,'messageId',b.message_id,
         'delivery',CASE WHEN EXISTS(SELECT 1 FROM tot_project_steers WHERE source_id=h.source_id) THEN 'steered'
           WHEN r.status='queued' THEN 'queued' ELSE 'started' END)
         FROM tot_project_handoffs h JOIN tot_project_inputs b USING(source_id) JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
         WHERE h.source_id=? AND h.origin=? AND b.environment_id=? AND b.project_id=?"#,
-        [source.clone(),origin.clone(),env,project],"")?
+        [source.clone(),origin.clone(),env.clone(),project.clone()],"")?
     if receipt=="" { fail DbError { code: 19 } }
     save_setting(host,"request-association:$source",std.json.encode(owner_id(host,origin)?))?
     bind_ordered_continuation(host,origin,origin)?
