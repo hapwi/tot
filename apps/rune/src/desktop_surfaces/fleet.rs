@@ -32,7 +32,7 @@ impl HostUpdateView {
         self.request.as_ref().filter(|r| matches!(r.phase.as_str(), "preparing" | "staging" | "prepared"))
     }
 
-    fn prepared_id(&self, target: &Target) -> Option<String> {
+    pub(super) fn prepared_id(&self, target: &Target) -> Option<String> {
         self.request.as_ref().filter(|r| self.instance_id == target.instance
             && target.matches_request(r) && r.phase == "prepared" && !r.id.is_empty())
             .map(|r| r.id.clone())
@@ -85,6 +85,22 @@ pub(super) struct Target {
 impl Target {
     pub(super) fn display_version(&self) -> String {
         self.snapshot.as_ref().map(HostSnapshotTarget::display_version).unwrap_or_else(|| self.version.clone())
+    }
+
+    pub(super) fn installed_on(&self, view: &HostUpdateView) -> bool {
+        self.instance == view.instance_id && self.installed_parts(view) == (true, true)
+    }
+
+    fn installed_parts(&self, view: &HostUpdateView) -> (bool, bool) {
+        let backend_matches = view.backend_version == self.version && self.snapshot.as_ref()
+            .is_none_or(|snapshot| view.backend_source_commit.as_ref() == Some(&snapshot.source_commit));
+        let app_matches = view.app_version.as_deref() == Some(self.version.as_str())
+            && match &self.snapshot {
+                Some(snapshot) => view.installed_channel.as_deref() == Some("latest")
+                    && view.source_commit.as_ref() == Some(&snapshot.source_commit) && view.sequence == Some(snapshot.sequence),
+                None => view.installed_channel.as_deref() != Some("latest"),
+            };
+        (backend_matches, app_matches)
     }
 
     fn matches_request(&self, request: &HostUpdateRequestState) -> bool {
@@ -378,7 +394,7 @@ pub(super) struct Fleet {
     next: f64,
     discovery: Latest<Result<UpdatesSnapshot, String>>,
     discover_at: Option<f64>,
-    offline_long: bool,
+    pub(super) offline_long: bool,
     pub disconnected_since: Option<f64>,
     #[cfg(test)]
     pub(super) coordinates_local_host_override: Option<bool>,
@@ -633,14 +649,7 @@ fn evaluate_host_view(
         ));
     }
 
-    let backend_matches = view.backend_version == target.version && target.snapshot.as_ref()
-        .is_none_or(|snapshot| view.backend_source_commit.as_ref() == Some(&snapshot.source_commit));
-    let app_matches = view.app_version.as_deref() == Some(target.version.as_str())
-        && match &target.snapshot {
-            Some(snapshot) => view.installed_channel.as_deref() == Some("latest")
-                && view.source_commit.as_ref() == Some(&snapshot.source_commit) && view.sequence == Some(snapshot.sequence),
-            None => view.installed_channel.as_deref() != Some("latest"),
-        };
+    let (backend_matches, app_matches) = target.installed_parts(view);
 
     if let Some(req) = &view.request {
         let same_req = expected_req_id.is_some_and(|id| !id.is_empty() && req.id == id);
@@ -1691,6 +1700,23 @@ impl DesktopSurfacesState {
         let Some(plan) = self.fleet.confirm.take() else {
             return;
         };
+        self.start_checked_plan(plan);
+    }
+
+    pub(super) fn install_host_update(&mut self, target: Target, receipt: Option<&str>) {
+        if self.update_check_pending() || self.update_controls_locked() { return; }
+        // Never turn a stale Install click into a fresh download or commit a replacement.
+        if !self.target_view(&target).is_some_and(|view| match receipt {
+            Some(id) => view.prepared_id(&target).as_deref() == Some(id),
+            None => !view.staging && view.preparation().is_none(),
+        }) {
+            self.fleet.feedback = Some(PLAN_CHANGED.into());
+            return;
+        }
+        self.start_checked_plan(Plan { hosts: vec![target], ..Default::default() });
+    }
+
+    fn start_checked_plan(&mut self, plan: Plan) {
         let current = self.update_plan();
         if self.update_controls_locked()
             || plan.count() == 0
@@ -2521,6 +2547,10 @@ impl DesktopSurfacesState {
         if let Some(result) = self.fleet.status_read.take() {
             match result {
                 Ok(view) => {
+                    if self.fleet.disconnected_since.is_some() {
+                        // Refresh linked computers as soon as their host is reachable again.
+                        self.fleet.next = now;
+                    }
                     self.apply_host_view_to_run(&view, now_ms);
                     self.updates_data
                         .get_or_insert_with(Default::default)
@@ -2556,6 +2586,8 @@ impl DesktopSurfacesState {
                     self.fleet.peers = peers;
                     self.fleet.peers_error = None;
                 }
+                // Linked reads use this same host. Its restart is already reported in the host row.
+                Err(e) if disconnected(&e) && self.host_reconnecting() && !self.fleet.offline_long => {}
                 Err(e) => {
                     self.fleet.peers_error = Some(
                         if e.contains("404") || e.contains("Not found") {
@@ -2738,11 +2770,6 @@ impl DesktopSurfacesState {
             }
         }
 
-        let run_wants_host = self.fleet.run.as_ref().is_some_and(|r| {
-            r.connected_host
-                .as_ref()
-                .is_some_and(|h| matches!(h.status, StepStatus::Running { .. }))
-        });
         let run_wants_peers = self.fleet.run.as_ref().is_some_and(|r| {
             r.peers
                 .iter()
@@ -2767,24 +2794,19 @@ impl DesktopSurfacesState {
                     .status_read
                     .request((), move |_| client.update_status());
             }
-            if (on_page || run_wants_peers || preparing_peers || self.fleet.sidebar_open) && !peer_dispatching {
+            let host_updating = self.host_reconnecting();
+            let peers_updating = self.fleet.peers.iter().any(|p| p.status.as_ref().is_some_and(HostUpdateView::updating));
+            if (on_page || run_wants_peers || preparing_peers || peers_updating || self.fleet.sidebar_open)
+                && !peer_dispatching && !(host_updating && self.fleet.disconnected_since.is_some())
+            {
                 self.read_peers();
             }
-            let active_any = run_active
-                || run_wants_host
-                || run_wants_peers
-                || self.host_reconnecting()
-                || self
-                    .fleet
-                    .peers
-                    .iter()
-                    .any(|p| p.status.as_ref().is_some_and(HostUpdateView::updating));
             self.fleet.next = now
-                + if run_wants_host || run_wants_peers || preparing_host || preparing_peers
+                + if host_updating || peers_updating || run_wants_peers || preparing_host || preparing_peers
                     || self.preparation_request_pending()
                 {
                     ACTIVE_POLL_SECS
-                } else if active_any || (on_page && self.fleet.host_read_error.is_some()) {
+                } else if run_active || (on_page && self.fleet.host_read_error.is_some()) {
                     4.
                 } else {
                     30.
