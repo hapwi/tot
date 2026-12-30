@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Main Tot retries follow-ups while the host is busy and asks project leads directly for updates. Completed deliveries from older versions no longer block new project handoffs.
+- Main Tot searches history faster and can accept follow-ups from connected devices while it searches. It asks project leads directly for updates. Completed deliveries from older versions no longer block new project handoffs.
 
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
 - The work area closes automatically when you close its last tab, including the last browser page.

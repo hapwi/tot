@@ -21,13 +21,17 @@ fn check_db(code: i32) fails { DbError } {
     if code != 0 { fail DbError { code } }
 }
 
-fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails E) -> T
+fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails E, wait_for_writer: bool=true) -> T
     needs { SQLite } fails { DbError, E } {
     let tx = Tx { db }
     // Host and execution operations in one request share a connection.
     // Only the outer scope may commit. A caught inner failure undoes just
     // its changes, including session data and notification counters.
     let nested = SQLite.in_transaction(db)
+    let writer = write && !nested
+    if writer && !SQLite.acquire_writer(wait_for_writer) { fail DbError { code: 5 } }
+    // Registered before rollback so the next writer only enters after cleanup.
+    defer { if writer { SQLite.release_writer() } }
     check_db(SQLite.exec(db, if nested { "SAVEPOINT tot_call" } else if write { "BEGIN IMMEDIATE" } else { "BEGIN" }))?
     let committed = false
     defer {

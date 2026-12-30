@@ -97,3 +97,60 @@ test "completed project deliveries stop blocking handoffs only with exact receip
         assert pending_project_delivery(tx,tx,bot,"env","p")?
     }
 }
+
+test "main recall and project listing can read while another connection owns the writer" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("chat-read", |dir: str| -> () {
+            let path = "$dir/tot.db"
+            let db = SQLite.open(path)
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            initialize(db)?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=0"))?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('scope','tot-chat:s','run',
+                'root',NULL,'binding','root',1,1,'now','{"cwd":"/chat"}')"#,[])?
+            sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
+            let plan = CodexStart { thread:"tot-chat:s",run:"run",message:"msg",instance:"codex",binding:"binding",
+                model:"offline",native:"native",cwd:"/chat",effort:"",mode:"approval-required",interaction:"default",text:"request" }
+            let started = CodexStarted { native_thread:"native",native_turn:"native-turn" }
+            run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+                SELECT 'prior',project_id,coordinator_id,request,prompt,'completed',thread_id,'old','then','then'
+                FROM work WHERE id='msg'"#,[])?
+            save_setting(tx,"provider-input:prior",r#"{"kind":"user","phase":"terminal","runId":"old"}"#)?
+            run_sql(tx,r#"INSERT INTO messages VALUES
+                ('visible','__workspace__','assistant','Latest project news','prior','then'),
+                ('hidden','__workspace__','assistant','Latest project secret note','prior','then')"#,[])?
+            save_setting(tx,"memory-forgotten:note",std.json.encode("Secret Note"))?
+            let writer = SQLite.open(path)
+            defer { let _ = SQLite.close(writer) }
+            let permit = std.sync.Channel.new<u8>(1)
+            defer std.sync.Channel.close_drain(move permit,|move _v: u8| {})
+            let _ = permit.try_send(1u8)
+            provide { SQLite.Serialized(permit) } {
+                transaction(writer,true,|mut outer: Tx| -> () {
+                    assert !SQLite.acquire_writer(false)
+                    transaction(outer.db,true,|mut nested: Tx| -> () {
+                        assert SQLite.in_transaction(nested.db)
+                    })?
+                    let recall = std.json.decode<std.json.Value>(r#"{"tool":"tot_recall","arguments":{"query":"latest project"}} "#)?
+                    let answer = accept_tool(db,plan,started,recall,.None)?
+                    assert answer.contains("Latest project news") && !answer.contains("secret note")
+                    let list = std.json.decode<std.json.Value>(r#"{"tool":"tot_projects","arguments":{}}"#)?
+                    assert accept_tool(db,plan,started,list,.None)?.contains("projects")
+                    let next = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-3","text":"more"}"#,"")?
+                    let reply = submit_chat(db,next,"http://127.0.0.1:4317","instance",true)?
+                    assert input_wait(tx,35,reply)==.Some("")
+                })?
+                let history = updates_test_req("GET /api/messages HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n","",36u32)?
+                let page = refreshed_chat_page(db,history,"http://127.0.0.1:4317","instance",0)?
+                assert page.status==200
+                let .Text(body) = page.body else { assert false; return }
+                assert body.contains("request")
+                assert SQLite.acquire_writer(false)
+                SQLite.release_writer()
+            }
+        })?
+    }
+}

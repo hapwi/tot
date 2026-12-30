@@ -249,8 +249,15 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
 priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
     needs { SQLite, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db,true,|mut host: Tx| -> str {
-        transaction(db,true,|mut tx: Tx| -> str {
+    // Keep authorization and lookup in one WAL snapshot, without reserving
+    // the writer for a history search or project inventory.
+    let tool = attr(params,"tool")
+    let args = member(params,"arguments")
+    let listing = tool=="tot_projects" && args.is_object() &&
+        (args.len()==0 || (args.len()==1 && attr(args,"action")=="list"))
+    let write = tool!="tot_recall" && !listing
+    transaction(db,write,|mut host: Tx| -> str {
+        transaction(db,write,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
             if direct_bot_thread(plan.thread) && stored_json(host,"persona-request-kind:${plan.thread}:${plan.message}")?.as_str() == .Some("room-peer") { return "" }
             if attr(params,"tool")=="tot_thread_wait" {
