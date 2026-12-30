@@ -408,6 +408,7 @@ priv fn independent_persona(d: str,o: str) needs { std.sys.Host }
     let history = enc(api(o,"agent?threadId=$lead&view=messages")?)
     assert history.contains("\"consultation\":{") && history.contains("\"from\":\"Demo\"")
     let messages = enc(api(o,"agent?threadId=$old&view=messages")?)
+    assert messages.contains("\"senderThreadId\":\"$lead\"")
     assert messages.contains("\"kind\":\"projectBot\"") && messages.contains("Draft a release note")
     let updated = person(o,"cook")?
     assert attr(updated,"threadId")==old && updated.get("threadIds")?.len()==1 && attr(updated,"preview").starts_with("Reply ")

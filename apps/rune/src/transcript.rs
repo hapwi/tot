@@ -21,7 +21,7 @@ pub struct Message {
     #[serde(skip)]
     pub(crate) worker_activity: Option<WorkerActivity>,
     created_by: Option<String>,
-    sender_thread_id: Option<String>,
+    pub(crate) sender_thread_id: Option<String>,
     sender_label: Option<String>,
     sender_identity: Option<SenderIdentity>,
     /// The host's message id; a sent message keeps the id the client chose for it.

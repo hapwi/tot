@@ -322,7 +322,9 @@ fn project_exchanges(s: &State, incoming: bool, message: &crate::transcript::Mes
         .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
     let mut body = col().key(format!("exchanges/{key}")).w_full().items_center().gap(4.);
     if s.page != Page::Main {
-        return body.child(summary.key(key).items_center().gap(6.).min_h(24.));
+        let bot = &exchanges[0];
+        let summary = summary.key(key).items_center().gap(6.).min_h(28.).px(7.);
+        return body.child(conversation_link(summary, bot_page(s, &bot.id), c));
     }
     body = body.child(handoff_toggle(s, key.clone(), summary, c));
     if !s.expanded_messages.contains(&key) { return body; }
@@ -374,6 +376,13 @@ fn bot_page(s: &State, id: &str) -> Option<Page> {
     Some(if bot.project { Page::Project(bot.id) } else { Page::Persona { id: bot.id, thread: None } })
 }
 
+fn conversation_link(row: El, target: Option<Page>, c: &Colors) -> El {
+    let Some(page) = target else { return row; };
+    row.role("button").cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .radius(6.).hover_fill(c.hover).help("Open conversation")
+        .on_press(move |s: &mut State| s.open(page.clone()))
+}
+
 fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, project: Option<&Channel>,
     entry: &str, width: f32, c: &Colors) -> El {
     use crate::transcript::SenderIdentity;
@@ -394,22 +403,24 @@ fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, p
             (mark(s, project, size, c), Some("Project")),
         _ => (glyph(&icons::PERSONAS, 13., c.muted), None),
     };
-    let mut heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
+    let heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
         .label(kind.map_or_else(|| format!("Message from {name}"), |kind| format!("Message from {name} · {kind}")))
         .child(label("Message from", META, c.muted))
         .child(avatar.key(format!("{entry}/sender-avatar")))
         .child(label(name, SECTION, c.secondary).min_w(0.).max_lines(1).key(format!("{entry}/sender")));
     let target = match message.sender_identity() {
         Some(SenderIdentity::Main { .. }) => Some(Page::Main),
-        Some(SenderIdentity::ProjectBot { id, .. } | SenderIdentity::Persona { id, .. }) =>
-            bot_page(s, id),
+        Some(SenderIdentity::ProjectBot { id, .. }) => {
+            if let Some(thread) = message.sender_thread_id.as_deref()
+                && s.project_thread(id, thread).is_some()
+                && s.catalog.project_bots.iter().any(|p| p.id == *id && p.thread_id.as_deref() != Some(thread)) {
+                Some(Page::ProjectThread { project: id.clone(), thread: thread.into() })
+            } else { bot_page(s, id) }
+        }
+        Some(SenderIdentity::Persona { id, .. }) => bot_page(s, id),
         _ => None,
     };
-    if let Some(page) = target {
-        heading = heading.role("button").cursor(Cursor::Pointer).focusable(true).press_on_return()
-            .on_press(move |s: &mut State| s.open(page.clone()));
-    }
-    heading
+    conversation_link(heading, target, c)
 }
 
 fn persona_row(

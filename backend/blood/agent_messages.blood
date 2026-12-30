@@ -109,6 +109,7 @@ fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str
           json_object('clientRequestId',client,
             'consultation',json((SELECT card FROM tot_consultation_cards x
               WHERE x.caller=?1 AND x.caller_run=page.run_id AND x.item=page.j->>'messageId')),
+            'senderThreadId',CASE WHEN client GLOB 'consult-*' AND j->>'createdBy'='agent' THEN j->>'senderThreadId' END,
             'senderIdentity',CASE WHEN client IS NOT NULL AND EXISTS(
                 SELECT 1 FROM tot_project_receipts h WHERE h.thread_id=?1 AND h.source_id=page.client)
                 THEN json_object('kind','main','name','Tot')

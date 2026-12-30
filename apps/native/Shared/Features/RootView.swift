@@ -233,6 +233,7 @@ struct RootView: View {
                     .navigationDestination(item: $phoneChannel) { channel in
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
                                          openChannels: openChannels, openTeam: openProjectTeam)
+                            .environment(\.openProjectChat, selectPhoneChannel)
                             .id(channel.conversationKey)
                             .navigationBarBackButtonHidden()
                     }

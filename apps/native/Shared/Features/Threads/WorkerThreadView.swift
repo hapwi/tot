@@ -29,6 +29,7 @@ private struct ThreadIssueLinks: View {
 /// Shared transcript for phone channels and workers. Only the enclosing channel view
 /// can send ordinary messages; worker controls here only resolve verified host requests.
 struct WorkerThreadView: View {
+    @Environment(\.openProjectChat) private var openChat
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
@@ -779,6 +780,40 @@ struct WorkerThreadView: View {
         }
     }
 
+    private func conversation(_ id: String, thread: String? = nil) -> TotStore.PhoneChannel? {
+        guard var project = store.phoneChannel(forProjectBot: id) else {
+            return store.phonePersonas.first { $0.id == id }
+        }
+        if let thread, store.phoneThread(for: project)?.threadId != thread {
+            project.projectThreadID = thread
+            guard store.phoneThread(for: project) != nil else { return nil }
+        }
+        return project
+    }
+
+    @ViewBuilder
+    private func conversationLink<Content: View>(_ target: TotStore.PhoneChannel?, @ViewBuilder content: () -> Content) -> some View {
+        if let target, let openChat {
+            Button { openChat(target) } label: { content() }
+                .buttonStyle(.plain)
+                .accessibilityHint("Open conversation")
+        } else {
+            content()
+        }
+    }
+
+    @ViewBuilder
+    private func senderHeader(_ item: WorkerTranscript.Item, _ sender: ResolvedMessageSender, size: CGFloat) -> some View {
+        let target: TotStore.PhoneChannel? = switch item.senderIdentity {
+        case .projectBot(let id, _): conversation(id, thread: item.senderThreadId)
+        case .persona(let id, _): conversation(id)
+        default: nil
+        }
+        conversationLink(target) {
+            MessageSenderHeader(sender: sender, avatarSize: size, identifier: "tot.sender.\(item.id)")
+        }
+    }
+
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -788,12 +823,13 @@ struct WorkerThreadView: View {
         if item.isSystem {
             EmptyView()
         } else if let exchange = item.consultation {
+            let target = conversation(exchange.id)
             VStack(spacing: 6) {
-                Text("Messaged \(exchange.name)")
+                conversationLink(target) { Text("Messaged \(exchange.name)") }
                 if exchange.reply != nil {
-                    Text("Message from \(exchange.name)")
+                    conversationLink(target) { Text("Message from \(exchange.name)") }
                 } else if ["completed", "failed", "cancelled", "interrupted"].contains(exchange.status) {
-                    Text("No reply from \(exchange.name)")
+                    conversationLink(target) { Text("No reply from \(exchange.name)") }
                 }
             }
             .font(.caption)
@@ -801,10 +837,10 @@ struct WorkerThreadView: View {
             .frame(maxWidth: .infinity)
         } else if item.isAgentHandoff, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let sender = store.resolvedSender(for: item, channel: channel, workerProjectId: agent?.projectId)
-            switch MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: channel != nil) {
+            switch MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: channel?.projectId != nil) {
             case .leading:
                 VStack(alignment: .leading, spacing: 8) {
-                    MessageSenderHeader(sender: sender, identifier: "tot.sender.\(item.id)")
+                    senderHeader(item, sender, size: 22)
                     AgentMessageInset(id: item.id) {
                         MessageAttachments(photos: displayedPhotos, published: true)
                         if !text.isEmpty { ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9)) }
@@ -818,7 +854,7 @@ struct WorkerThreadView: View {
             case .trailing:
                 let clamped = !expanded.contains(item.id)
                 VStack(alignment: .trailing, spacing: 6) {
-                    MessageSenderHeader(sender: sender, avatarSize: 18, identifier: "tot.sender.\(item.id)")
+                    senderHeader(item, sender, size: 18)
                     if !displayedPhotos.isEmpty {
                         MessageAttachments(photos: displayedPhotos, trailingImages: true).padding(.leading, 48)
                     }

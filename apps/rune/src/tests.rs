@@ -3414,6 +3414,12 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
                 assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
                 continue;
             }
+            if matches!(page, Page::Persona { .. }) {
+                assert!((heading.rect[0] + heading.rect[2] - left - width).abs() <= 1.);
+                let [x, _, w, _] = text_rect(body);
+                assert!((x + w + 14. - left - width).abs() <= 1.);
+                continue;
+            }
             assert!((heading.rect[0] - left).abs() <= 1., "{page:?} {id} sender should be leading, got {} instead of {left}", heading.rect[0]);
             let key = format!("entry/{id}/agent-inset");
             let inset = elements.iter().find(|el| el.key.as_deref() == Some(&key)).expect("agent body has an inset");
@@ -7811,6 +7817,21 @@ fn peer_project_exchanges_show_both_directions_in_the_callers_thread() {
     }
     assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(),
         Some("Draft a release note." | "The inbox now shows recent messages." | "Open persona"))));
+    press(&mut rt, "received/consult");
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Persona { id: "editor".into(), thread: None });
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = rt.state.page.clone();
+    s.catalog.project_bots[0].threads.push(serde_json::from_value(json!({"threadId":"release"})).unwrap());
+    s.messages = vec![serde_json::from_value::<transcript::ThreadItem>(json!({
+        "itemId":"question","type":"user_message","createdBy":"agent","text":"Draft a release note.",
+        "senderThreadId":"release","senderIdentity":{"kind":"projectBot","name":"Field Notes","id":"project"}
+    })).unwrap().present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    press(&mut rt, "entry/question/sender-heading");
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::ProjectThread { project: "project".into(), thread: "release".into() });
 }
 
 #[test]
