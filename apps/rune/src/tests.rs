@@ -5335,6 +5335,62 @@ fn send_reaches_the_host_while_background_reads_hold_every_shared_worker() {
 }
 
 #[test]
+fn windowed_chat_selection_stays_with_the_reply_across_row_rebuilds() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.transcript_windowed = Some(true);
+    let message = |i: usize| serde_json::from_value(json!({
+        "id": format!("selection-{i}"),
+        "role": if i % 2 == 0 { "user" } else { "assistant" },
+        "text": format!("Reply {i} keeps its selected text.")
+    })).unwrap();
+    s.messages = (0..120).map(message).collect();
+    let mut rt = Runtime::new(s, view, (1100., 735.), Env::new(true, 1.));
+    settle(&mut rt);
+
+    let body = "Reply 117 keeps its selected text.";
+    let row = "entry/selection-117";
+    let target = rt.elements().into_iter().find(|el| {
+        el.text.as_deref() == Some(body) && el.visible[3] > 1. && !el.exiting
+    }).unwrap();
+    let [x, y, _, h] = target.rect;
+    let y = y + h / 2.;
+    rt.pointer_move(x + 1., y);
+    rt.pointer_down(x + 1., y);
+    rt.frame(0.016);
+    rt.pointer_move(x + 94., y);
+    rt.frame(0.016);
+    rt.pointer_up(x + 94., y);
+    rt.frame(0.016);
+    let selected = rt.selected_text().expect("drag selects the reply");
+    assert!(selected.contains("117") && body.contains(&selected));
+    let check = |rt: &Runtime<State>| {
+        assert!(find(rt, row).is_some());
+        assert_eq!(rt.selected_text().as_deref(), Some(selected.as_str()));
+        assert!(rt.elements().iter().any(|el| !el.exiting && el.path == target.path
+            && el.text.as_deref() == Some(body) && el.selected.as_deref() == Some(selected.as_str())));
+    };
+    check(&rt);
+    rt.update(|s, _| { s.editor.insert("draft"); });
+    settle(&mut rt);
+    check(&rt);
+    rt.update(|s, _| s.messages.last_mut().unwrap().text.push_str(" More."));
+    rt.set_viewport((950., 735.), 1.);
+    settle(&mut rt);
+    check(&rt);
+    rt.update(|s, _| s.older_messages.push(message(120)));
+    settle(&mut rt);
+    check(&rt);
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 0.));
+    settle(&mut rt);
+    assert!(find(&rt, row).is_none());
+    assert_eq!(rt.selected_text().as_deref(), Some(selected.as_str()));
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 100_000.));
+    settle(&mut rt);
+    check(&rt);
+}
+
+#[test]
 fn long_chat_keeps_spaces_and_updates_the_transcript_while_typing() {
     const SENTENCE: &str = "Keep the reply on the right project and check the worker.";
     for n in [12, 120, 12, 120] {
