@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project changes opens faster for clean checkouts and includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
 - The main desktop chat shows a larger animated orb above your chosen assistant name. Messages fade behind the orb and name as you scroll. Click the name to open settings. Replies from project bots and personas still show who sent them.
 - Archive an idle plan from its expanded view. Completed and superseded requests no longer keep old plans above the composer.

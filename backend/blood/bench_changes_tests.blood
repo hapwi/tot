@@ -86,3 +86,40 @@ test "workbench changes cap patches, report binary files and isolate inventory f
         })?
     }
 }
+
+test "workbench changes include zero-line edits alongside other Git origins" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-origins", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            let source = std.sys.Fs.resolve("$dir/source")?
+            std.sys.Fs.create_dir_mode(source,448u32)?
+            assert checkout_git(source,["init","-q","-b","main"]).is_some()
+            let github = bench_fixture(dir)?
+            assert checkout_git(source,["remote","add","origin","https://source.tanstack.com/example/app.git"]).is_some()
+            assert checkout_git(github,["remote","add","origin","git@github.com:example/docs.git"]).is_some()
+            run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+                VALUES ('p','App',?1,'[]','now','now'),('q','Docs',?2,'[]','now','now')"#,[source.clone(),github.clone()])?
+            save_setting(tx,"discovery",first(tx,r#"SELECT json_object('environmentId','env','projects',
+                json_group_array(json_object('id',project_id,'workspaceRoot',workspace_root))) FROM projection_projects"#,[],"")?)?
+            std.sys.write_text("$source/.env","hidden")?
+            let .Text(clean) = bench_changed(tx,tx)?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->'items'",clean,"")? == "[]"
+            std.sys.write_text("$github/file","edit\n")?
+            std.sys.write_text("$source/new","new")?
+            let .Text(both) = bench_changed(tx,tx)?.body else { assert false; return }
+            assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.items[0].projectId'='p' AND ?1->>'$.items[0].additions'=0
+                AND ?1->>'$.items[1].projectId'='q' AND ?1->>'$.items[1].additions'=1"#,both,"")? == "1"
+            assert checkout_git(source,["add","new"]).is_some()
+            assert checkout_git(source,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"]).is_some()
+            std.sys.write_text("$source/new","edit\n")?
+            let .Text(tracked) = bench_changed(tx,tx)?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->>'$.items[0].additions'",tracked,"")? == "1"
+        })?
+    }
+}
