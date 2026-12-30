@@ -77,5 +77,6 @@ fn terminal_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
         return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
     }
     let rows = terminal_inventory(tx,env,control)?
-    http.Response.json(200,std.json.decode<std.json.Value>("{\"terminals\":$rows,\"canStop\":$control}")?)
+    let can_type = control && chat_access_mode(host)?=="full-access"
+    http.Response.json(200,std.json.decode<std.json.Value>("{\"terminals\":$rows,\"canStop\":$control,\"canInput\":$can_type}")?)
 }

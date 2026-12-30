@@ -11,6 +11,8 @@ pub(crate) const ICON_TERMINAL: rune::Icon = crate::hugeicons::TERMINAL;
 struct Inventory {
     terminals: Vec<Terminal>,
     can_stop: bool,
+    #[serde(default)]
+    can_input: bool,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -93,6 +95,8 @@ pub(crate) struct TerminalsMenu {
     output_checked: Option<Instant>,
     frozen: bool,
     filter: rune::TextEdit,
+    input: rune::TextEdit,
+    writing: Latest<(TerminalId, String, Result<(), String>)>,
     read_output: Latest<(TerminalId, Result<Option<TerminalOutput>, String>)>,
 }
 
@@ -115,6 +119,7 @@ impl TerminalsMenu {
         self.output = None;
         self.frozen = false;
         self.filter = Default::default();
+        self.input = Default::default();
         self.refresh_output(client, wake);
     }
 
@@ -180,6 +185,40 @@ impl TerminalsMenu {
             });
     }
 
+    fn can_type(&self) -> bool {
+        self.selected.as_ref().is_some_and(|id| {
+            id.run_ref.as_ref().is_some_and(|tag| !tag.is_empty())
+                && self.data.as_ref().is_some_and(|d| d.can_input && d.can_stop
+                    && d.running().any(|row| row.matches(id)))
+                && self.output.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|o| o.status == "running"))
+                && !self.frozen && self.busy.is_none()
+        })
+    }
+
+    fn send_input(&mut self, client: &WorkAreaClient, wake: Option<&rune::Waker>, key: Option<&'static str>) {
+        if !self.can_type() || self.writing.is_pending() { return; }
+        let Some(id) = self.selected.clone() else { return };
+        let value = key.unwrap_or(&self.input.text);
+        if value.is_empty() { return; }
+        if value.len() > 2048 || value.bytes().any(|byte| byte < 32 || byte == 127) {
+            self.error = Some("Send one line of up to 2,048 bytes without control characters.".into());
+            return;
+        }
+        let mut body = serde_json::json!(id);
+        body["value"] = value.into();
+        body["kind"] = if key.is_some() { "key" } else { "line" }.into();
+        body["clientRequestId"] = uuid::Uuid::new_v4().to_string().into();
+        if let Some(wake) = wake { self.writing.set_waker(wake.clone()); }
+        self.error = None;
+        let client = client.clone();
+        let sent = if key.is_some() { String::new() } else { value.to_owned() };
+        self.writing.request((id, sent, body), move |(id, sent, body)| {
+            let result = client.post_value::<serde_json::Value>("/api/terminals/input", &body)
+                .and_then(|v| if v["sent"] == true { Ok(()) } else { Err("Check terminal output before retrying.".into()) });
+            (id, sent, result)
+        });
+    }
+
     fn apply_inventory(&mut self, data: Inventory) -> bool {
         if self.data.is_none() { self.error = None; }
         if !data.can_stop || self.selected.as_ref().is_some_and(|id|
@@ -189,6 +228,7 @@ impl TerminalsMenu {
             self.read_output.cancel();
             self.frozen = false;
             self.filter = Default::default();
+            self.input = Default::default();
         }
         let changed = self.data.as_ref() != Some(&data);
         self.data = Some(data);
@@ -219,6 +259,17 @@ impl TerminalsMenu {
                     self.error = Some(error);
                 }
             }
+        }
+        if let Some((id, sent, result)) = self.writing.take()
+            && self.selected.as_ref() == Some(&id)
+        {
+            match result {
+                Ok(()) if self.input.text == sent => self.input = Default::default(),
+                Err(error) => self.error = Some(error),
+                _ => {}
+            }
+            if !self.frozen { self.refresh_output(client, wake); }
+            changed = true;
         }
         if let Some(result) = self.stop.take() {
             let stopped = self.busy.take();
@@ -400,6 +451,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                     rows = rows.child(output_controls(menu, value, c));
                 }
                 rows = rows.child(output(&id, menu.output.as_ref(), &menu.filter.text, c));
+                if menu.can_type() { rows = rows.child(input_controls(menu, c)); }
             }
         }
         if running == 0 && selected.is_none() && menu.error.is_none() {
@@ -445,6 +497,29 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                 .on_background_press(|s: &mut State| s.terminals_menu.open = false),
         )
         .child(card.instant_entrances())
+}
+
+fn input_controls(menu: &TerminalsMenu, c: &Colors) -> El {
+    let input = text_input(&menu.input, META).key("terminal-input").label("Send a line to the running terminal")
+        .placeholder("Terminal input", c.muted).help("Input may appear in the transcript. Use a private prompt for secrets.")
+        .color(c.text).fill(c.search).radius(6.).grow(1.).min_w(72.).h(28.).px(7.).py(5.)
+        .on_edit(|s: &mut State| &mut s.terminals_menu.input)
+        .on_input_key(|s: &mut State, event, tx| {
+            if event.key != rune::Key::Enter { return false; }
+            if !tx.key_repeat() { s.terminals_menu.send_input(s.work_area_state.client(), s.wake.as_ref(), None); }
+            true
+        });
+    let mut controls = row().w_full().items_center().flex_wrap().gap(4.).child(input);
+    for (key, title, value) in [
+        ("send", "Send", None), ("return", "Return", Some("enter")), ("interrupt", "Ctrl+C", Some("interrupt")),
+    ] {
+        controls = controls.child(button(title, 50., c).key(format!("terminal-{key}"))
+            .disabled(menu.writing.is_pending() || (value.is_none() && menu.input.text.is_empty()))
+            .press_on_return().on_press(move |s: &mut State| {
+                s.terminals_menu.send_input(s.work_area_state.client(), s.wake.as_ref(), value);
+            }));
+    }
+    controls
 }
 
 fn output_controls(menu: &TerminalsMenu, value: &TerminalOutput, c: &Colors) -> El {
@@ -544,7 +619,10 @@ mod tests {
             })),
             ..Default::default()
         };
-        assert!(menu.apply_inventory(Inventory { terminals: vec![next], can_stop: true }));
+        menu.input = rune::TextEdit::new("pending");
+        assert!(!menu.can_type());
+        assert!(menu.apply_inventory(Inventory { terminals: vec![next], can_stop: true, can_input: true }));
+        assert!(!menu.can_type() && menu.input.text.is_empty());
         assert!(menu.selected.is_none() && menu.output.is_none() && !menu.frozen);
         menu.request_stop(&WorkAreaClient::unconfigured(), None, previous);
         assert!(menu.busy.is_none());

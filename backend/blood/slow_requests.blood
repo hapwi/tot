@@ -36,7 +36,7 @@ fn slow_route(id: u32) -> bool {
         // History and sidebar reads can walk large imported stores. Keep
         // them off the listener so identity probes and live frames can proceed.
         20u32 | 36u32 | 42u32 | 45u32 | 50u32 | 56u32 | 59u32 => true,
-        33u32 | 34u32 | 52u32 | 72u32 | 73u32 | 75u32 | 78u32 | 79u32 | 110u32 | 111u32 | 112u32 | 143u32 | 156u32 | 157u32 | 158u32 | 159u32 | 164u32 | 165u32 | 169u32 | 170u32 | 171u32 | 173u32 => true,
+        33u32 | 34u32 | 52u32 | 72u32 | 73u32 | 75u32 | 78u32 | 392u32 | 79u32 | 110u32 | 111u32 | 112u32 | 143u32 | 156u32 | 157u32 | 158u32 | 159u32 | 164u32 | 165u32 | 169u32 | 170u32 | 171u32 | 173u32 => true,
         174u32 | 176u32 | 179u32 | 180u32 | 182u32 | 183u32 | 184u32 | 185u32 => true,
         390u32 | 380u32 | 381u32 | 383u32 | 351u32 | 352u32 | 353u32 | 354u32 | 370u32 | 371u32 | 372u32 | 374u32 => true,
         _ => (id>=114 && id<=122) || (id>=150 && id<=154)

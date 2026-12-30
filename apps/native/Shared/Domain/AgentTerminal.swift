@@ -13,6 +13,19 @@ struct AgentTerminal: Decodable, Identifiable, Sendable {
         return body
     }
 
+    func inputRequest(kind: String, value: String) -> [String: String]? {
+        guard active, let runRef, !runRef.isEmpty else { return nil }
+        if kind == "key" {
+            guard ["enter", "tab", "escape", "interrupt", "up", "down", "left", "right", "backspace"].contains(value)
+            else { return nil }
+        } else {
+            guard kind == "line" || kind == "text", !value.isEmpty, value.utf8.count <= 2_048,
+                  !value.utf8.contains(where: { $0 < 32 || $0 == 127 }) else { return nil }
+        }
+        return ["terminalId": terminalId, "threadId": threadId, "runRef": runRef,
+                "kind": kind, "value": value, "clientRequestId": UUID().uuidString]
+    }
+
     var outputPath: String? {
         var url = URLComponents()
         url.path = "/api/terminals"

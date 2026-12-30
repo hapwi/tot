@@ -81,6 +81,12 @@ Tot reads a bounded log tail for failed jobs or an exact check name. Common secr
 - Ask to unlink one pull request or remove links by their last known state. Links with unknown states survive a bulk removal. Unlinking never closes a pull request.
 - If a write loses its reply, retry the same request with the same `clientRequestId`. A stored receipt is returned without resending. When the outcome is uncertain, inspect the repository before asking for a new attempt.
 
+## Answer a terminal prompt
+
+Open Terminals and select Output on a running terminal. In full access, a full-control device can send one line, press Return or interrupt the process. On iPhone, Type enters text without Return. The extra keys include arrows, Escape, Tab and Backspace. Freeze suspends input until you resume live output.
+
+Each request names the current run. Restarting a terminal makes its previous controls invalid. Tot only holds pending keys in memory and never replays them after restart. A program can echo what you send into its visible transcript. Use private prompts for secrets.
+
 ## Work with a virtual device
 
 > List the available devices, open the Pixel on my desktop, and show me a screenshot of the sign-in screen. Leave it running when you close the viewer.

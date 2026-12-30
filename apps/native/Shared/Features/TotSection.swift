@@ -22,6 +22,7 @@ struct AgentTerminalsView: View {
     private struct Snapshot: Decodable, Sendable {
         let terminals: [AgentTerminal]
         let canStop: Bool
+        let canInput: Bool?
     }
 
     @Environment(TotStore.self) private var store
@@ -63,7 +64,7 @@ struct AgentTerminalsView: View {
         .navigationTitle("Terminals")
         .refreshable { await load() }
         .sheet(item: $inspecting) { terminal in
-            TerminalOutputView(terminal: terminal)
+            TerminalOutputView(terminal: terminal, canInput: snapshot?.canInput == true)
         }
         .task(id: store.connection?.instanceId) {
             inspecting = nil
@@ -136,6 +137,7 @@ struct AgentTerminalsView: View {
 
 private struct TerminalOutputView: View {
     let terminal: AgentTerminal
+    let canInput: Bool
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -144,6 +146,11 @@ private struct TerminalOutputView: View {
     @State private var error: String?
     @State private var query = ""
     @State private var frozen = false
+    @State private var input = ""
+    @State private var sending = false
+    @State private var inputError: String?
+    @State private var refresh = 0
+    @FocusState private var enteringInput: Bool
 
     var body: some View {
         NavigationStack {
@@ -178,12 +185,17 @@ private struct TerminalOutputView: View {
                     ProgressView("Loading output…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if canInput, terminal.runRef != nil, value?.status == "running", !frozen {
+                    inputBar
+                }
+            }
             .navigationTitle(terminal.name)
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Filter lines")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .task(id: frozen || phase != .active) {
+        .task(id: frozen || phase != .active ? -1 : refresh) {
             guard !frozen, phase == .active, let api = store.api, let path = terminal.outputPath else { return }
             while !Task.isCancelled {
                 do {
@@ -201,7 +213,60 @@ private struct TerminalOutputView: View {
                     if case TotError.http(403, _) = error { return }
                     if case TotError.http(404, _) = error { return }
                 }
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: enteringInput ? .milliseconds(600) : .seconds(5))
+            }
+        }
+    }
+
+    private var inputBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let inputError { Text(inputError).font(.caption).foregroundStyle(.red) }
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(TerminalKey.allCases, id: \.self) { key in
+                        Button(key.label) { submit("key", key.rawValue) }
+                            .buttonStyle(.bordered).accessibilityLabel(key.hint)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            HStack {
+                TextField("Terminal input", text: $input)
+                    .font(.system(.body, design: .monospaced))
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder).focused($enteringInput)
+                    .submitLabel(.send).onSubmit { submit("line", input) }
+                Button("Type") { submit("text", input) }.disabled(input.isEmpty)
+                    .accessibilityHint("Type without pressing Return")
+                Button("Send", systemImage: "return") { submit("line", input) }.labelStyle(.iconOnly)
+                    .disabled(input.isEmpty).accessibilityLabel("Send line and press Return")
+            }
+            Text("Input may appear in the transcript. Use the private prompt for secrets.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .disabled(sending || phase != .active)
+        .padding(.horizontal).padding(.vertical, 8).background(.bar)
+    }
+
+    private func submit(_ kind: String, _ text: String) {
+        guard !sending, phase == .active, !frozen, canInput, value?.status == "running", let api = store.api else { return }
+        guard let request = terminal.inputRequest(kind: kind, value: text) else {
+            inputError = "Send a single line of up to 2,048 bytes without control characters."
+            return
+        }
+        sending = true
+        inputError = nil
+        Task {
+            defer { sending = false }
+            do {
+                try await api.post("/api/terminals/input", request)
+                guard store.api === api else { return }
+                if kind != "key", input == text { input = "" }
+                try? await Task.sleep(for: .milliseconds(150))
+                refresh += 1
+            } catch {
+                guard store.api === api else { return }
+                inputError = error.localizedDescription
             }
         }
     }
@@ -211,4 +276,22 @@ private struct TerminalOutputView: View {
         if let code = value?.exitCode { return "Exit \(code)" }
         return (value?.status ?? terminal.status).capitalized
     }
+}
+
+private enum TerminalKey: String, CaseIterable {
+    case enter, tab, escape, interrupt, up, down, left, right, backspace
+    var label: String {
+        switch self {
+        case .enter: "Return"
+        case .tab: "Tab"
+        case .escape: "Esc"
+        case .interrupt: "Ctrl+C"
+        case .up: "↑"
+        case .down: "↓"
+        case .left: "←"
+        case .right: "→"
+        case .backspace: "⌫"
+        }
+    }
+    var hint: String { self == .interrupt ? "Interrupt process" : rawValue.capitalized }
 }

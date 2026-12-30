@@ -1,0 +1,138 @@
+namespace tot
+
+// A short-lived handoff to the owning PTY. Never store keystrokes in the
+// database, replay them after a restart, or pass them to an agent prompt.
+struct TerminalInput {
+    generation: str, request: str, fingerprint: str, text: str, expires: u64, state: str
+}
+struct TerminalInbox { entries: Vec<TerminalInput> }
+
+priv fn terminal_keys(kind: str, value: str) -> str {
+    if kind=="key" {
+        return match value {
+            "enter" => "\r", "tab" => "\t", "escape" => "\x1b", "interrupt" => "\x03",
+            "up" => "\x1b[A", "down" => "\x1b[B", "right" => "\x1b[C", "left" => "\x1b[D",
+            "backspace" => "\x7f", _ => ""
+        }
+    }
+    if (kind!="text" && kind!="line") || value=="" || value.len()>2048 { return "" }
+    for ch in std.bytes.of_str(value) { if ch<32 || ch==127 { return "" } }
+    if kind=="line" { "$value\r" } else { value.clone() }
+}
+
+priv fn queue_terminal_input(inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, generation: str,
+    request: str, text: str, now: u64) -> bool {
+    let fingerprint = digest("$generation\0$text")
+    std.sync.Shared.with_mutex(inbox,|mut box: TerminalInbox| -> bool {
+        let i = 0u64
+        while i<box.entries.len() {
+            if box.entries[i].expires<=now && box.entries[i].state=="queued" {
+                box.entries[i].state="failed"
+                box.entries[i].text=""
+            }
+            if box.entries[i].request==request { return box.entries[i].fingerprint==fingerprint }
+            if box.entries[i].generation==generation && (box.entries[i].state=="queued" || box.entries[i].state=="writing") {
+                return false
+            }
+            i+=1
+        }
+        if box.entries.len()>=128 {
+            for j in 0..box.entries.len() {
+                if box.entries[j].state=="sent" || box.entries[j].state=="failed" {
+                    let _ = try box.entries.remove(j)
+                    break
+                }
+            }
+        }
+        if box.entries.len()>=128 { return false }
+        box.entries.push(TerminalInput { generation:generation.clone(),request:request.clone(),fingerprint:fingerprint.clone(),
+            text:text.clone(),expires:now+1_500_000_000,state:"queued" })
+        true
+    })
+}
+
+priv fn terminal_input_reply(inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, request: str) -> http.Response
+    needs { std.sys.Clock } fails { std.json.Bad } {
+    let deadline = std.sys.Clock.now()+2_000_000_000
+    loop {
+        let state = std.sync.Shared.with_mutex(inbox,|mut box: TerminalInbox| -> str {
+            for entry in box.entries { if entry.request==request { return entry.state.clone() } }
+            "failed"
+        })
+        if state=="sent" { return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"sent":true}"#)?) }
+        if state=="failed" || std.sys.Clock.now()>=deadline || std.tasks.scope_cancelled() {
+            std.sync.Shared.with_mutex(inbox,|mut box: TerminalInbox| {
+                for i in 0..box.entries.len() {
+                    if box.entries[i].request==request && box.entries[i].state=="queued" {
+                        box.entries[i].state="failed"
+                        box.entries[i].text=""
+                    }
+                }
+            })
+            return denied(409,"Could not confirm terminal input. Check the output before sending again.")
+        }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+}
+
+priv fn forward_terminal_input(inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, generation: str,
+    mut child: pty.Pty, now: u64) needs { pty.PtySys, std.os.Libc } {
+    let text = std.sync.Shared.with_mutex(inbox,|mut box: TerminalInbox| -> str {
+        for i in 0..box.entries.len() {
+            if box.entries[i].generation!=generation || box.entries[i].state!="queued" { continue }
+            if box.entries[i].expires<=now {
+                box.entries[i].text=""
+                box.entries[i].state="failed"
+                return ""
+            }
+            box.entries[i].state="writing"
+            return std.mem.replace<str>(mut box.entries[i].text,"")
+        }
+        ""
+    })
+    if text=="" { return }
+    let bytes = std.bytes.of_str(text)
+    let sent = (try child.write_some(bytes.view_of()))==.Ok(bytes.len())
+    std.sync.Shared.with_mutex(inbox,|mut box: TerminalInbox| {
+        for i in 0..box.entries.len() {
+            if box.entries[i].generation==generation && box.entries[i].state=="writing" {
+                box.entries[i].state=if sent { "sent" } else { "failed" }
+            }
+        }
+    })
+}
+
+priv fn terminal_input(host: Tx, tx: Tx, req: http.Request, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if !terminal_control(host,request_hash(req))? || chat_access_mode(host)?!="full-access" {
+        return denied(403,"Terminal input requires full control and full access.")
+    }
+    let env = channel_environment(host,tx)?
+    if env=="" || query_arg(req,"environmentId",env)!=env { return denied(403,"Choose the local environment.") }
+    if req.body_bytes().len>16384 { return denied(413,"Send one line up to 2048 bytes.") }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Choose a terminal.") }
+    let data = doc.root()
+    let thread = field(data,"threadId")
+    let id = field(data,"terminalId")
+    let reference = field(data,"runRef")
+    let request = field(data,"clientRequestId")
+    let text = terminal_keys(field(data,"kind"),field(data,"value"))
+    if !valid_id(thread) || !valid_id(id) || !valid_id(reference) || !valid_id(request) || text=="" {
+        return denied(400,"Select an active run and send one key or a single line of text.")
+    }
+    let .Some(generation) = terminal_generation(tx,env,thread,id,reference)? else {
+        return denied(409,"This terminal closed or restarted. Check the current run.")
+    }
+    let row = scalar(tx,r#"SELECT json_object('main',source->>'main','cwd',cwd) FROM tot_terminals
+        WHERE generation=? AND status='running' AND json_valid(source)"#,generation,"")?
+    if row=="" { return denied(409,"Wait for the terminal to start or check if it has closed.") }
+    let main = scalar(tx,"SELECT ?->>'main'",row,"")?
+    let cwd = scalar(tx,"SELECT ?->>'cwd'",row,"")?
+    if main=="" || cwd=="" || terminal_directory(host,tx,env,main,thread)?!=cwd {
+        return denied(403,"This thread no longer controls the checkout.")
+    }
+    if !queue_terminal_input(inbox,generation,request,text,std.sys.Clock.now()) {
+        return denied(409,"Input is pending or this request has changed. Check the terminal.")
+    }
+    http.Response.empty(202)
+}
