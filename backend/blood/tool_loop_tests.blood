@@ -5,20 +5,20 @@ test "tool failures warn before stopping and let a changed call recover" {
     let a = wh_json(r#"{"action":"read","id":"a"}"#)?
     let b = wh_json(r#"{"id":"a","action":"read"}"#)?
     for i in 1u64..=6u64 {
-        check_tool_loop(mut streak,"tot_groups",if i%2==0 { a } else { b },i)?
-        let advice = tool_feedback(mut streak,"tot_groups","read",false,"missing",i)
+        check_tool_loop(mut streak,"tot_act_as",if i%2==0 { a } else { b },i)?
+        let advice = tool_feedback(mut streak,"tot_act_as","read",false,"missing",i)
         assert (advice!="") == (i>=3)
     }
-    let .Err(stop) = try check_tool_loop(mut streak,"tot_groups",a,7) else { std.r#test.fail_msg("allowed another failed call"); return }
+    let .Err(stop) = try check_tool_loop(mut streak,"tot_act_as",a,7) else { std.r#test.fail_msg("allowed another failed call"); return }
     assert stop.reason == FAILED_TOOL_STOP
     let paused = streak.clone()
-    check_tool_loop(mut paused,"tot_groups",a,61_000_000_007)?
+    check_tool_loop(mut paused,"tot_act_as",a,61_000_000_007)?
     assert paused.count==0
-    check_tool_loop(mut streak,"tot_groups",wh_json(r#"{"action":"read","id":"b"}"#)?,8)?
+    check_tool_loop(mut streak,"tot_act_as",wh_json(r#"{"action":"read","id":"b"}"#)?,8)?
     assert streak.count==0
     for i in 9u64..=39u64 {
-        check_tool_loop(mut streak,"tot_groups",a,i)?
-        let _ = tool_feedback(mut streak,"tot_groups","read",false,"page $i",i)
+        check_tool_loop(mut streak,"tot_act_as",a,i)?
+        let _ = tool_feedback(mut streak,"tot_act_as","read",false,"page $i",i)
         assert streak.count==1
     }
     check_tool_loop(mut streak,"tot_projects",a,40)?
@@ -50,15 +50,15 @@ test "unchanged reads are bounded but waits, writes and changing results stay us
 // attempting a seventh failure and then a fresh turn in the same conversation.
 fn loop_scenario(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
     fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
-    let bad = r#"{"tool":"tot_groups","arguments":{"action":"read","id":"missing"}}"#
+    let bad = r#"{"tool":"tot_act_as","arguments":{"action":"read","id":"missing"}}"#
     for recover in [false,true] {
         let calls: Vec<str> = []
         for _ in 0..5 { calls.push(bad.clone()) }
-        calls.push(if recover { r#"{"tool":"tot_groups","arguments":{"action":"list"}}"# } else { bad.clone() })
+        calls.push(if recover { r#"{"tool":"tot_act_as","arguments":{"action":"list"}}"# } else { bad.clone() })
         let call = with_member(wh_json(bad)?,"then",wh_json("[${std.text.join(calls,",")}]")?)
-        std.sys.write_text("${h.root}/turns.jsonl","{\"match\":\"Find my group\",\"reply\":\"Found the list.\",\"call\":$call}")?
+        std.sys.write_text("${h.root}/turns.jsonl","{\"match\":\"Find my persona\",\"reply\":\"Found the list.\",\"call\":$call}")?
         let id = "fixture-loop-message-$recover"
-        let _ = wh_call(h,"message","{\"id\":\"$id\",\"text\":\"Find my group\",\"clientBrowser\":\"none\"}",0)?
+        let _ = wh_call(h,"message","{\"id\":\"$id\",\"text\":\"Find my persona\",\"clientBrowser\":\"none\"}",0)?
         let until = wh_deadline()
         while scalar(h.host,"SELECT status FROM work WHERE id=? AND status IN ('completed','failed')",id,"")?=="" { wh_pause(until) }
         wh_idle(h)?

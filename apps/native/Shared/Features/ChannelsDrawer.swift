@@ -17,7 +17,6 @@ struct ChannelsDrawer: View {
     let openWorker: (WorkerReference) -> Void
     let usage: () -> Void
     let terminals: () -> Void
-    let chats: () -> Void
     let review: () -> Void
     let personas: () -> Void
     let settings: () -> Void
@@ -30,7 +29,6 @@ struct ChannelsDrawer: View {
     @AppStorage("channels.projectsExpanded") private var projectsExpanded = true
     @AppStorage("channels.runningExpanded") private var runningExpanded = true
     @AppStorage("channels.finishedExpanded") private var finishedExpanded = false
-    @State private var unreadChats = false
     @State private var query = ""
     @State private var matches: [MessageMatch] = []
     @State private var searched = ""
@@ -122,10 +120,6 @@ struct ChannelsDrawer: View {
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
-                if let api = store.api, RuneWorkspaceView.canOpen(api.record),
-                   let rooms = try? await PhoneRoom.list(api), store.api === api {
-                    unreadChats = rooms.contains { $0.unread(api) }
-                }
                 await store.refreshPhoneActivity()
                 try? await Task.sleep(for: .seconds(4))
             }
@@ -181,9 +175,6 @@ struct ChannelsDrawer: View {
                 Image(systemName: "person.2")
             }
             if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
-                destination("Chats", id: "chats", unread: unreadChats, action: chats) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                }
                 destination("Review", id: "review", action: review) {
                     Image(systemName: "checklist")
                 }
@@ -197,7 +188,7 @@ struct ChannelsDrawer: View {
         var tools = [("Tot chat", main), ("Personas", personas), ("Usage", usage),
                      ("Terminals", terminals), ("Settings", settings)]
         if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
-            tools += [("Chats", chats), ("Review", review)]
+            tools += [("Review", review)]
         }
         return tools
     }

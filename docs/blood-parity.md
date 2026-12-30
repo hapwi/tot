@@ -104,7 +104,7 @@ The following routes exist in both hosts. Blood handles them natively via its ow
 `/api/chat/pause`, `/api/chat/prepare`, `/api/chat/request-acknowledgement`, `/api/chat/resume`,
 `/api/chat/selection`, `/api/chat/setup`, `/api/coordinator/activity`, `/api/coordinator/answer`,
 `/api/coordinator/status`, `/api/desktop-updates`, `/api/device-access`, `/api/fleet`,
-`/api/groups`, `/api/hapstack/check`, `/api/host-app-update`, `/api/host-app-update-policy`,
+`/api/hapstack/check`, `/api/host-app-update`, `/api/host-app-update-policy`,
 `/api/host-app-update-stage`, `/api/host-links`, `/api/host-links/connect`,
 `/api/host-links/remove`, `/api/host-update-boundary`, `/api/in-flight`,
 `/api/instruction-history`, `/api/interrupt`, `/api/linked-host-updates`,

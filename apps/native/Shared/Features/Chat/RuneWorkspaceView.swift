@@ -21,7 +21,7 @@ struct RuneWorkspaceView: UIViewRepresentable {
     @Environment(\.displayScale) private var displayScale
     let connection: ConnectionRecord
     let visible: Bool
-    enum Page: UInt8 { case chats = 1, review = 2, providers = 3, apps = 4, devices = 5, projects = 6 }
+    enum Page: UInt8 { case review = 2, providers = 3, apps = 4, devices = 5, projects = 6 }
     let page: Page
     let openSection: @MainActor (TotSection) -> Void
     let openMain: @MainActor () -> Void

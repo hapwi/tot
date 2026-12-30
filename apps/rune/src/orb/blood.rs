@@ -18,7 +18,6 @@ struct Frame {
     rise: f32,
     floor: f32,
     icon: f32,
-    chats: f32,
     personas: f32,
     projects: f32,
 }
@@ -226,7 +225,6 @@ impl OrbController {
             scale,
             floor,
             icon: x + icon_inset - left,
-            chats: icon_y("open-groups"),
             personas: icon_y("open-personas"),
             projects: icon_y("open-projects"),
             ..Frame::default()
