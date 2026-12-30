@@ -40,6 +40,10 @@ test "Main selects project leads by ID and each status handoff carries only its 
             let pickem = std.json.decode<std.json.Value>(first(tx,args,["project-status-01","NFL Pick’em"],"")?)?
             assert main_tools(tx)?.contains("statusInputId")
             let call = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('tool','tot_project_handoff','arguments',json(?))",std.json.encode(pickem),"")?)?
+            // A saved standard tier can outlive the provider's tier selector.
+            let selection = r#"{"providerId":"codex","modelId":"first","options":{"serviceTier":"default"}}"#
+            assert codex_run_model(tx,"env",selection.replace("default","priority"))?==""
+            save_setting(tx,"preferences",scalar(tx,"SELECT json_object('projectBotModel',json(?))",selection,"")?)?
             let receipt = accept_tool(db,plan,started,call,.None)?
             assert receipt.starts_with("{") && receipt.contains("tot_thread_wait")
             let retry = std.json.decode<std.json.Value>(std.json.encode(pickem).replace("Give me","Report"))?

@@ -4,23 +4,34 @@ namespace tot
 // accepted runs keep their own selection across catalog and preference changes.
 // Supports Codex, Claude Agent, and OpenCode model option descriptors (select and boolean).
 fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } fails { DbError } {
+    // Fetch the catalog by key before expanding models. Joining settings to
+    // the option tables can exhaust the query budget on long-lived hosts.
+    let catalog = setting(host,"chat-catalog","{}")?
+    // A saved standard Codex tier is redundant when the model has no tier
+    // selector. Validate all explicit tiers and other options as usual.
     first(host,r#"WITH wanted AS (
         SELECT ?1->>'providerId' provider, ?1->>'modelId' model,
                CASE WHEN json_type(?1,'$.options')='object' THEN ?1->'options' ELSE '{}' END opts
-    ), matched AS (
+    ), candidate AS (
         SELECT p.value->>'instanceId' AS inst, m.value->>'slug' AS slug,
                coalesce(m.value->'$.capabilities.optionDescriptors','[]') AS descs,
-               wanted.opts AS opts
-        FROM wanted, settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?2
+               CASE WHEN coalesce(p.value->>'driver',p.value->>'instanceId')='codex'
+                    AND wanted.opts->>'serviceTier'='default'
+                    AND NOT EXISTS (SELECT 1 FROM json_each(m.value,'$.capabilities.optionDescriptors') d
+                                    WHERE d.value->>'id'='serviceTier')
+                    THEN json_remove(wanted.opts,'$.serviceTier') ELSE wanted.opts END AS opts
+        FROM wanted, json_each(?3,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE ?3->>'environmentId'=?2
           AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','grok','pi','antigravity')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
           AND p.value->>'instanceId'=wanted.provider AND m.value->>'slug'=wanted.model
           AND coalesce(json_type(?1,'$.options'),'object')='object'
-          AND NOT EXISTS (
-              SELECT 1 FROM json_each(wanted.opts) kv
+    ), matched AS (
+        SELECT * FROM candidate
+        WHERE NOT EXISTS (
+              SELECT 1 FROM json_each(candidate.opts) kv
               WHERE NOT EXISTS (
-                  SELECT 1 FROM json_each(coalesce(m.value->'$.capabilities.optionDescriptors','[]')) d
+                  SELECT 1 FROM json_each(candidate.descs) d
                   WHERE d.value->>'id'=kv.key AND (
                       (coalesce(d.value->>'type',d.value->>'kind')='boolean' AND kv.type IN ('true','false'))
                       OR (coalesce(d.value->>'type',d.value->>'kind','select')='select' AND kv.type='text' AND EXISTS (
@@ -47,7 +58,7 @@ fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } f
     SELECT json_patch(json_object('instanceId', inst, 'model', slug),
         CASE WHEN opts_arr='[]' THEN '{}' ELSE json_object('options', json(opts_arr)) END)
     FROM norm_opts"#,
-        [selection.clone(),env.clone()],"")?
+        [selection.clone(),env.clone(),catalog],"")?
 }
 
 fn public_model(host: Tx, model: str) -> str needs { SQLite } fails { DbError } {

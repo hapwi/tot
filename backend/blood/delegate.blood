@@ -492,7 +492,9 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
         }
         else { dispatch_tool(db,plan,started,params)? }
     } catch {
-        DbError { .. } => "Cannot confirm storage of this request. Retry with the same clientRequestId.",
+        DbError { code } => if req_tool=="tot_project_handoff" {
+            "Project handoff unconfirmed (database error $code). Retry once in this turn with the same arguments. Tot reuses the original request automatically."
+        } else { "Cannot confirm storage of this request. Retry with the same clientRequestId." },
         std.json.Bad { .. } => "Invalid worker dispatch data.",
         std.os.Errno { .. } => "Cannot allocate a worker identity."
     }
