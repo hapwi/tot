@@ -2,7 +2,7 @@ namespace tot
 
 const PROJECTS_TOOL: str = r#"{
     "name":"tot_projects",
-    "description":"List projects and current lead and thread activity with {}. Idle projects omit activity. Use the returned projectId with tot_project_handoff for repository questions and work. The lead already has its folder. When the user requests registration, use add for an existing absolute folder or create for a new project. Create without a path uses Tot's managed workspaces.",
+    "description":"List projects and current lead and thread activity with {}. Idle projects omit activity. Use the returned projectId with tot_project_handoff for project-specific updates, repository questions and work. The lead already has its folder. When the user requests registration, use add for an existing absolute folder or create for a new project. Create without a path uses Tot's managed workspaces.",
     "inputSchema":{"type":"object","additionalProperties":false,"properties":{
         "action":{"type":"string","enum":["list","add","create"]},
         "workspaceRoot":{"type":"string","description":"Absolute folder on the execution host. Required for add. For create specify a new folder under an existing parent only if the user chose a location."},

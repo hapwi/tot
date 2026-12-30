@@ -6,7 +6,7 @@ fn host_targets(group: str) -> Vec<str> fails { Failure } {
     let tests: Vec<str> = []
     let all = group=="host" || group=="local"
     if group=="workspace" || group=="milestone" || all {
-        for name in ["main_projects","project_management","project_handoff","project_access","agent_stream"] {
+        for name in ["main_projects","project_management","project_handoff","project_status","project_access","agent_stream"] {
             tests.push("${name}_tests.blood")
         }
     }

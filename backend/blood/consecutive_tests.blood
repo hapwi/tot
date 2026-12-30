@@ -1,12 +1,5 @@
 namespace tot
 
-priv layer ReleaseChatLock(blocker: u64): std.sys.Clock needs { SQLite } {
-    fn now() -> u64 { 0 }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) { assert SQLite.exec(blocker,"COMMIT")==0 }
-}
-
 test "ordered chat follow-ups survive a busy writer and retry exactly once" {
     provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("chat-busy", |dir: str| -> () {
@@ -29,11 +22,15 @@ test "ordered chat follow-ups survive a busy writer and retry exactly once" {
             let next = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-2","text":"who are you","orderedDelivery":true,"afterMessageId":"follow-up-message-1"}"#,"")?
             assert submit_chat(db,first_req,endpoint,"instance",true)?.status==202
             check_db(SQLite.exec(blocker,"BEGIN IMMEDIATE"))?
-            assert storage_contention(SQLite.exec(db,"BEGIN IMMEDIATE"))
-            provide { ReleaseChatLock(blocker) } {
-                assert submit_chat(db,next,endpoint,"instance",true)?.status==202
-            }
-            assert submit_chat(db,next,endpoint,"instance",true)?.status==202
+            let busy = submit_chat(db,next,endpoint,"instance",true)?
+            let pending: Vec<OrderedInput> = []
+            assert defer_input(tx,mut pending,http.ConnId { slot: 0,gen: 1 },mut next,busy,endpoint,b"")
+            let item = pending[0]
+            assert item.reason==.Storage && !SQLite.in_transaction(db)
+            assert input_wait(tx,35,submit_chat(db,item.req,endpoint,"instance",true)?)==.Some(.Storage)
+            check_db(SQLite.exec(blocker,"COMMIT"))?
+            assert submit_chat(db,item.req,endpoint,"instance",true)?.status==202
+            assert submit_chat(db,item.req,endpoint,"instance",true)?.status==202
             assert first(tx,"SELECT count(*) FROM tot_chat_steers WHERE run_id='run'",[],"")?=="2"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")?=="2"
         })?
@@ -73,5 +70,98 @@ test "early ordered chat follows the active provider turn in order without repla
         }
         assert claim_steer(tx,plan,started,"rpc")?==""
         assert scalar(tx,"SELECT count(*) FROM tot_confirmed_steers WHERE run_id=?",plan.run,"")?=="3"
+    }
+}
+
+test "completed project deliveries stop blocking handoffs only with exact receipts" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let message = pending_project_fixture(tx)?
+        let bot = bot_id(tx,"env","p")?
+        let entry = scalar(tx,r#"SELECT json_object('threadId','tot-project-bot:p','messageId',?,
+            'runId','lead','sourceMessageId','source','awaitingAcceptance',json('false'))"#,message,"")?
+        save_setting(tx,"act-as-pending:$bot","[$entry]")?
+        assert pending_project_delivery(tx,tx,bot,"env","p")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='lead'",[])?
+        assert !pending_project_delivery(tx,tx,bot,"env","p")?
+        assert pending_project_delivery(tx,tx,bot,"other","p")?
+        save_setting(tx,"act-as-pending:$bot","[$entry,{}]")?
+        assert pending_project_delivery(tx,tx,bot,"env","p")?
+        save_setting(tx,"act-as-pending:$bot","[$entry]")?
+        save_setting(tx,"act-as-delivered:source","{}")?
+        assert pending_project_delivery(tx,tx,bot,"env","p")?
+    }
+}
+
+test "main recall and project listing can read while another connection owns the writer" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("chat-read", |dir: str| -> () {
+            let path = "$dir/tot.db"
+            let db = SQLite.open(path)
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            initialize(db)?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=0"))?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('scope','tot-chat:s','run',
+                'root',NULL,'binding','root',1,1,'now','{"cwd":"/chat"}')"#,[])?
+            sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
+            let plan = CodexStart { thread:"tot-chat:s",run:"run",message:"msg",instance:"codex",binding:"binding",
+                model:"offline",native:"native",cwd:"/chat",effort:"",mode:"approval-required",interaction:"default",text:"request" }
+            let started = CodexStarted { native_thread:"native",native_turn:"native-turn" }
+            run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+                SELECT 'prior',project_id,coordinator_id,request,prompt,'completed',thread_id,'old','then','then'
+                FROM work WHERE id='msg'"#,[])?
+            save_setting(tx,"provider-input:prior",r#"{"kind":"user","phase":"terminal","runId":"old"}"#)?
+            run_sql(tx,r#"INSERT INTO messages VALUES
+                ('visible','__workspace__','assistant','Latest project news','prior','then'),
+                ('hidden','__workspace__','assistant','Latest project secret note','prior','then')"#,[])?
+            save_setting(tx,"memory-forgotten:note",std.json.encode("Secret Note"))?
+            let writer = SQLite.open(path)
+            defer { let _ = SQLite.close(writer) }
+            let permit = std.sync.Channel.new<u8>(1)
+            defer std.sync.Channel.close_drain(move permit,|move _v: u8| {})
+            let _ = permit.try_send(1u8)
+            provide { SQLite.Serialized(permit) } {
+                transaction(writer,true,|mut outer: Tx| -> () {
+                    assert !SQLite.acquire_writer(false)
+                    transaction(outer.db,true,|mut nested: Tx| -> () {
+                        assert SQLite.in_transaction(nested.db)
+                    })?
+                    let recall = std.json.decode<std.json.Value>(r#"{"tool":"tot_recall","arguments":{"query":"latest project"}} "#)?
+                    let answer = accept_tool(db,plan,started,recall,.None)?
+                    assert answer.contains("Latest project news") && !answer.contains("secret note")
+                    let list = std.json.decode<std.json.Value>(r#"{"tool":"tot_projects","arguments":{}}"#)?
+                    assert accept_tool(db,plan,started,list,.None)?.contains("projects")
+                    let next = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-3","text":"more"}"#,"")?
+                    let reply = submit_chat(db,next,"http://127.0.0.1:4317","instance",true)?
+                    assert input_wait(tx,35,reply)==.Some(.Writer)
+                    assert input_deadline(.Writer,0)>10000
+                    assert input_deadline(.Storage,0)==5000
+                    assert input_deadline(.Predecessor("previous"),0)==10000
+                })?
+                // A tie across the fast search boundary still returns the newest six.
+                run_sql(tx,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+                    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<70)
+                    SELECT 'tie-'||i,'__workspace__','assistant','Cranberry','prior',printf('%03d',i) FROM n"#,[])?
+                let query = std.json.decode<std.json.Value>(r#"{"query":"Cranberry"}"#)?
+                let result = std.json.decode<std.json.Value>(recall_tool(tx,plan,query)?)?
+                let matches = member(result,"earlierMessages")
+                assert matches.len()==6 && attr(matches.at(0)?,"at")=="070" && attr(matches.at(5)?,"at")=="065"
+                let history = updates_test_req("GET /api/messages HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n","",36u32)?
+                let page = refreshed_chat_page(db,history,"http://127.0.0.1:4317","instance",0)?
+                assert page.status==200
+                let .Text(body) = page.body else { assert false; return }
+                assert body.contains("request")
+                assert SQLite.acquire_writer(false)
+                SQLite.release_writer()
+            }
+        })?
     }
 }

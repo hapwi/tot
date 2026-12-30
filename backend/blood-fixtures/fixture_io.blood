@@ -1,5 +1,11 @@
 namespace fixture_io
 
+// Scripted peers dispatch on the message before Main's project directory.
+pub fn scenario_text(prompt: str) -> str {
+    let end = prompt.find("\n\n[Tot main chat, inputId ") ?? prompt.len()
+    prompt[0..end].clone()
+}
+
 // Discovery uses the plain app server. Conversation turns use Tot's
 // managed Hapstack catalog, without enabling a second, global plugin.
 pub fn check_codex_launch(args: [str], turn: bool) {

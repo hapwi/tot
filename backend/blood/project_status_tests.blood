@@ -1,0 +1,63 @@
+namespace tot
+
+test "Main selects project leads by ID and each status handoff carries only its confirmed input" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("project-status", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            let _ = bg_test_setup(tx,tx)?
+            for title in ["NFL Pick’em","pickem-host","nicolette-0002"] {
+                std.sys.Fs.make_dir_all("$dir/$title")?
+                assert register_project_folder(tx,db,"$dir/$title",title,"")? is .Ok(_)
+            }
+            refresh_projects(tx,tx,"env")?
+            let endpoint = "http://127.0.0.1:4317"
+            let initial = updates_test_post("/api/message",35u32,r#"{"id":"project-status-01","text":"what was the latest in the pickem app","orderedDelivery":true}"#,"")?
+            assert submit_chat(db,initial,endpoint,"instance",true)?.status==202
+            let .Some(job) = claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+            let plan = load_codex_start(tx,job)?
+            let prompt = codex_files(tx,plan)?.prompt
+            assert prompt.contains("NFL Pick’em") && prompt.contains("pickem-host") && prompt.contains("project-status-01")
+            assert !prompt.contains(dir) && !coordinator_instructions(plan.thread).contains("tot_thread_start")
+            assert coordinator_instructions("tot-project-bot:lead").contains("tot_thread_start")
+            assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="0"
+            commit_codex_running(db,job,plan,"native")?
+            commit_codex_turn(db,job,plan,"native-turn")?
+            let next = updates_test_post("/api/message",35u32,r#"{"id":"project-status-02","text":"y el otro equipo de Nico, ¿cómo va?","orderedDelivery":true,"afterMessageId":"project-status-01"}"#,"")?
+            assert submit_chat(db,next,endpoint,"instance",true)?.status==202
+            let started = CodexStarted { native_thread: "native", native_turn: "native-turn" }
+            let request = claim_steer(tx,plan,started,"rpc")?
+            assert request.contains("project-status-02") && request.contains("tot_project_handoff")
+            let args = r#"SELECT json_object('projectId',project_id,'brief','Give me the progress and pull requests.',
+                'statusInputId',?) FROM projection_projects WHERE title=?"#
+            let nico = std.json.decode<std.json.Value>(first(tx,args,["project-status-02","nicolette-0002"],"")?)?
+            assert !handoff_project(tx,tx,plan,nico)?.starts_with("{")
+            finish_steers(tx,plan.thread,plan.run,scalar(tx,"SELECT ?->>'effect'",request,"")?,"succeeded","now")?
+            assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="0"
+            let pickem = std.json.decode<std.json.Value>(first(tx,args,["project-status-01","NFL Pick’em"],"")?)?
+            assert main_tools(tx)?.contains("statusInputId")
+            let call = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('tool','tot_project_handoff','arguments',json(?))",std.json.encode(pickem),"")?)?
+            let receipt = accept_tool(db,plan,started,call,.None)?
+            assert receipt.starts_with("{") && receipt.contains("tot_thread_wait")
+            let retry = std.json.decode<std.json.Value>(std.json.encode(pickem).replace("Give me","Report"))?
+            assert handoff_project(tx,tx,plan,retry)?==receipt
+            assert handoff_project(tx,tx,plan,nico)?.starts_with("{")
+            let recall = std.json.decode<std.json.Value>(r#"{"tool":"tot_recall","arguments":{"query":"recent work"}}"#)?
+            assert accept_tool(db,plan,started,recall,.None)?.contains("project handoff")
+            let wait = thread_wait(tx,tx,plan,std.json.decode<std.json.Value>("{}")?)?
+            assert scalar(tx,"SELECT json_array_length(?,'$.threads')",wait,"")?=="2"
+            assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="2"
+            let messages = r#"SELECT m.payload_json->>'text' FROM tot_project_inputs b JOIN projection_projects p USING(project_id)
+                JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+                WHERE p.title=? AND instr(m.payload_json->>'$.context.totProjectContext','recently merged PRs')>0"#
+            assert scalar(tx,messages,"nicolette-0002","")?=="y el otro equipo de Nico, ¿cómo va?"
+            assert scalar(tx,messages,"NFL Pick’em","")?=="what was the latest in the pickem app"
+            assert scalar(tx,messages,"pickem-host","")?==""
+            let foreign = std.json.decode<std.json.Value>(first(tx,args,["unknown-message-id","pickem-host"],"")?)?
+            assert !handoff_project(tx,tx,plan,foreign)?.starts_with("{")
+        })?
+    }
+}

@@ -399,8 +399,12 @@ fn saving_report_case(mut h: HandoffHost)
     wh_idle(h)?
     let delivered: Vec<str> = []
     for event in wh_events(h,"turn")? {
-        let text = attr(event,"text")
-        if text == "Check the summary." || text == "Check the details." { delivered.push(text) }
+        let parts = attr(event,"text").split("\n\n[Tot main chat, inputId ")
+        if parts[0] == "Check the summary." || parts[0] == "Check the details." {
+            let id = if parts[0] == "Check the summary." { "after-report-0001" } else { "after-report-0002" }
+            assert parts.len()==2 && parts[1].starts_with("$id.")
+            delivered.push(parts[0].clone())
+        }
     }
     assert text_array(delivered)? == wh_json(r#"["Check the summary.","Check the details."]"#)?
 }
