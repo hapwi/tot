@@ -32,19 +32,26 @@ fn tool_summaries(tx: Tx, thread: str, raw: str) -> str needs { SQLite } fails {
     let secrets = activity_filter()?
     let private_path = file_filter()?
     let .Ok(search) = try regex.Matcher.compile(r#"^(/(usr/)?bin/)?(rg|bgrep) +(-[niSsFwlcHvN]{1,6} +)*[a-zA-Z0-9_./]+( +[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)*$"#,.{}) else { fail DbError { code: 20 } }
-    let rows = statement(tx,r#"SELECT p.key,coalesce(i.payload_json->>'input',''),i.payload_json,i.type
-        FROM json_each(?1,'$.items') p JOIN orchestration_v2_projection_turn_items i
-          ON i.turn_item_id=p.value->>'itemId' AND i.thread_id=?2 AND i.type IN ('command_execution','file_change')"#,
-        [raw.clone(),thread.clone()])?
-    defer { let _ = SQLite.finish(rows) }
+    // Look up each item by primary key. Joining the page to the table can scan
+    // the whole thread, which is slow or over the query limit in long threads.
+    let listed = statement(tx,r#"SELECT key,value->>'itemId' FROM json_each(?1,'$.items')
+        WHERE value->>'type' IN ('command_execution','file_change')"#,[raw.clone()])?
+    defer { let _ = SQLite.finish(listed) }
     let cards = std.json.object()
-    while next_row(rows)? {
-        if column(rows,3)? == "file_change" {
-            let card = file_summary(tx,column(rows,2)?,secrets,private_path)?
-            cards.push(column(rows,0)?,std.json.decode<std.json.Value>(card)?)
+    while next_row(listed)? {
+        let key = column(listed,0)?
+        // The unary plus keeps the thread check off the thread index.
+        let rows = statement(tx,r#"SELECT coalesce(payload_json->>'input',''),payload_json,type
+            FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?1 AND +thread_id=?2
+              AND type IN ('command_execution','file_change')"#,[column(listed,1)?,thread.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        if !next_row(rows)? { continue }
+        if column(rows,2)? == "file_change" {
+            let card = file_summary(tx,column(rows,1)?,secrets,private_path)?
+            cards.push(key,std.json.decode<std.json.Value>(card)?)
             continue
         }
-        let input = column(rows,1)?
+        let input = column(rows,0)?
         let hidden = input == "" || input.len()>65536 || regex.is_match(secrets,input)
         let title = if hidden { "Command" } else { command_title(input) }
         let simple = !hidden && regex.is_match(search,input)
@@ -59,8 +66,8 @@ fn tool_summaries(tx: Tx, thread: str, raw: str) -> str needs { SQLite } fails {
             'workerContext',json_object('command',json('true'),'inputHidden',json(?3),
               'outcome',CASE WHEN empty_search THEN 'no_matches' WHEN ?2->>'toolNonExecutionKind'='declined' THEN 'declined' END,
               'preview',CASE WHEN ?3='false' THEN substr(replace(trim(?2->>'input'),char(10),'; '),1,180) END)) FROM verdict"#,
-            [title,column(rows,2)?,"$hidden","$simple"],"")?
-        cards.push(column(rows,0)?,std.json.decode<std.json.Value>(card)?)
+            [title,column(rows,1)?,"$hidden","$simple"],"")?
+        cards.push(key,std.json.decode<std.json.Value>(card)?)
     }
     first(tx,r#"SELECT json_set(?1,'$.items',json_group_array(json_patch(value,coalesce(?2->('$."'||key||'"'),'{}')) ORDER BY key))
         FROM json_each(?1,'$.items')"#,[raw.clone(),std.json.encode(std.json.ObjectBuilder.finish(move cards))],"")?
