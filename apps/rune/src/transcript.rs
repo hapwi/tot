@@ -541,6 +541,13 @@ fn legacy_project_request(mut text: &str, truncated: bool) -> &str {
     text
 }
 
+pub(crate) struct Presentation<'a> {
+    pub speaker: &'a str,
+    pub body: &'a str,
+    pub sender: Option<&'a str>,
+    pub recipient: Option<String>,
+}
+
 impl Message {
     pub(crate) fn worker_order(&self) -> Option<(u64, &str)> {
         Some((self.worker_order?, self.id.as_deref()?))
@@ -603,31 +610,35 @@ impl Message {
             .then_some(project.name.trim())
     }
 
-    fn attributed_reply(&self) -> Option<(&str, &str)> {
-        if self.role != "assistant" { return None; }
-        let (id, body) = self.text.trim().strip_prefix("[[act-as:")?.split_once("]]")?;
+    fn attributed_reply(text: &str) -> Option<(&str, &str)> {
+        let (id, body) = text.strip_prefix("[[act-as:")?.split_once("]]")?;
         (!id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
             .then_some((id, body.trim_start()))
     }
 
     pub fn assistant_sender(&self) -> Option<&str> {
-        self.attributed_reply().map(|(id, _)| id)
+        if self.role != "assistant" { return None; }
+        Self::attributed_reply(self.text.trim()).map(|(id, _)| id)
     }
 
-    fn execution_note(&self) -> Option<(&str, Value)> {
-        if !self.is_own_message() { return None; }
-        let (visible, note) = self.text.trim().strip_suffix("</tot-act-as>")?.rsplit_once("\n\n<tot-act-as>")?;
+    fn execution_note(text: &str) -> Option<(&str, Value)> {
+        let (visible, note) = text.strip_suffix("</tot-act-as>")?.rsplit_once("\n\n<tot-act-as>")?;
         let data = serde_json::from_str::<Value>(note).ok()?;
         (data["invoke"].is_string() || data["available"].is_array() || data["create"] == true)
             .then_some((visible.trim_end(), data))
     }
 
+    fn invoked_id(note: &Value) -> Option<&str> {
+        note["invoke"].as_str().filter(|id| !id.is_empty())
+    }
+
     /// Attribution already recorded by the host, with its historical label as fallback.
     pub fn addressed_recipient(&self) -> Option<(String, Option<String>)> {
-        let (_, note) = self.execution_note()?;
-        let id = note["invoke"].as_str()?.to_owned();
+        if !self.is_own_message() { return None; }
+        let (_, note) = Self::execution_note(self.text.trim())?;
+        let id = Self::invoked_id(&note)?.to_owned();
         let name = note["name"].as_str().map(str::to_owned);
-        (!id.is_empty()).then_some((id, name))
+        Some((id, name))
     }
 
     pub fn presentation<'a>(
@@ -636,10 +647,24 @@ impl Message {
         assistant: &'a str,
         project: Option<&'a Channel>,
     ) -> Option<(&'a str, &'a str)> {
+        self.presentation_details(catalog, assistant, project).map(|p| (p.speaker, p.body))
+    }
+
+    /// Resolve attribution and the visible text together so the virtual row
+    /// pass needn't parse the same message again to group speakers and mentions.
+    pub(crate) fn presentation_details<'a>(
+        &'a self,
+        catalog: &'a Catalog,
+        assistant: &'a str,
+        project: Option<&'a Channel>,
+    ) -> Option<Presentation<'a>> {
         let mut body = self.text.trim();
+        let mut sender = None;
+        let mut recipient = None;
         let speaker = match self.role.as_str() {
             "assistant" => {
-                if let Some((id, rest)) = self.attributed_reply() {
+                if let Some((id, rest)) = Self::attributed_reply(body) {
+                    sender = Some(id);
                     body = rest;
                     catalog
                         .project_bots
@@ -666,7 +691,8 @@ impl Message {
             }
             "user" if self.scheduled_routine.is_some() => "Scheduled routine",
             "user" => {
-                if let Some((visible, _)) = self.execution_note() {
+                if let Some((visible, note)) = Self::execution_note(body) {
+                    recipient = Self::invoked_id(&note).map(str::to_owned);
                     body = visible;
                 }
                 "You"
@@ -674,6 +700,6 @@ impl Message {
             _ => return None,
         };
         // A message of attachments alone still shows, as its files.
-        (!body.is_empty() || !self.photos.is_empty()).then_some((speaker, body))
+        (!body.is_empty() || !self.photos.is_empty()).then_some(Presentation { speaker, body, sender, recipient })
     }
 }

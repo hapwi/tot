@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Desktop chat does less work when you type, resize the window, or receive replies in long conversations.
 - Project chats show a centered “Message from Tot” marker without repeating your message. Tot can finish the current turn and report back when the project replies.
 - A temporary database lock no longer stops chat. After a restart, Tot can receive a finished project report even if the original chat turn failed.
 - Fixed follow-up messages failing with database error 18 during active turns in long conversations.

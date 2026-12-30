@@ -61,13 +61,13 @@ impl Rows {
         self
     }
 
-    pub fn defer(&mut self, key: &str, index: usize, group: Group, participants: &Rc<Vec<(String, String)>>) -> bool {
-        let Some(rows) = &mut self.window else { return false };
-        rows.push(Slot {
-            key: key.to_owned(),
+    pub fn windowed(&self) -> bool { self.window.is_some() }
+
+    pub fn defer(&mut self, key: String, index: usize, group: Group, participants: &Rc<Vec<(String, String)>>) {
+        self.window.as_mut().expect("windowed transcript").push(Slot {
+            key,
             row: Row::History { index, group, participants: participants.clone() },
         });
-        true
     }
 
     pub fn finish(self, style: Style) -> El {

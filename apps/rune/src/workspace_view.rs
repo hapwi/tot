@@ -3868,7 +3868,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
-    let mut participants = std::rc::Rc::new(Vec::new());
+    let empty_participants = std::rc::Rc::new(Vec::new());
+    let mut participants = empty_participants.clone();
     let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
     // A verified merge can arrive before the next project refresh. Surface
     // the card at the receipt and keep standalone notices for unloaded PRs.
@@ -3953,12 +3954,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rendered_entries += 1;
             continue;
         }
-        let Some((speaker, body)) = message.presentation(&s.catalog, assistant, project) else {
+        let Some(crate::transcript::Presentation { speaker, body, sender: sender_id, recipient }) =
+            message.presentation_details(&s.catalog, assistant, project) else {
             continue;
         };
         let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
         let streaming = message.streaming || paced.is_some();
-        let attachment_only = message.role == "assistant" && message.text.trim().is_empty();
+        let attachment_only = !message.photos.is_empty() && message.role == "assistant" && message.text.trim().is_empty();
         let waiting_for_reply = attachment_only && (message.attachment_run_pending
             || message.thread_run().is_some_and(|run| revealing_runs.contains(&run)));
         let show_files = !message.photos.is_empty()
@@ -3981,20 +3983,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let mine = message.is_own_message();
         let from_main = project_chat && handoff && matches!(message.sender_identity(),
             Some(crate::transcript::SenderIdentity::Main { .. }));
-        let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
         if mine || !message.project_handoffs.is_empty() || handoff {
-            let participants = std::rc::Rc::make_mut(&mut participants);
-            participants.clear();
-            participants.extend(message.project_handoffs.iter().map(|bot| (bot.name.clone(), bot.id.clone())));
-            if let Some((id, _)) = message.addressed_recipient()
+            // Deferred rows retain the previous list. Share one empty list across
+            // ordinary turns instead of copying and clearing it for every prompt.
+            participants = empty_participants.clone();
+            if !message.project_handoffs.is_empty() {
+                std::rc::Rc::make_mut(&mut participants).extend(message.project_handoffs.iter()
+                    .map(|bot| (bot.name.clone(), bot.id.clone())));
+            }
+            if let Some(id) = recipient
                 && let Some(bot) = composer_commands::Recipient::lookup(&s.catalog, &id) {
-                participants.push((bot.name, bot.id));
+                std::rc::Rc::make_mut(&mut participants).push((bot.name, bot.id));
             }
             if let Some(crate::transcript::SenderIdentity::ProjectBot { id, name }
                 | crate::transcript::SenderIdentity::Persona { id, name }) = message.sender_identity() {
-                participants.push((name.clone(), id.clone()));
+                std::rc::Rc::make_mut(&mut participants).push((name.clone(), id.clone()));
             }
         }
         if !main && message.role == "assistant" && let Some(bot) = message.project_handoffs.first()
@@ -4045,7 +4050,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let verified_merges = if message.role == "assistant" {
             message.thread_run().and_then(|run| merged_pr_runs.get(&run)).map(Vec::as_slice).unwrap_or_default()
         } else { &[] };
-        let live_prs = if message.role == "assistant" && !streaming && pull_request_links::contains_pull_host(body) {
+        let has_pull_host = pull_request_links::contains_pull_host(body);
+        let live_prs = if message.role == "assistant" && !streaming && has_pull_host {
             chat_live_prs
         } else { Default::default() };
         if let Some(deployment) = &message.deployment {
@@ -4070,8 +4076,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Merged activity segments have their own ordering. Verified PR
         // decorations borrow this frame's lookup and must stay current.
         let indexable = (!in_worker || s.worker_log.segments.is_empty())
-            && verified_merges.is_empty() && !pull_request_links::contains_pull_host(body);
-        if !indexable || !transcript.defer(row_key, index, group, &participants) {
+            && verified_merges.is_empty() && !has_pull_host;
+        if indexable && transcript.windowed() {
+            transcript.defer(continuation.unwrap_or(entry), index, group, &participants);
+        } else {
             transcript = transcript.child(style.render(s, message, (project, speaker, body), group,
                 result_cards::ReplyKeys { entry: &entry, palette: &palette.id, verified_merges, live_prs,
                     participants: &participants }));
