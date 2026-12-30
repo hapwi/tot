@@ -405,7 +405,8 @@ mod tests {
         let [x, y, w, h] = find(&rt, "main-chat-orb").unwrap();
         let [left, top, width, _] = find(&rt, "main-chat-profile").unwrap();
         assert_eq!((w, h), (48., 48.));
-        assert!(top >= y + h && (left + width / 2. - x - w / 2.).abs() <= 1.);
+        assert_eq!(y + h - top, 5.);
+        assert!((left + width / 2. - x - w / 2.).abs() <= 1.);
         crate::tests::capture_surface(&mut rt, "main-chat-identity", 1220, 850);
         assert!(find(&rt, "entry/ordinary/sender").is_none());
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("main-chat-name")
