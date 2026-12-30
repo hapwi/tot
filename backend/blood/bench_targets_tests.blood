@@ -37,7 +37,7 @@ test "bench git isolates roots, resolves named bases and preserves bounded liter
 }
 
 test "workbench target list verifies Git worktrees and restricts managed workers" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { std.tasks.PoolTasks, SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-targets", |dir: str| -> () {
             let root = bench_fixture(dir)?
             let db = SQLite.open(":memory:")
@@ -76,7 +76,7 @@ test "workbench target list verifies Git worktrees and restricts managed workers
             let selected = bench_read_workspace(tx,tx,"p",id,"")?
             assert attr(std.json.decode<std.json.Value>(selected)?,"root")==linked
             std.sys.write_text("$linked/file","only here\n")?
-            let .Text(changes) = bench_changed(tx,tx)?.body else { assert false; return }
+            let .Text(changes) = bench_changed_page(tx,tx,"")?.body else { assert false; return }
             assert scalar(tx,"SELECT ?->>'$.items[0].target'",changes,"")?==id
             let .Text(diff) = change_get(tx,selected,"path=file")?.body else { assert false; return }
             assert diff.contains("+only here") && diff.contains(id)

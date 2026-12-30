@@ -188,8 +188,24 @@ fn bench_changes(host: Tx, req: http.Request, workspace: str) -> http.Response
     http.Response.json(200,std.json.decode<std.json.Value>(result)?)
 }
 
-fn bench_changed(host: Tx, tx: Tx) -> http.Response
-    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+priv struct BenchJob { root: str, entry: str }
+priv struct BenchTotals { adds: u64, dels: u64, truncated: bool, changed: bool }
+
+// Keep SQLite handles on the request thread. Workers only read local Git.
+priv fn bench_totals(job: BenchJob, filter: regex.Matcher) -> Option<BenchTotals> needs { std.sys.Process } {
+    let .Some(list) = change_list(job.root,"","",filter) ?? .None else { return .None }
+    let adds = 0u64
+    let dels = 0u64
+    for file in list.files {
+        adds += file.additions ?? 0
+        dels += file.deletions ?? 0
+    }
+    .Some(BenchTotals { adds, dels, truncated: list.truncated, changed: list.files.len()!=0 })
+}
+
+// An empty cursor preserves the single-response API for older clients.
+fn bench_changed_page(host: Tx, tx: Tx, cursor: str) -> http.Response
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
     let env = channel_environment(host,tx)?
     if env == "" || attr(stored_json(host,"discovery")?,"environmentId") != env {
         return denied(403,"Refresh the T3 connection before browsing project changes.")
@@ -199,48 +215,77 @@ fn bench_changed(host: Tx, tx: Tx) -> http.Response
     let items: Vec<std.json.Value> = Vec.new()
     let unavailable: Vec<std.json.Value> = Vec.new()
     let plain: Vec<std.json.Value> = Vec.new()
+    let jobs: Vec<BenchJob> = []
+    let start = 0u64
+    let offset = 0u64
     let scanned = 0u64
     let truncated = projects.len()>100
-    for i in 0..std.num.min(projects.len(),100u64) {
+    let limit = if cursor=="" { 200u64 } else if cursor=="start" { 4u64 } else { 16u64 }
+    let version = digest("$env\0${std.json.encode(projects)}")
+    let tree_version = ""
+    if cursor!="" && cursor!="start" {
+        let parts = cursor.split(":")
+        if parts.len()!=5 || parts[0]!=version { return denied(409,"Projects changed. Refresh to try again.") }
+        tree_version = parts[4].clone()
+        start = std.text.parse_u64(parts[1]) ?? 101
+        offset = std.text.parse_u64(parts[2]) ?? 101
+        scanned = std.text.parse_u64(parts[3]) ?? 101
+        if start>=projects.len() || start>=100 || offset>101 || scanned>100 { return denied(400,"Invalid changes cursor.") }
+    }
+    let next = ""
+    for i in start..std.num.min(projects.len(),100u64) {
+        if jobs.len()>=limit { next = "$version:$i:0:$scanned:-"; break }
         let item = projects[i]
         let project = std.json.encode(item.entry)
         let root = item.root
-        if bench_valid_primary(host,item.entry.id,root)? {
-            if !((try std.sys.Fs.lstat("$root/.git")) is .Ok(_)) {
-                plain.push(std.json.decode<std.json.Value>(project)?)
-                continue
+        if !bench_valid_primary(host,item.entry.id,root)? {
+            unavailable.push(bench_skipped(host,project)?)
+            continue
+        }
+        if !((try std.sys.Fs.lstat("$root/.git")) is .Ok(_)) {
+            plain.push(std.json.decode<std.json.Value>(project)?)
+            continue
+        }
+        if offset==0 { jobs.push(BenchJob { root: root.clone(), entry: project.clone() }) }
+        let trees = bench_trees(root)
+        if offset!=0 && tree_version!=digest(std.json.encode(trees.map { t => t.id.clone() })) {
+            return denied(409,"Worktrees changed. Refresh to try again.")
+        }
+        for j in 0..trees.len() {
+            if j+1<offset { continue }
+            if scanned>=100 { truncated = true; break }
+            if jobs.len()>=limit {
+                let stamp = digest(std.json.encode(trees.map { t => t.id.clone() }))
+                next = "$version:$i:${j+1}:$scanned:$stamp"
+                break
             }
-            let checkouts: Vec<BenchTree> = [BenchTree { root: root.clone(), id: "checkout", branch: "" }]
-            for tree in bench_trees(root) {
-                if scanned>=100 { truncated = true; break }
-                checkouts.push(tree.clone())
-                scanned += 1
-            }
-            for tree in checkouts {
-                let entry = if tree.id=="checkout" { project.clone() } else {
-                    first(host,"SELECT json_set(?,'$.target',?,'$.branch',?)",[project.clone(),tree.id.clone(),tree.branch.clone()],"")?
-                }
-                let .Some(list) = change_list(tree.root,"","",filter)? else {
-                    unavailable.push(bench_skipped(host,entry)?)
-                    continue
-                }
-                if list.files.len()==0 { continue }
-                let adds = 0u64
-                let dels = 0u64
-                for file in list.files {
-                    adds += file.additions ?? 0
-                    dels += file.deletions ?? 0
-                }
-                let result = first(host,"SELECT json_set(?,'$.additions',json(?),'$.deletions',json(?),'$.truncated',json(?))",
-                    [entry,"$adds","$dels",if list.truncated { "true" } else { "false" }],"")?
-                items.push(std.json.decode<std.json.Value>(result)?)
-            }
-        } else { unavailable.push(bench_skipped(host,project)?) }
+            let tree = trees[j]
+            let entry = first(host,"SELECT json_set(?,'$.target',?,'$.branch',?)",
+                [project.clone(),tree.id.clone(),tree.branch.clone()],"")?
+            jobs.push(BenchJob { root: tree.root.clone(), entry })
+            scanned += 1
+        }
+        if next!="" { break }
+        offset = 0
+    }
+    let pos = 0u64
+    while pos<jobs.len() {
+        let width = std.num.min(4u64,jobs.len()-pos)
+        let batch = std.tasks.run_workers(width,|lane| -> Option<BenchTotals> { bench_totals(jobs[pos+lane],filter) })
+        for totals in batch {
+            let entry = jobs[pos].entry.clone()
+            pos += 1
+            let .Some(t) = totals else { unavailable.push(bench_skipped(host,entry)?); continue }
+            if !t.changed { continue }
+            let result = first(host,"SELECT json_set(?,'$.additions',json(?),'$.deletions',json(?),'$.truncated',json(?))",
+                [entry,"${t.adds}","${t.dels}",if t.truncated { "true" } else { "false" }],"")?
+            items.push(std.json.decode<std.json.Value>(result)?)
+        }
     }
     if channel_environment(host,tx)? != env { return denied(403,"The project environment changed.") }
     let page = first(host,r#"SELECT json_object('items',json(?),'unavailable',json(?),'nonGit',json(?),
-        'truncated',json(?),'scope','working-tree')"#,
-        [std.json.encode(items),std.json.encode(unavailable),std.json.encode(plain),if truncated { "true" } else { "false" }],"")?
+        'truncated',json(?),'scope','working-tree','next',nullif(?,''))"#,
+        [std.json.encode(items),std.json.encode(unavailable),std.json.encode(plain),if truncated { "true" } else { "false" },next],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
 }
 

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Choose a linked Git worktree from the branch picker, or open its local edits directly from Project changes. Clean worktrees stay out of the changes menu.
-- Project changes opens faster for clean checkouts and includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
+- Project changes scans checkouts in parallel after chat loads, shows results as they arrive and refreshes cached rows when reopened. It includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
 - The main desktop chat shows a larger animated orb above your chosen assistant name. Messages fade behind the orb and name as you scroll. Click the name to open settings. Replies from project bots and personas still show who sent them.
 - Archive an idle plan from its expanded view. Completed and superseded requests no longer keep old plans above the composer.

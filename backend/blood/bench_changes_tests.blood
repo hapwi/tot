@@ -53,7 +53,7 @@ test "workbench changes isolate literal paths, hidden renames and branch ranges"
 }
 
 test "workbench changes cap patches, report binary files and isolate inventory failures" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { std.tasks.PoolTasks, SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-changed", |dir: str| -> () {
             let db = SQLite.open(":memory:")
             assert db != 0
@@ -77,18 +77,18 @@ test "workbench changes cap patches, report binary files and isolate inventory f
             std.sys.write_text("$root/file",large)?
             let .Text(page) = change_get(tx,workspace,"path=file")?.body else { assert false; return }
             assert scalar(tx,"SELECT 1 WHERE ?1->>'truncated'=1 AND length(?1->>'diff')=1048576",page,"")? == "1"
-            let .Text(all) = bench_changed(tx,tx)?.body else { assert false; return }
+            let .Text(all) = bench_changed_page(tx,tx,"")?.body else { assert false; return }
             assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.items')=1 AND ?1->>'$.items[0].projectId'='p'
                 AND ?1->>'$.items[0].additions'=1 AND ?1->>'$.items[0].deletions'=1
                 AND ?1->>'$.nonGit[0].projectId'='q' AND ?1->>'$.unavailable[0].projectId'='r'"#,all,"")? == "1"
             save_setting(tx,"discovery","{}")?
-            assert bench_changed(tx,tx)?.status == 403
+            assert bench_changed_page(tx,tx,"")?.status == 403
         })?
     }
 }
 
 test "workbench changes include zero-line edits alongside other Git origins" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { std.tasks.PoolTasks, SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-origins", |dir: str| -> () {
             let db = SQLite.open(":memory:")
             assert db != 0
@@ -108,18 +108,48 @@ test "workbench changes include zero-line edits alongside other Git origins" {
             save_setting(tx,"discovery",first(tx,r#"SELECT json_object('environmentId','env','projects',
                 json_group_array(json_object('id',project_id,'workspaceRoot',workspace_root))) FROM projection_projects"#,[],"")?)?
             std.sys.write_text("$source/.env","hidden")?
-            let .Text(clean) = bench_changed(tx,tx)?.body else { assert false; return }
+            let .Text(clean) = bench_changed_page(tx,tx,"")?.body else { assert false; return }
             assert scalar(tx,"SELECT ?->'items'",clean,"")? == "[]"
             std.sys.write_text("$github/file","edit\n")?
             std.sys.write_text("$source/new","new")?
-            let .Text(both) = bench_changed(tx,tx)?.body else { assert false; return }
+            let .Text(both) = bench_changed_page(tx,tx,"")?.body else { assert false; return }
             assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.items[0].projectId'='p' AND ?1->>'$.items[0].additions'=0
                 AND ?1->>'$.items[1].projectId'='q' AND ?1->>'$.items[1].additions'=1"#,both,"")? == "1"
             assert checkout_git(source,["add","new"]).is_some()
             assert checkout_git(source,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"]).is_some()
             std.sys.write_text("$source/new","edit\n")?
-            let .Text(tracked) = bench_changed(tx,tx)?.body else { assert false; return }
+            let .Text(tracked) = bench_changed_page(tx,tx,"")?.body else { assert false; return }
             assert scalar(tx,"SELECT ?->>'$.items[0].additions'",tracked,"")? == "1"
+        })?
+    }
+}
+
+test "workbench changes page through worktrees and reject shifted cursors" {
+    provide { std.tasks.PoolTasks, SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-inventory", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            let root = bench_fixture(dir)?
+            save_setting(tx,"discovery",scalar(tx,"SELECT json_object('environmentId','env','projects',json_array(json_object('id','p','workspaceRoot',?)))",root,"")?)?
+            run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[root.clone()])?
+            for i in 0..5 {
+                let path = "$root-$i"
+                assert checkout_git(root,["worktree","add","-qb","feature/$i",path.clone()]).is_some()
+                std.sys.write_text("$path/file","edit\n")?
+            }
+            let .Text(first) = bench_changed_page(tx,tx,"start")?.body else { assert false; return }
+            let cursor = attr(std.json.decode<std.json.Value>(first)?,"next")
+            assert cursor!="" && scalar(tx,"SELECT json_array_length(?,'$.items')",first,"")?=="3"
+            let .Text(last) = bench_changed_page(tx,tx,cursor)?.body else { assert false; return }
+            assert attr(std.json.decode<std.json.Value>(last)?,"next")==""
+            assert scalar(tx,"SELECT json_group_array(value->>'branch') FROM json_each(?,'$.items')",last,"")?==r#"["feature/3","feature/4"]"#
+            assert checkout_git(root,["worktree","remove","--force","$root-0"]).is_some()
+            assert bench_changed_page(tx,tx,cursor)?.status==409
         })?
     }
 }
