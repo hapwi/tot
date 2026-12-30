@@ -1,7 +1,6 @@
 pub(crate) mod add_project;
 pub(crate) mod project_palette;
 pub(crate) mod project_context;
-pub(crate) mod group_chat;
 pub(crate) mod review;
 mod settled_workers;
 pub(crate) mod insights;
@@ -905,7 +904,7 @@ fn rail_mark(icon: El) -> El {
 /// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
 /// its row may read as selected. Full-panel tools cover the conversation.
 fn conversation_shown_under_work_area(s: &State) -> bool {
-    !s.show_personas && !s.show_groups && !s.show_review && !s.surfaces.is_open()
+    !s.show_personas && !s.show_review && !s.surfaces.is_open()
 }
 
 fn transcript_rows_key(page: &Page) -> String {
@@ -1324,20 +1323,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
     let personas = if personas_selected && (!activity_rail || s.insights.home()) {
         rail_selected(personas.current(rune::Current::Page), c)
     } else { personas };
-    let foreground = if s.show_groups { c.text } else { c.secondary };
-    let mut chats = utility("open-groups", "Chats", c)
-        .min_h(row_h)
-        .on_press(State::open_groups)
-        .child(rail_mark(glyph(&crate::hugeicons::MESSAGE_SQUARE_TEXT, 16., foreground)))
-        .child(label("Chats", if s.show_groups { NAV } else { NAV_ITEM }, foreground).grow(1.));
-    if s.catalog.groups.iter().any(|g| !g.working.is_empty()) {
-        chats = chats.child(activity::working_glyph(&s.activity, 10., 11., "Working"));
-    }
-    if s.catalog.groups.iter().any(|g| group_chat::unread(s, g)) {
-        chats = chats.child(el().key("sidebar-unread/groups").size(6., 6.).radius(3.)
-            .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
-    }
-    let chats = if s.show_groups && (!activity_rail || s.insights.home()) { rail_selected(chats, c) } else { chats };
     if activity_rail && !s.insights.home() {
         nav = nav.child(insights::details(s, c, width));
     } else {
@@ -1504,11 +1489,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .child(projects)
         };
         nav = if activity_rail {
-            nav.child(chats).child(personas).child(header)
+            nav.child(personas).child(header)
                 .child(sidebar_activity(s, c, group).key("rail-activity").frame_motion(RAIL_MOTION))
 
         } else {
-            nav.child(primary.child(personas).child(chats)).child(header).child(group)
+            nav.child(primary.child(personas)).child(header).child(group)
         };
         if let Some(err) = &s.pins.error {
             nav = nav.child(project_pin::error_banner(
@@ -2085,7 +2070,8 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
     if s.embedded {
         panel = panel.child(row().w_full().px(12.).pt(4.).child(open_channels(c)));
     }
-    let header = group_chat::header(c).child(label("Personas", LABEL, c.text));
+    let header = row().w_full().min_h(52.).pr(12.).pl(12.).gap(8.).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft).child(label("Personas", LABEL, c.text));
     let create = directory_action("persona-new", "New persona", c).no_window_drag()
         .on_press(composer_commands::open_creator);
     if s.catalog.personas.is_empty() {
@@ -3266,14 +3252,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let work_beside = s.work_area && (bench_split || mini);
     let usage = s.surfaces.active() == Some(DesktopSurface::Usage) || s.surfaces.settings_over_usage;
-    if usage || s.show_personas || s.show_groups || s.show_review {
+    if usage || s.show_personas || s.show_review {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let left_pane = if usage {
             let compact = narrow || left_width < 680.;
             let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, 0.);
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_groups { group_chat::page(s, &c, left_width, pane_motion) }
-        else if s.show_review { review::page(s, &c, left_width) }
+        } else if s.show_review { review::page(s, &c, left_width) }
         else { persona_directory(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {

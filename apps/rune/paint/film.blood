@@ -7,7 +7,7 @@ namespace paint
 pub struct Frame {
     layer: u32, width: u32, height: u32, scale: f32,
     time: f32, spin: f32, swirl: f32, rise: f32,
-    floor: f32, icon: f32, chats: f32, personas: f32, projects: f32,
+    floor: f32, icon: f32, personas: f32, projects: f32,
 }
 
 fn sq(x: f32) -> f32 { x*x }

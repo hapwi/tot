@@ -103,7 +103,7 @@ fn pending_project_fixture(tx: Tx) -> str needs { SQLite } fails { DbError, std.
         if lead {
             let send = ProjectSend { env:"env",bot:bot.clone(),project:"p",title:"Project",root:"/p",
                 source:"source",message:message.clone(),raw:"{}",ids:"[]",device:"",text:"request",
-                identity:identity.clone(),session:"{}",after:"",reply:"",target:thread.clone(),addressed:false,origin:"",room:"",note:"" }
+                identity:identity.clone(),session:"{}",after:"",reply:"",target:thread.clone(),addressed:false,origin:"",note:"" }
             assert project_receipt(tx,tx,send,thread,false)?.status==200
         }
         assert pending_visible(tx,tx,thread,run)? == lead

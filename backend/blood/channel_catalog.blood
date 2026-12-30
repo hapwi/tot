@@ -135,13 +135,13 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
     let env = channel_environment(host,tx)?
     let snapshot=sidebar_snapshot(host,tx,env,state)?
     // Only omit finished workers when the desktop still has this exact
-    // inventory. Personas, groups and server time are read afresh.
+    // inventory. Personas and server time are read afresh.
     let inventory=if !startup && known==snapshot.revision { snapshot.compact.clone() } else { snapshot.inventory.clone() }
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',(SELECT id FROM messages WHERE rowid=?6->>0),'$.workerRevision',?7,
-        '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4),'$.groups',json(?5))"#,
-        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?),snapshot.positions.clone(),snapshot.revision.clone()],"")?
+        '$.latestReplyId',(SELECT id FROM messages WHERE rowid=?5->>0),'$.workerRevision',?6,
+        '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4))"#,
+        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),snapshot.positions.clone(),snapshot.revision.clone()],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }

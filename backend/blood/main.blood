@@ -73,7 +73,6 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
         b.add(.Post, "/api/act-as/photo-message", 139u32)?
         b.add(.Post, "/api/act-as", 140u32)?
         b.add(.Get, "/api/act-as/delivery", 141u32)?
-        b.add(.Post, "/api/groups", 142u32)?
         b.add(.Get, "/api/routines", 129u32)?
         b.add(.Post, "/api/routines", 130u32)?
         b.add(.Post, "/api/routines/webhook", 131u32)?
@@ -293,18 +292,10 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
                 })?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
-            if req.route_id()==134 || req.route_id()==135 || req.route_id()==140 || req.route_id()==141 || req.route_id()==142 {
-                // A room refresh also uses POST. Read a snapshot while bots
-                // are saving progress instead of competing for the writer.
-                let group = if req.route_id()==142 && (try std.json.Value.parse_bytes(req.body_bytes())) is .Ok(input) {
-                    input
-                } else { std.json.Value.Null }
-                let action = attr(group,"action")
-                let write = req.method()==.Post && action!="list" && action!="read"
-                let result = transaction(db,write,|mut host: Tx| -> http.Response {
+            if req.route_id()==134 || req.route_id()==135 || req.route_id()==140 || req.route_id()==141 {
+                let result = transaction(db,req.method()==.Post,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                     if req.route_id()==141 { return transaction(execution,false,|mut tx: Tx| -> http.Response { delivery_receipt(host,tx,req)? })? }
-                    if req.route_id()==142 { return transaction(execution,write,|mut tx: Tx| -> http.Response { groups_http(host,tx,req,group)? })? }
                     personas_http(host,req)?
                 })?
                 return result.with_header("Cache-Control",if req.route_id()==134 { "private, no-cache" } else { "private, no-store" }).with_header("X-Tot-Instance",instance)

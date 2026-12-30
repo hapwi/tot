@@ -36,7 +36,7 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
         ["$now_ms"],"")? != "" {
         return true
     }
-    if routine_work_pending(host,tx)? || relay_answers(host,tx,false)? || groups_ready(host,tx)? { return true }
+    if routine_work_pending(host,tx)? || relay_answers(host,tx,false)? { return true }
     if first(tx,"SELECT 1 FROM tot_project_handoffs WHERE report IS NULL LIMIT 1",[],"")?!="" &&
        ready_project_origins(host,tx,env,"[]","")?!="[]" { return true }
     if first(host,"SELECT 1 FROM work WHERE status='waiting_for_workers' LIMIT 1",[],"")? != "" {

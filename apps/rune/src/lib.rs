@@ -298,7 +298,6 @@ struct State {
     away_from_latest: bool,
     show_team: bool,
     project_context: workspace_view::project_context::Panel,
-    group_chat: workspace_view::group_chat::Panel,
     /// Paces streamed reply text on the conversation shown so it flows in steadily.
     stream_reveal: stream_reveal::StreamReveal,
     expanded_snoozed: HashSet<String>,
@@ -314,8 +313,6 @@ struct State {
     feed_menu: Option<(String, rune::PointerPress)>,
     show_flight_inspector: bool,
     show_personas: bool,
-    /// Chats (group rooms) own the main pane.
-    show_groups: bool,
     /// The review queue owns the main pane.
     show_review: bool,
     review: workspace_view::review::Panel,
@@ -875,7 +872,6 @@ impl State {
         }
         for (id, reply) in self.catalog.project_bots.iter().map(|p| (&p.id, &p.latest_reply_id))
             .chain(self.catalog.personas.iter().map(|p| (&p.id, &p.latest_reply_id)))
-            .chain(self.catalog.groups.iter().map(|g| (&g.id, &g.latest_reply_id)))
         {
             if let Some(reply) = reply {
                 baseline.entry(id.clone()).or_insert_with(|| reply.clone());
@@ -1438,7 +1434,6 @@ impl State {
         self.project_context.close();
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.show_groups = false;
         self.show_review = false;
         if in_mini_chat {
             self.work_area_state.mini_chat.open = true;
@@ -2008,9 +2003,6 @@ impl State {
         if self.show_personas {
             return persona_working;
         }
-        if self.show_groups {
-            return self.catalog.groups.iter().any(|g| g.routing || !g.working.is_empty());
-        }
         if self.show_review {
             return false;
         }
@@ -2130,18 +2122,12 @@ impl State {
         self.surfaces.close();
         self.show_review = true;
     }
-    pub(crate) fn open_groups(&mut self) {
-        self.leave_for_surface();
-        self.surfaces.close();
-        self.show_groups = true;
-    }
     fn leave_for_surface(&mut self) {
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.show_groups = false;
         self.show_review = false;
         self.show_team = false;
         self.pins.close_menu();
@@ -2254,9 +2240,6 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
-        } else if self.show_groups && self.group_chat.back() {
-        } else if self.show_groups {
-            self.show_groups = false;
         } else if self.show_review && self.review.back(self.narrow.get()) {
         } else if self.show_review {
             self.show_review = false;
@@ -2326,7 +2309,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas && !s.show_groups && !s.show_review
+        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas && !s.show_review
         && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
@@ -2371,11 +2354,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift {
         let from_persona_directory = s.show_personas;
-        let from_group = workspace_view::group_chat::back_origin(s);
         let handled = s.back();
-        if handled && let Some(origin) = from_group {
-            workspace_view::group_chat::restore_back_focus(s, origin, tx);
-        }
         if handled && !from_persona_directory && s.show_personas
             && let Page::Persona { id, .. } = &s.page {
             tx.focus_when_shown(format!("persona/{id}"), tx.by_keys());
@@ -2494,7 +2473,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= in_flight::poll(s, now);
     changed |= s.project_context.poll();
-    changed |= workspace_view::group_chat::poll(s, tx);
     changed |= workspace_view::review::poll(s);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
@@ -3295,15 +3273,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(next_wake);
     changed
 }
-/// Advances streamed text on the conversation or group chat on screen.
+/// Advances streamed text on the conversation on screen.
 fn poll_stream_reveal(s: &mut State, now: f64) -> (bool, Option<Duration>) {
     use stream_reveal::Part;
     let motion = s.surfaces.motion_enabled() && s.window_actions.visible;
-    if s.show_groups {
-        let scope = s.group_chat.room.as_ref().map(|room| format!("group/{room}"));
-        let parts = s.group_chat.reveal_parts();
-        return s.stream_reveal.poll(scope.as_deref(), parts, motion, now);
-    }
     let scope = workspace_view::conversation_shown(s).then(|| format!("{:?}", s.page));
     // Only the newest replies can still be arriving.
     let tail = s.messages.len().saturating_sub(6);
@@ -3413,7 +3386,6 @@ fn workspace(
         state.can_operate = can_operate;
         // Paired iPhone sheets enter the requested surface before the first frame.
         match state.phone_host.as_ref().map(|phone| phone.initial_page) {
-            Some(1) => state.open_groups(),
             Some(2) => state.open_review(),
             Some(page @ 3..=6) => {
                 use desktop_surfaces::{DesktopSurface, SettingsTab};
@@ -3525,7 +3497,6 @@ impl State {
             can_operate: false,
             show_team: false,
             project_context: Default::default(),
-            group_chat: Default::default(),
             stream_reveal: Default::default(),
             expanded_snoozed: HashSet::new(),
             expanded_settled: HashSet::new(),
@@ -3574,7 +3545,6 @@ impl State {
             feed_menu: None,
             show_flight_inspector: false,
             show_personas: false,
-            show_groups: false,
             show_review: false,
             review: Default::default(),
             desktop_navigation: false,

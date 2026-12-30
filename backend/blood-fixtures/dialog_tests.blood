@@ -2,8 +2,8 @@ namespace dialog
 
 // From a private fixture package, set TOT_TEST_HOST and TOT_TEST_STRICT_CODEX
 // to absolute executable paths. Run each filter separately to avoid contention.
-// blood test --dev dialog_tests.blood -k groups --timeout 150
-// Repeat for personas and routines.
+// blood test --dev dialog_tests.blood -k personas --timeout 150
+// Repeat for routines.
 // Linux tools used here include curl, Git, sqlite3 and GNU coreutils.
 
 priv fn required(key: str) -> str needs { std.sys.Env } fails { NotFound } {
@@ -148,59 +148,6 @@ priv fn tool(d: str,o: str,words: str,name: str,args: str,ok: bool=true) -> std.
 }
 
 
-priv fn group(o: str,action: str,fields: str="",status: str="200") -> std.json.Value needs { std.sys.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let more = if fields=="" { "" } else { ",$fields" }
-    api(o,"groups","{\"action\":\"$action\"$more}",status)?
-}
-priv fn post(o: str,id: str,text: str) -> std.json.Value needs { std.sys.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
-    let raw = q(text)
-    let n = std.sys.Clock.now()
-    group(o,"post","\"id\":\"$id\",\"text\":$raw,\"messageId\":\"group-post-0000000000000000$n\"")?.get("message")?
-}
-priv fn room(o: str,id: str) -> std.json.Value needs { std.sys.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    group(o,"read","\"id\":\"$id\"")?
-}
-// Refreshing a room while a bot saves progress must only need a read snapshot.
-priv fn read_while_writing(d: str,o: str,id: str) needs { std.sys.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
-    let writer = std.sys.spawn_io(cmd(["stdbuf","-oL","sqlite3","-batch","-bail","-cmd",".timeout 5000","tot.db"],"$d/host"),std.sys.SpawnOptions.piped())?
-    defer std.sys.IoChild.abort(move writer)
-    writer.write_all(std.bytes.of_str("BEGIN IMMEDIATE; SELECT 'locked';\n").view_of())?
-    assert receive(mut writer)?=="locked"
-    let verify = std.sys.run_bytes(cmd(["sqlite3","tot.db","BEGIN IMMEDIATE;ROLLBACK;"],"$d/host"),4096)?
-    assert verify.stderr.to_str()?.contains("locked")
-    assert attr(room(o,id)?.get("room")?,"id")==id
-    assert group(o,"list")?.get("groups")?.len()==1
-}
-priv fn settled(o: str,id: str,n: u64) -> std.json.Value needs { std.sys.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
-    let until = std.sys.Clock.now()+20000000000
-    loop {
-        let page = room(o,id)?
-        let messages = page.get("messages")?
-        if page.get("room")?.get("working")?.len()==0 && messages.len()>=n {
-            assert messages.len()==n
-            return messages
-        }
-        assert std.sys.Clock.now()<until
-        pause()
-    }
-}
-priv fn who(m: std.json.Value) -> str fails { NotFound } {
-    let a = m.get("author")?
-    if attr(a,"id")=="" { attr(a,"kind") } else { attr(a,"id") }
-}
-priv fn replies(d: str,a: str,b: str,c: str="",e: str="") needs { std.sys.Host }
-    fails { std.sys.IoError } {
-    let first = q(a)
-    let second = q(b)
-    let third = q(c)
-    let fourth = q(e)
-    std.sys.write_text("$d/replies.json","[[$first,$second],[$third,$fourth]]")?
-}
 priv fn photo(d: str) needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed } {
     std.sys.write_text("$d/image",PNG)?
@@ -213,147 +160,6 @@ priv fn project(d: str,o: str) -> std.json.Value needs { std.sys.Host }
     assert attr(p,"name")=="Demo"
     p
 }
-test "offline groups" {
-    provide { std.sys.Host, std.mem.Arena } {
-        std.r#test.with_temp_dir("groups", |d: str| -> () {
-            setup(d)?
-            let id = ""
-            let team = ""
-            for phase in 0..2 {
-                let child = start(d)?
-                defer std.sys.IoChild.abort(move child)
-                let o = receive(mut child)?
-                if phase==0 {
-                    select(o)?
-                    let _ = api(o,"act-as","{\"action\":\"save\",\"id\":\"coach\",\"name\":\"Coach Kim\",\"instructions\":\"You are Coach Kim.\"}")?
-                    let _ = api(o,"act-as","{\"action\":\"save\",\"id\":\"cook\",\"name\":\"Cook\",\"instructions\":\"You are Cook.\"}")?
-                    let demo = attr(project(d,o)?,"id")
-                    let long = "x".repeat(501)
-                    for bad in ["","\"memberIds\":[]","\"memberIds\":[\"tot\"]","\"memberIds\":[\"nobody\",\"coach\"]","\"memberIds\":[\"coach\"],\"goal\":\"$long\"","\"memberIds\":[\"coach\"],\"projectBotId\":\"cook\""] {
-                        assert attr(group(o,"create",bad,"400")?,"error")!=""
-                    }
-                    assert group(o,"list")?.get("groups")?.len()==0
-                    assert attr(group(o,"nope","","400")?,"error")!="" && attr(group(o,"read","\"id\":\"gone\"","400")?,"error")!=""
-                    let made = group(o,"create","\"memberIds\":[\"coach\",\"cook\",\"tot\"],\"goal\":\"Eat well\"")?
-                    id = attr(made,"id")
-                    assert attr(made,"name")=="Coach Kim, Cook, Tot" && attr(made,"goal")=="Eat well"
-                    read_while_writing(d,o,id)?
-                    assert attr(group(o,"update","\"id\":\"$id\",\"name\":\"Kitchen\"")?,"name")=="Kitchen"
-                    let first = post(o,id,"@Coach Kim what should I eat?")?
-                    let mid = attr(first,"id")
-                    assert enc(first.get("addressed")?)=="[\"coach\"]"
-                    assert group(o,"post","\"id\":\"$id\",\"text\":\"@Coach Kim what should I eat?\",\"messageId\":\"$mid\"")?.get("message")?==first
-                    assert attr(group(o,"post","\"id\":\"$id\",\"text\":\"other\",\"messageId\":\"$mid\"","400")?,"error").contains("different post")
-                    let answer = settled(o,id,2)?.at(1)?
-                    assert who(answer)?=="coach" && attr(answer,"replyToId")==mid && attr(answer,"requestId")==mid
-                    let prompt = attr(last(d)?,"text")
-                    assert prompt.starts_with("User · Kitchen\n@Coach Kim what should I eat?") && prompt.contains("Peers: @Cook, @Tot") && prompt.contains("Shared goal")
-                    let coach = attr(last(d)?,"thread")
-                    let page = api(o,"act-as")?
-                    let person = page.get("personas")?.at(0)?
-                    assert attr(person,"id")=="coach" && person.get("threads")?.len()==0 && person.get("threadId")?==.Null
-                    let view = page.get("groups")?.at(0)?
-                    assert attr(view,"latestReplyId")==attr(answer,"id") && attr(view.get("latest")?,"author")=="Coach Kim" && view.get("working")?.len()==0
-                    assert enc(post(o,id,"Why?")?.get("addressed")?)=="[\"coach\"]"
-                    let _ = settled(o,id,4)?
-                    assert attr(last(d)?,"thread")==coach && enc(last(d)?.get("count")?)=="2"
-                    for text in ["thanks!","@Cook don't reply"] {
-                        let m = post(o,id,text)?
-                        assert !(try m.get("addressed")).is_ok()
-                    }
-                    let _ = settled(o,id,6)?
-                    replies(d,"· Kitchen\n@Coach Kim plan","@Cook can you add a recipe?","Coach Kim · Kitchen","@Coach Kim here is soup.")?
-                    let ask = post(o,id,"@Coach Kim plan dinner")?
-                    let chain = settled(o,id,9)?
-                    assert who(chain.at(6)?)?=="owner" && who(chain.at(7)?)?=="coach" && who(chain.at(8)?)?=="cook"
-                    assert enc(chain.at(7)?.get("addressed")?)=="[\"cook\"]" && !(try chain.at(8)?.get("addressed")).is_ok()
-                    assert attr(chain.at(8)?,"requestId")==attr(ask,"id") && enc(chain.at(8)?.get("hop")?)=="1"
-                    assert attr(last(d)?,"text").contains("A teammate is asking") && attr(last(d)?,"text").contains("Original user post")
-                    replies(d,"· Kitchen\n@Coach Kim again","@Cook please help?","Coach Kim · Kitchen","TOOL::{\"tool\":\"tot_routine\",\"arguments\":{\"action\":\"list\"}}")?
-                    let _ = post(o,id,"@Coach Kim again")?
-                    let _ = settled(o,id,12)?
-                    assert !bit(last(d,"tool")?,"ok")?
-                    replies(d,"· Kitchen\n@Coach Kim choose","@owner which one? @Cook knows.")?
-                    let _ = post(o,id,"@Coach Kim choose")?
-                    let owner = settled(o,id,14)?.at(13)?
-                    assert bit(owner,"mentionsOwner")? && !(try owner.get("addressed")).is_ok()
-                    for retry in ["Sorry, yes.","pass"] {
-                        replies(d,"· Kitchen\n@Cook hm","(pass)","Answer the user's last group",retry)?
-                        let _ = post(o,id,"@Cook hm")?
-                        let n = if retry=="pass" { 18u64 } else { 16u64 }
-                        let reply = attr(settled(o,id,n)?.at(n-1)?,"text")
-                        if n==16 { assert reply==retry } else { assert reply.contains("couldn't reply: no answer") }
-                    }
-                    let before = events(d)?.len()
-                    replies(d,"· Kitchen\n@Tot introduce","TOOL::{\"tool\":\"tot_groups\",\"arguments\":{\"action\":\"post\",\"id\":\"$id\",\"text\":\"Tot here. @Cook, over to you.\"}}")?
-                    let _ = post(o,id,"@Tot introduce yourself")?
-                    let found = settled(o,id,21)?
-                    assert who(found.at(19)?)?=="tot" && who(found.at(20)?)?=="cook" && bit(last(d,"tool")?,"ok")?
-                    assert attr(events(d)?[before],"text").contains("tot_groups action=post")
-                    let main = api(o,"messages?limit=50")?.get("messages")?
-                    for i in 0..main.len() { assert attr(main.at(i)?,"role")!="user" || !attr(main.at(i)?,"text").contains("introduce yourself") }
-                    std.sys.write_text("$d/replies.json","[]")?
-                    let _ = post(o,id,"@Tot say hi")?
-                    let fallback = settled(o,id,23)?.at(22)?
-                    assert who(fallback)?=="tot" && attr(fallback,"text").starts_with("Reply ")
-                    photo(d)?
-                    let pid = attr(decode(run(cmd(["curl","-fsS","-H","Origin: $o","-H","X-Tot-Request: 1","-H","Content-Type: image/png","--data-binary","@image.png","$o/api/photos"],d))?)?,"id")
-                    assert attr(group(o,"postPhotos","\"id\":\"$id\",\"text\":\"x\",\"messageId\":\"group-post-none-000001\"","400")?,"error")!=""
-                    let shown = group(o,"postPhotos","\"id\":\"$id\",\"text\":\"@everyone look\",\"photos\":[\"$pid\"],\"messageId\":\"group-post-photo-00001\"")?.get("message")?
-                    assert attr(shown.get("photos")?.at(0)?,"id")==pid && shown.get("addressed")?.len()==3
-                    for member in ["coach","cook","tot"] { assert enc(shown.get("addressed")?).contains(q(member)) }
-                    let _ = settled(o,id,27)?
-                    assert runs(d,"SELECT count(DISTINCT thread_id) FROM tot_photos WHERE message_id IS NOT NULL")?=="4"
-                    let pair = attr(group(o,"create","\"name\":\"Options\",\"memberIds\":[\"coach\",\"cook\"]")?,"id")
-                    replies(d,"You are Coach Kim.","Which menu should we use?","You are Cook.","The shopping list is ready.")?
-                    let _ = post(o,pair,"@everyone how is dinner going?")?
-                    let options = settled(o,pair,3)?
-                    let question = if who(options.at(1)?)?=="coach" { options.at(1)? } else { options.at(2)? }
-                    assert (question.get("awaitingReplyUntilMs")?.as_i64() ?? 0) > 0
-                    let answer_fields = "\"id\":\"$pair\",\"text\":\"Use the first one.\",\"messageId\":\"group-answer-0000000001\""
-                    replies(d,"Use the first one.","First menu it is.")?
-                    let answer_post = group(o,"post",answer_fields)?.get("message")?
-                    assert attr(answer_post,"replyToId")==attr(question,"id") && enc(answer_post.get("addressed")?)=="[\"coach\"]"
-                    let complete = settled(o,pair,5)?
-                    assert who(complete.at(4)?)?=="coach" && attr(last(d)?,"text").contains("Reply to Coach Kim:")
-                    assert !(try complete.at(1)?.get("awaitingReplyUntilMs")).is_ok() && !(try complete.at(2)?.get("awaitingReplyUntilMs")).is_ok()
-                    assert group(o,"post",answer_fields)?.get("message")?==answer_post
-                    assert settled(o,pair,5)?.len()==5
-                    let _ = group(o,"delete","\"id\":\"$pair\"")?
-                    let project_room = group(o,"create","\"memberIds\":[\"coach\"],\"projectBotId\":\"$demo\"")?
-                    team = attr(project_room,"id")
-                    assert attr(project_room,"name")=="Demo chat" && enc(project_room.get("memberIds")?)=="[\"coach\",\"$demo\"]"
-                    let _ = post(o,team,"@Demo status?")?
-                    assert who(settled(o,team,2)?.at(1)?)?==demo
-                    assert api(o,"act-as")?.get("projectBots")?.at(0)?.get("threadId")?==.Null
-                    replies(d,"· Demo chat\n@everyone HOLD","HOLD")?
-                    let _ = post(o,team,"@everyone HOLD on")?
-                    let members_start = std.sys.Clock.now()
-                    while room(o,team)?.get("room")?.get("working")?.len()!=2 || events(d,"turn","HOLD on")?.len()!=2 { retry(members_start) }
-                } else {
-                    std.sys.write_text("$d/replies.json","[]")?
-                    let stopped = settled(o,team,5)?
-                    for i in 3..5 { assert who(stopped.at(i)?)?=="system" && attr(stopped.at(i)?,"text").contains("reply failed") }
-                    replies(d,"HOLD","HOLD")?
-                    let _ = post(o,id,"@Cook HOLD")?
-                    let cook_start = std.sys.Clock.now()
-                    while enc(room(o,id)?.get("room")?.get("working")?)!="[\"cook\"]" { retry(cook_start) }
-                    assert enc(group(o,"stop","\"id\":\"$id\"")?.get("stopped")?)=="1"
-                    let after = settled(o,id,29)?
-                    assert attr(after.at(28)?,"text")=="Stopped waiting for replies."
-                    assert bit(group(o,"update","\"id\":\"$id\",\"closed\":true")?,"closed")?
-                    assert attr(group(o,"post","\"id\":\"$id\",\"text\":\"hi\",\"messageId\":\"group-post-closed-0001\"","400")?,"error").contains("Reopen")
-                    assert enc(group(o,"update","\"id\":\"$id\",\"closed\":false,\"memberIds\":[\"coach\"]")?.get("memberIds")?)=="[\"coach\"]"
-                    assert bit(group(o,"delete","\"id\":\"$id\"")?,"deleted")?
-                    let left = group(o,"list")?.get("groups")?
-                    assert left.len()==1 && attr(left.at(0)?,"id")==team
-                    assert db(d,"SELECT count(*) FROM settings WHERE key='group-room-messages:$id'")?=="0"
-                }
-            }
-        })?
-    }
-}
-
 priv fn person(o: str,id: str="coach") -> std.json.Value needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let list = api(o,"act-as")?.get("personas")?
@@ -605,7 +411,7 @@ test "offline personas" {
                     select(o)?
                     say(d,o,"Hello.")?
                     let page = api(o,"act-as")?
-                    assert page.get("personas")?.len()==0 && bit(page,"orderedPersonaDelivery")? && page.get("groups")?.len()==0
+                    assert page.get("personas")?.len()==0 && bit(page,"orderedPersonaDelivery")?
                     save_coach(d,o)?
                     native = private_chat(d,o)?
                     thread = attr(person(o)?,"threadId")

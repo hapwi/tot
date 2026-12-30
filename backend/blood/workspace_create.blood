@@ -89,7 +89,7 @@ priv fn workspace_create(tx: Tx, c: WorkspaceCall) -> str
                 ?2,?3,NULL,json_array(),json_array(),NULL,'handoff',?4)"#,[c.session.clone(),bot.clone(),text.clone(),c.plan.message.clone()],"")?
             let send = ProjectSend { env:c.env.clone(),bot:bot.clone(),project:project.clone(),title:title.clone(),root:root.clone(),
                 source:id.clone(),message,raw:"{}",ids:"[]",device:"",text,identity:input,session:c.session.clone(),after:"",reply:"",
-                target:thread.clone(),addressed:false,origin:"",room:"",note:"" }
+                target:thread.clone(),addressed:false,origin:"",note:"" }
             if accept_project_message(tx,tx,send,true)?.status!=200 { fail DbError { code:19 } }
             run = scalar(tx,"SELECT run_id FROM tot_project_inputs WHERE source_id=?",id,"")?
             if run=="" { fail DbError { code:19 } }
