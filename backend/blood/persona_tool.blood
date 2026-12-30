@@ -20,7 +20,7 @@ fn act_as_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
         let env = connected_environment(host)?
         if action == "list" {
             let people = persona_entries(host,tx,env)?
-            return first(host,r#"SELECT json_object('personas',json((SELECT json_group_array(json(json_remove(value,'$.instructions','$.threads','$.workers','$.imageGenerations'))) FROM json_each(?1))),
+            return first(host,r#"SELECT json_object('personas',json((SELECT json_group_array(json(json_remove(value,'$.instructions','$.threads','$.workers','$.imageGenerations','$.preview','$.previewAt'))) FROM json_each(?1))),
                 'projectBots',json((SELECT json_group_array(json_object('id',value->>'id','name',value->>'name','projectId',value->>'projectId','threadId',value->>'threadId')) FROM json_each(?2))))"#,
                 [std.json.encode(people),channel_entries(host,tx,env)?],"")?
         }

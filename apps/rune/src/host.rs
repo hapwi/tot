@@ -630,6 +630,10 @@ pub struct Persona {
     /// When the persona last replied in its conversation.
     #[serde(default, skip_serializing)]
     pub latest_reply_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub preview: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub preview_at: Option<String>,
     /// The persona's job, one sentence.
     #[serde(default, skip_serializing)]
     pub description: Option<String>,

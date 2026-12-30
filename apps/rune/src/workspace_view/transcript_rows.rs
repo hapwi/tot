@@ -127,7 +127,7 @@ impl Style {
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let project_prompt = project_chat && handoff;
-        let trailing = mine || project_prompt || in_worker && handoff;
+        let trailing = mine || handoff && (project_chat || in_worker || matches!(s.page, Page::Persona { .. }));
         let sender_id = message.assistant_sender();
         let continuation = group.continuation().then(|| format!("continuation/{entry}"));
         let found = s.chat_find.current.as_deref() == Some(continuation.as_deref().unwrap_or(&entry));

@@ -80,8 +80,11 @@ fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_complete
           AND m.role='user' AND m.streaming=0
           AND ((m.payload_json->>'createdBy'='user' AND m.payload_json->>'senderThreadId' IS NULL)
             OR (m.payload_json->>'createdBy'='agent' AND m.payload_json->>'senderThreadId' IS NOT NULL
-                AND EXISTS(SELECT 1 FROM tot_photos a WHERE a.thread_id=m.thread_id AND a.message_id=m.message_id
-                  AND a.owner=json_array(?5->>'id',?5->>'epoch',?4,'agent:'||(m.payload_json->>'senderThreadId')))))
+                AND (EXISTS(SELECT 1 FROM tot_consultations c WHERE c.source_id=b.source_id
+                  AND c.caller=m.payload_json->>'senderThreadId' AND c.request=m.payload_json->>'text'
+                  AND c.caller_run!=b.run_id)
+                OR EXISTS(SELECT 1 FROM tot_photos a WHERE a.thread_id=m.thread_id AND a.message_id=m.message_id
+                  AND a.owner=json_array(?5->>'id',?5->>'epoch',?4,'agent:'||(m.payload_json->>'senderThreadId'))))))
           AND m.payload_json->>'creationSource'='server' AND m.payload_json->>'$.context.totDirectChat'=1
           AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL
           AND m.payload_json->>'notification' IS NULL

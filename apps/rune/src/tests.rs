@@ -302,8 +302,9 @@ fn paired_scope_and_approved_origin_are_validated() {
 fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
     for (size, embedded) in [((1180., 500.), false), ((600., 480.), false), ((390., 844.), true)] {
         let mut s = state("http://127.0.0.1:1", embedded);
+        s.catalog.personas[0].preview = Some("Your draft is ready.".into());
         s.catalog.personas.push(serde_json::from_value(json!({
-            "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true,
+            "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true, "preview": "I checked the changes and found two issues.",
             "threads": [
                 {"threadId": "persona-thread", "title": "Act As · Reviewer"},
                 {"threadId": "persona-routine", "title": "Scheduled review", "working": true},
@@ -325,6 +326,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         assert!(find(&rt, "persona/editor").is_none());
         press(&mut rt, "open-personas");
         settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Your draft is ready.")));
         let [px, py, pw, ph] = find(&rt, "persona-directory").unwrap();
         assert!(px >= 0. && px + pw <= size.0 && py + ph <= size.1, "directory outside the window: {px}, {py}, {pw}, {ph}");
         for key in ["persona/editor", "persona/reviewer"] {
@@ -348,12 +350,19 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
         assert!(find(&rt, "message").is_some());
-        let back = find(&rt, "persona-back").unwrap();
+        let split = size.0 > 1000.;
         let title = find(&rt, "conversation-title").unwrap();
-        assert!(!overlaps(back, title), "{size:?}: Back must not cover the title");
+        if split {
+            let list = find(&rt, "persona-directory").unwrap();
+            assert!(list[0] + list[2] <= title[0] && find(&rt, "persona-back").is_none());
+            assert!(find(&rt, "persona/editor").is_some());
+        } else {
+            assert!(!overlaps(find(&rt, "persona-back").unwrap(), title));
+        }
         if !embedded {
             let [_, y, _, h] = find(&rt, "conversation-header").unwrap();
             for key in ["persona-back", "conversation-persona-mark", "conversation-title", "conversation-meta"] {
+                if split && key == "persona-back" { continue; }
                 let [_, child_y, _, child_h] = find(&rt, key).unwrap();
                 assert!((child_y + child_h / 2. - y - h / 2.).abs() <= 1., "{key} off center at {}", size.0);
             }
@@ -363,7 +372,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             capture_surface(&mut rt, "Persona ongoing chat", size.0 as u32, size.1 as u32);
         }
         rt.update(|s, _| s.editor = TextEdit::new("Keep this draft."));
-        press(&mut rt, "persona-back");
+        press(&mut rt, if split { "open-personas" } else { "persona-back" });
         settle(&mut rt);
         assert!(rt.state.show_personas && find(&rt, "persona-directory").is_some());
         assert!(find(&rt, "message").is_none());
@@ -372,7 +381,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         settle(&mut rt);
         assert_eq!(rt.state.editor.text, "Keep this draft.");
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
-        press(&mut rt, "persona-back");
+        press(&mut rt, if split { "open-personas" } else { "persona-back" });
         settle(&mut rt);
         rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
         settle(&mut rt);
@@ -3436,6 +3445,12 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
                 let [x, _, w, _] = text_rect(body);
                 assert!((x + w + 14. - left - width).abs() <= 1., "{id} should align with my prompts");
                 assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
+                continue;
+            }
+            if matches!(page, Page::Persona { .. }) {
+                assert!((heading.rect[0] + heading.rect[2] - left - width).abs() <= 1.);
+                let [x, _, w, _] = text_rect(body);
+                assert!((x + w + 14. - left - width).abs() <= 1.);
                 continue;
             }
             assert!((heading.rect[0] - left).abs() <= 1., "{page:?} {id} sender should be leading, got {} instead of {left}", heading.rect[0]);
@@ -7814,6 +7829,42 @@ fn chat_find_reveals_loaded_matches_and_preserves_the_draft() {
     settle(&mut rt);
     assert!(!rt.state.chat_find.open);
     assert_eq!(rt.state.editor.text, "draft");
+}
+
+#[test]
+fn peer_project_exchanges_show_both_directions_in_the_callers_thread() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let item: transcript::ThreadItem = serde_json::from_value(json!({
+        "itemId":"consult", "type":"assistant_message", "text":"Messaged Editor",
+        "consultation":{"id":"editor","name":"Editor","threadId":"tot-persona:editor",
+            "request":"Draft a release note.","reply":"The inbox now shows recent messages.","from":"Field Notes"}
+    })).unwrap();
+    s.messages = vec![item.present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    assert!(find(&rt,"messaged/consult").is_some());
+    assert!(find(&rt,"received/consult").is_some());
+    for text in ["Messaged", "Message from"] {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)));
+    }
+    assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(),
+        Some("Draft a release note." | "The inbox now shows recent messages." | "Open persona"))));
+    press(&mut rt, "received/consult");
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Persona { id: "editor".into(), thread: None });
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = rt.state.page.clone();
+    s.catalog.project_bots[0].threads.push(serde_json::from_value(json!({"threadId":"release"})).unwrap());
+    s.messages = vec![serde_json::from_value::<transcript::ThreadItem>(json!({
+        "itemId":"question","type":"user_message","createdBy":"agent","text":"Draft a release note.",
+        "senderThreadId":"release","senderIdentity":{"kind":"projectBot","name":"Field Notes","id":"project"}
+    })).unwrap().present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    press(&mut rt, "entry/question/sender-heading");
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::ProjectThread { project: "project".into(), thread: "release".into() });
 }
 
 #[test]

@@ -322,7 +322,7 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     let command = first(tx,r#"SELECT json_object('modelSelection',json(?7),'type','message.dispatch','commandId','act-as:'||?1,'messageId',?1,
         'threadId',?2,'text',?3,'attachments',json(?6),'createdBy','user','creationSource','server',
         'context',json_object('version',1,'records',json(coalesce(?8->'records','[]')),'totDirectChat',json('true'),'totProjectContext',?4),
-        'dispatchMode',json_object('type',?5))"#,[message.clone(),thread.clone(),send.text.clone(),if persona { direct_brief(host,send,thread,provider_inst)? } else { project_brief(host,send)? },
+        'dispatchMode',json_object('type',?5))"#,[message.clone(),thread.clone(),send.text.clone(),if persona || send.sender!="" && send.note!="" { direct_brief(host,send,thread,provider_inst)? } else { project_brief(host,send)? },
          if active == "" { "start_immediately" } else { "queue_after_active" },attachments,model.clone(),context],"")?
     if send.sender!="" {
         command=first(tx,"SELECT json_set(?,'$.createdBy','agent','$.senderThreadId',?)",[command,send.sender.clone()],"")?
@@ -404,7 +404,7 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
         }
     }
     if prior.is_null() && send.addressed { record_addressed(host,tx,send,thread,attr(std.json.decode<std.json.Value>(entry)?,"at"))? }
-    if prior.is_null() && !source.starts_with("project-handoff:") && (send.addressed || send.origin != "") { watch_answer(host,send,thread)? }
+    if send.sender=="" && prior.is_null() && !source.starts_with("project-handoff:") && (send.addressed || send.origin != "") { watch_answer(host,send,thread)? }
     sync_run_usage(host,tx,thread)?
     // An earlier reply in the same run does not confirm a new steer.
     let receipt = first(tx,r#"SELECT json_patch(json_remove(?1,'$.at'),json_object(

@@ -26,6 +26,8 @@ fn persona_entries(host: Tx, tx: Tx, env: str) -> std.json.Value
                   '$.threadId',nullif(?3,''),'$.routineIds',json(?4),'$.icon',?1->>'icon',
                   '$.model',json((SELECT value->'selection' FROM settings WHERE key=?5)),
                   '$.latestReplyId',(SELECT value->>'latestReplyId' FROM t WHERE value->>'threadId'=?3),
+                  '$.preview',(SELECT value->>'preview' FROM t WHERE value->>'threadId'=?3),
+                  '$.previewAt',(SELECT value->>'previewAt' FROM t WHERE value->>'threadId'=?3),
                   '$.latestReplyAt',(SELECT value->>'latestReplyAt' FROM t WHERE value->>'threadId'=?3),
                   '$.activeRunId',(SELECT value->>'activeRunId' FROM t WHERE value->>'threadId'=?3),
                   '$.startedAt',(SELECT min(value->>'startedAt') FROM t),
@@ -47,6 +49,11 @@ priv fn persona_thread(host: Tx, tx: Tx, env: str, thread: str, main: bool) -> s
           SELECT run_id,status,coalesce(payload_json->>'startedAt',requested_at) started
           FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status IN ('preparing','starting','running','waiting')
           ORDER BY ordinal DESC LIMIT 1
+        ), recent AS (
+          SELECT substr(trim(m.payload_json->>'text'),1,180) preview,m.updated_at
+          FROM orchestration_v2_projection_messages m WHERE m.thread_id=?1
+            AND m.role IN ('user','assistant') AND length(trim(m.payload_json->>'text'))>0
+          ORDER BY m.updated_at DESC,m.rowid DESC LIMIT 1
         ), reply AS (
           SELECT m.message_id,m.updated_at FROM orchestration_v2_projection_messages m
           WHERE m.thread_id=?1 AND m.role='assistant' AND m.streaming=0 AND m.run_id IN (
@@ -55,6 +62,7 @@ priv fn persona_thread(host: Tx, tx: Tx, env: str, thread: str, main: bool) -> s
             AND length(trim(m.payload_json->>'text'))>0 ORDER BY m.updated_at DESC,m.rowid DESC LIMIT 1
         )
         SELECT json_object('threadId',t.thread_id,'title',?2,'latestReplyId',(SELECT message_id FROM reply),
+          'preview',(SELECT preview FROM recent),'previewAt',(SELECT updated_at FROM recent),
           'latestReplyAt',(SELECT updated_at FROM reply),'activeRunId',a.run_id,'startedAt',a.started,
           'working',json(CASE WHEN a.run_id IS NULL THEN 'false' ELSE 'true' END),
           'executing',json(CASE WHEN a.status='running' THEN 'true' ELSE 'false' END),
