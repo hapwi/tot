@@ -901,9 +901,14 @@ pub fn main() -> u8 {
                 }
                 init_execution(db)?
                 initialize(db)?
+                try { transaction(db,true,|mut tx: Tx| -> () { recover_persona_mains(tx)? })? } catch {
+                    DbError { code } => {
+                        std.sys.Stdio.eprintln("Tot could not restore main persona chats (database code $code).")
+                        return 1u8
+                    }
+                }
                 // Reset per-process caches together before admitting any readers.
                 transaction(db,true,|mut tx: Tx| -> () {
-                    recover_persona_mains(tx)?
                     reset_launch_table(tx.db,"tot_limits","env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT")?
                     reset_launch_table(tx.db,"tot_limit_lock","id INTEGER PRIMARY KEY")?
                     reset_launch_table(tx.db,"tot_github_repositories","root TEXT PRIMARY KEY,data TEXT,at INTEGER")?
