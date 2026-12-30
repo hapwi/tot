@@ -6,7 +6,7 @@ struct Refused { error: str }
 
 struct Persona {
     id: str, name: str, about: str, instructions: str, icon: str, color: str, routines: Vec<str>,
-    apps: std.json.Value, capabilities: std.json.Value, provider: std.json.Value, project: str, updated: str
+    apps: std.json.Value, capabilities: std.json.Value, provider: std.json.Value, updated: str
 }
 
 priv const PERSONA_ICONS: str = " acting bot football soccer basketball fitness health heart mail chat calendar time daily tasks notes ideas goals research news reading study work team marketing design code web launch security chart money invest crypto shopping travel car events home family cooking food plants nature music photo gaming "
@@ -63,7 +63,7 @@ fn read_persona(id: str) -> Persona needs { std.sys.Fs } fails { std.sys.IoError
         color: if listed(PERSONA_COLORS,color) { color } else { "slate" }, routines: strings_of(member(fields,"routines")),
         apps: member(fields,"apps"), capabilities: member(fields,"capabilities"),
         provider: if attr(kind,"instanceId") != "" && attr(kind,"model") != "" { kind } else { std.json.Value.Null },
-        project: attr(fields,"project"), updated: attr(fields,"updated")
+        updated: attr(fields,"updated")
     }
 }
 
@@ -97,7 +97,6 @@ fn persona_json(p: Persona) -> std.json.Value fails { std.json.Bad } {
     out.push("routineIds",text_array(p.routines)?)
     if !p.apps.is_null() { out.push("apps",p.apps) }
     if !p.provider.is_null() { out.push("provider",p.provider) }
-    if p.project != "" { out.push("projectId",json_text(p.project)) }
     out.push("updatedAt",json_text(p.updated))
     std.json.ObjectBuilder.finish(move out)
 }
@@ -112,7 +111,6 @@ priv fn write_persona(host: Tx, p: Persona) needs { SQLite, std.sys.Fs, std.sys.
     if !p.apps.is_null() { head.push("  apps: ${std.json.encode(p.apps)}") }
     if !p.capabilities.is_null() { head.push("  capabilities: ${std.json.encode(p.capabilities)}") }
     if !p.provider.is_null() { head.push("  provider: ${std.json.encode(p.provider)}") }
-    if p.project != "" { head.push("  project: ${std.json.encode(p.project)}") }
     head.push("  updated: ${std.json.encode(p.updated)}\n---\n\n${p.instructions}\n")
     save_note("act-as/${p.id}/SKILL.md",std.text.join(head,"\n"))?
     persona_changed(host)?
@@ -200,7 +198,7 @@ fn save_persona(host: Tx, input: std.json.Value) -> Persona needs { SQLite, std.
         if persona_exists(from) { from } else { id.clone() }
     } else { id.clone() }
     let blank = Persona { id: id.clone(), name: "", about: "", instructions: "", icon: "", color: "slate", routines: Vec.new(),
-        apps: .Null, capabilities: .Null, provider: .Null, project: "", updated: "" }
+        apps: .Null, capabilities: .Null, provider: .Null, updated: "" }
     let known = persona_exists(source)
     let p = if known { read_persona(source)? } else { blank }
     if !known && personas()?.len() >= 50 { fail Refused { error: "Tot supports up to 50 Act As personas." } }
@@ -253,9 +251,8 @@ fn save_persona(host: Tx, input: std.json.Value) -> Persona needs { SQLite, std.
             with_member(with_member(std.json.decode<std.json.Value>("{}")?,"instanceId",json_text(clip(instance,200u64))),"model",json_text(clip(model,200u64)))
         }
     }
-    if input.get_view("projectId").is_some() {
-        let project = member(input,"projectId")
-        p.project = if project.is_null() || project.as_str() == .Some("") { "" } else { bounded(project,"The project",200u64)? }
+    if !member(input,"projectId").is_null() && member(input,"projectId").as_str() != .Some("") {
+        fail Refused { error: "Personas use their own conversation. Send project work to the project bot." }
     }
     let notes: Vec<(str, str)> = Vec.new()
     if input.get_view("files").is_some() {
@@ -304,7 +301,7 @@ fn persona_detail(host: Tx, p: Persona) -> std.json.Value needs { SQLite, std.sy
     with_member(with_member(out,"folder",json_text(folder)),"files",text_array(files)?)
 }
 
-fn personas_http(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs, std.sys.Random }
+fn personas_http(host: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs, std.sys.Random }
     fails { DbError, std.json.Bad, std.sys.IoError, std.Malformed, std.os.Errno } {
     try {
         if req.route_id() == 134 {
@@ -319,8 +316,6 @@ fn personas_http(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { S
         if req.route_id() == 135 { return http.Response.json(200,persona_json(set_persona_picture(host,input)?)?) }
         let action = attr(input,"action")
         if action == "save" {
-            let project = attr(input,"projectId")
-            if project != "" && main_project_root(host,tx,project)? == "" { return denied(400,"Choose a registered local project for this persona.") }
             return http.Response.json(200,persona_detail(host,save_persona(host,input)?)?)
         }
         if action == "delete" { return http.Response.json(200,delete_persona(host,attr(input,"id"))?) }

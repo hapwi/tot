@@ -570,22 +570,22 @@ priv fn personal_routine(d: str,o: str) needs { std.sys.Host }
     idle(d)?
     assert !bit(last(d,"tool")?,"ok")?
 }
-priv fn project_persona(d: str,o: str) needs { std.sys.Host }
+priv fn independent_persona(d: str,o: str) needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let p = project(d,o)?
     let pid = attr(p,"projectId")
     let bot = attr(p,"id")
-    let _ = api(o,"act-as","{\"action\":\"save\",\"id\":\"cook\",\"name\":\"Cook\",\"projectId\":\"$pid\"}")?
+    let _ = api(o,"act-as","{\"action\":\"save\",\"id\":\"cook\",\"name\":\"Cook\",\"projectId\":\"$pid\"}","400")?
+    let _ = api(o,"act-as","{\"action\":\"save\",\"id\":\"cook\",\"name\":\"Cook\"}")?
     let _ = chat(o,"Look around","cook")?
     replied(d,o,1,"cook")?
-    assert attr(last(d,"thread/start")?,"cwd")=="$d/repo"
+    assert attr(last(d,"thread/start")?,"cwd")!="$d/repo"
     let old = attr(person(o,"cook")?,"threadId")
-    let _ = api(o,"act-as","{\"action\":\"save\",\"id\":\"cook\",\"name\":\"Cook\",\"projectId\":null}")?
     let _ = chat(o,"Back home","cook")?
     idle(d)?
     let cook = person(o,"cook")?
     let ids = cook.get("threadIds")?
-    assert attr(cook,"threadId")!=old && ids.len()==2 && enc(ids).contains(q(old)) && enc(ids).contains(q(attr(cook,"threadId")))
+    assert old!="" && attr(cook,"threadId")==old && ids.len()==1 && enc(ids).contains(q(old))
     let _ = api(o,"act-as/message","{\"id\":\"$bot\",\"messageId\":\"addressed-0000000000000004\",\"text\":\"Status?\",\"clientBrowser\":\"none\"}")?
     let _ = addressed(o,4)?
 }
@@ -611,7 +611,8 @@ test "offline personas" {
                     thread = attr(person(o)?,"threadId")
                     relay(d,o,thread)?
                     personal_routine(d,o)?
-                    project_persona(d,o)?
+                    assert attr(person(o)?,"threadId")==thread && person(o)?.get("threadIds")?.len()==1
+                    independent_persona(d,o)?
                     idle(d)?
                     let _ = api(o,"act-as/message","{\"id\":\"coach\",\"messageId\":\"addressed-0000000000000005\",\"text\":\"HOLD on\",\"clientBrowser\":\"none\"}")?
                     let answering_start = std.sys.Clock.now()

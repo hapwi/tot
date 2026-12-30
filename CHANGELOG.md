@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Restore access to main persona chats that appeared unavailable after upgrading Tot.
+- Restore unavailable main persona chats after upgrading Tot. Personas stay independent of projects and reuse their main conversation for direct messages, slash commands and routines.
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
 - The work area closes automatically when you close its last tab, including the last browser page.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
