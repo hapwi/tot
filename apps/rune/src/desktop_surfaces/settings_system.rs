@@ -1356,7 +1356,7 @@ fn desktop_update_state(s: &DesktopSurfacesState, include_version: bool, brief: 
         .child(row().w_full().gap(8.).items_start()
             .child(col().grow(1.).min_w(0.).gap(2.)
                 .child(row().w_full().gap(7.).items_center()
-                    .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
+                    .children((title != "Up to date").then(|| el().size(7., 7.).radius(4.).fill(tone).a11y_hidden()))
                     .child(txt(title, super::ui::SETTINGS_LABEL_STRONG, if is_error { c.error } else if title == "Up to date" { c.working } else { c.text }).grow(1.).min_w(0.).wrap()
                     .role(if is_error { "alert" } else { "status" })
                     .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() })))
@@ -1566,13 +1566,20 @@ fn client_self_update_section<S: 'static>(
     let action = action.unwrap_or_else(|| settings_updates_actions(s, write, c));
     let brief = !include_notes && (s.fleet.run.as_ref().is_some_and(|run| run.desktop.is_some())
         || matches!(phase, ClientUpdatePhase::Downloading { .. } | ClientUpdatePhase::Installing { .. } | ClientUpdatePhase::Error { .. }));
+    let status = if matches!(phase, ClientUpdatePhase::Current { .. }) {
+        row().w_full().items_center().flex_wrap().gap(8.).px(ROW_X).py(ROW_Y + 4.)
+            .child(txt(&installed, LABEL.mono(), c.text).key("client-updates-installed-version")
+                .min_w(0.).shrink().wrap_anywhere())
+            .child(state_pill("Up to date", c.settings_group_fill().mix(c.working, 0.12), c.working)
+                .key("client-updates-status").role("status").label("Up to date"))
+    } else {
+        // Reserve progress space only while an update can change stages.
+        col().w_full().min_h(UPDATE_STATUS_H).justify_center().gap(4.).px(ROW_X).py(ROW_Y).instant_changes()
+            .child(desktop_update_state(s, false, brief, c))
+            .child(version_line)
+    };
     let mut card = col().key("client-updates-card").w_full()
-        // Tall enough for a version, its state and a download's progress, so none of them moves
-        // what follows.
-        .child(row().w_full().min_h(UPDATE_STATUS_H).flex_wrap().justify_end().items_center().gap(12.).px(ROW_X).py(ROW_Y).instant_changes()
-            .child(col().grow(1.).min_w(160.).gap(4.)
-                .child(desktop_update_state(s, false, brief, c))
-                .child(version_line)))
+        .child(status)
         .child(desktop_update_channel_row(s, write, c).px(ROW_X).py(ROW_Y)
             .border_sides([1., 0., 0., 0.], super::ui::row_line(c)));
 
