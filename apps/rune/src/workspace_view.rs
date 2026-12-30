@@ -2098,6 +2098,10 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
             .child(col().w_full().max_w(640.).gap(18.).items_center().child(body))), c)
 }
 
+fn flight_title(s: &State) -> &'static str {
+    if s.attention.show_saved_plan { "Saved work plan" } else { "In flight" }
+}
+
 fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let unfinished = s.attention.items(&s.catalog);
     let mut needs_you = 0usize;
@@ -2149,7 +2153,7 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let header = row().key("flight-heading").w_full().min_h(56.)
         .px(side + 12.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(label("In flight", TITLE, c.text))
+        .child(label(flight_title(s), TITLE, c.text))
         .child(el().grow(1.))
         .child(summary)
         .child(
@@ -2195,7 +2199,19 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         list = list.child(section);
     }
     let mut groups = usize::from(main_working);
-    if let Some(plan) = s.attention.plan(&s.catalog).filter(|p| !p.items.is_empty()) {
+    if let Some(plan) = s.attention.plan(&s.catalog) {
+        if s.attention.show_saved_plan && !plan.needs_attention() {
+            let reason = if let Some(step) = plan.items.iter().find(|step|
+                matches!(step.state.as_str(), "review" | "blocked" | "held" | "incomplete" | "stopped" | "shipment"))
+            {
+                format!("This plan is inactive. Ask Tot to review “{}” before continuing.", step.title)
+            } else if plan.items.iter().any(|step| step.state == "waiting") {
+                "This plan is inactive. Ask Tot to check the prerequisites before continuing.".into()
+            } else {
+                "No steps are running. Tot keeps any steps still needed for task history or controls.".into()
+            };
+            list = list.child(label(&reason, META, c.secondary).key("saved-plan-status").w_full().wrap());
+        }
         list = list.child(attention::plan(s, plan, c));
         groups += 1;
     }
@@ -2341,7 +2357,9 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     } else if groups == 0 && !has_decisions && unfinished.is_some()
         && s.attention.read_error.is_none() && s.attention.action_error.is_none()
     {
-        let title = if !s.catalog_loaded { "Checking activity…" } else { "No work in flight" };
+        let title = if !s.catalog_loaded { "Checking activity…" }
+            else if s.attention.show_saved_plan { "No saved work plan" }
+            else { "No work in flight" };
         list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title));
     }
 
@@ -2403,6 +2421,7 @@ fn settings_page(
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
     s.show_flight_inspector = false;
+    s.attention.show_saved_plan = false;
     let target = if activity::composer_activity(s).has_workers() || main_flight_wait_label(s).is_some() {
         "composer-activity"
     } else { "message" };
@@ -2415,7 +2434,7 @@ fn flight_inspector(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], nar
     let w = (size.0 - left - right - margin * 2.).clamp(0., 640.);
     let h = (size.1 - top - bottom - margin * 2.).clamp(0., 560.);
     let dialog = floating_surface(
-        col().key("flight-inspector").role("dialog").label("In flight")
+        col().key("flight-inspector").role("dialog").label(flight_title(s))
             .size(w, h).modal_tx(true, close_flight_inspector)
             .child(flight_content(s, c, narrow || w < 520.)),
         c, 14.,
@@ -4502,12 +4521,16 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
     if snoozed > 0 {
         return Some(format!("{snoozed} {} snoozed", if snoozed == 1 { "worker" } else { "workers" }));
     }
-    (pending || s.decisions.live_decision_count() > 0 ||
-        s.attention.plan(&s.catalog).is_some_and(|p| p.has_open_steps()) ||
-        s.attention.items(&s.catalog).is_some_and(|items| !items.is_empty()) ||
-        s.catalog.personas.iter().any(|persona| persona.status().is_some()) ||
-        s.catalog.project_bots.iter().any(|project| activity::project_bot_status(s, project).is_some()))
-        .then(|| "Work in flight".into())
+    // Saved plans and task history belong in the inspector. Only live
+    // activity may advertise work above the composer.
+    let bots = s.catalog.project_bots.iter().filter_map(|p| activity::project_bot_status(s, p));
+    let personas = s.catalog.personas.iter().filter_map(Persona::status);
+    let mut waiting = pending || s.decisions.live_decision_count() > 0;
+    for status in bots.chain(personas) {
+        if matches!(status, "Working" | "Starting") { return Some("Work in flight".into()); }
+        waiting = true;
+    }
+    waiting.then(|| "Needs attention".into())
 }
 
 /// Text with a soft light sweep across it while work runs, like a live status line.
@@ -4636,12 +4659,13 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
         .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
-    card = card.child(if activity.has_workers() {
-        el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
+    let running = activity.has_workers() || workers == "Work in flight";
+    let indicator = if running {
+        shimmer_text(s, "project-workers-indicator", &workers, META, c, c.secondary)
     } else {
-        el().size(6., 6.).radius(3.).fill(c.muted).a11y_hidden()
-    });
-    card = card.child(label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.).a11y_hidden());
+        label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.)
+    };
+    card = card.child(indicator.a11y_hidden());
     match (can_open, &s.page) {
         (true, Page::Main | Page::Project(_) | Page::ProjectThread { .. }) => {
             let project = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. });

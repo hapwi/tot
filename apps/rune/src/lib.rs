@@ -3043,7 +3043,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             scoped || (global_threads && !scoped_history_live)
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
-        if activity_changed && s.flight_activity_shown() { in_flight::refresh(s); }
+        if activity_changed && (s.flight_activity_shown() || s.page == Page::Main) {
+            in_flight::refresh(s);
+        }
         if main_status || threads || projects {
             if threads && s.page != Page::Main && workspace_view::conversation_shown(s)
                 && matches!(s.target(), History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {

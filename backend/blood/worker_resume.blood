@@ -62,6 +62,7 @@ fn worker_continuation_allowed(host: Tx, owner: std.json.Value) -> bool needs { 
     if origin == "" || marked(host,"stop:$origin")? || (run != "" && marked(host,"stopped-run:$run")?) ||
        (task != "" && marked(host,"stop:$task")?) { return false }
     let root = if task == "" { owner_id(host,origin)? } else { task.clone() }
+    if archived_gate(host,root)? { return false }
     let gates = statement(host,r#"SELECT value->>'workId' FROM json_each(?,'$.items')
         WHERE json_type(value,'$.workId')='text' AND value->>'gate' IS NOT 'continue'"#,
         [setting(host,"ordered-work","null")?])?

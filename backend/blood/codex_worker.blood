@@ -266,6 +266,7 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
     let tx = Tx { db }
     let seen = ""
     let full_check = 0u64
+    let next_cleanup = 0u64
     while !std.tasks.scope_cancelled() {
         // Idle lanes only ask whether the store changed. A full check every
         // two seconds covers work that waits for time or host settings.
@@ -288,6 +289,19 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
         if advanced { full_check = 0; continue }
         let .Some(job) = claim_provider_job(db,owner,lane,"provider-turn.start")? else {
             if lane=="chat" && std.sys.Clock.now() >= check_results {
+                // First idle pass on startup and after each chat job. The
+                // fallback also catches changes made directly in In flight.
+                if std.sys.Clock.now() >= next_cleanup {
+                    next_cleanup = std.sys.Clock.now() + 60_000_000_000
+                    try {
+                        if first(tx,"SELECT 1 FROM settings WHERE key='ordered-work' AND json_array_length(value,'$.items')>0",[],"")?=="1" {
+                            let _ = transaction(db,true,|mut t: Tx| -> bool { reconcile_ordered_plan(t,t)? })?
+                        }
+                    } catch {
+                        DbError { code } => std.sys.Stdio.eprintln("Tot will retry plan cleanup (SQLite $code)."),
+                        std.json.Bad { .. } => std.sys.Stdio.eprintln("Tot could not read the saved plan. Leaving it intact.")
+                    }
+                }
                 let sent = try { deliver_worker_results(db)? } catch {
                     DbError { code } => {
                         std.sys.Stdio.eprintln("Tot could not synchronize worker results (SQLite $code).")
