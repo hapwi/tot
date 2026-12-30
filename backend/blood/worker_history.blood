@@ -133,7 +133,9 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
         let scoped = std.text.replace(sql,"WORKER_WINDOW",window)
         raw = first(tx,"$scoped$complete",args,"")?
         if raw!="" || count==span { break }
-        size *= 8
+        // A newest page is usually unproven because its last message is far back.
+        // Rank a moderate thread once instead of widening in steps.
+        size = if latest && span<=32768 { span } else { size*8 }
     }
     http.Response.json(200,std.json.decode<std.json.Value>(tool_summaries(tx,thread,raw)?)?)
 }
