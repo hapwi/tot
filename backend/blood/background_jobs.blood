@@ -67,7 +67,7 @@ priv fn background_lane(environment: str, forge: bool)
     let tx = Tx { db: execution }
     let reviews = std.sys.Clock.now()+60000000000
     let recovery = 0u64
-    let deployments = 0u64
+    let deployments = std.sys.Clock.now()+60000000000
     let watches = 0u64
     let cleanup = 0u64
     let delivery = 0u64
