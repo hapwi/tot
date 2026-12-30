@@ -1,11 +1,12 @@
 use super::*;
 use rune::Latest;
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Inventory {
+    next: Option<String>,
     items: Vec<ChangedProject>,
     #[serde(default)]
     unavailable: Vec<SkippedProject>,
@@ -15,17 +16,19 @@ pub(crate) struct Inventory {
     truncated: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChangedProject {
     project_id: String,
+    target: Option<String>,
+    branch: Option<String>,
     title: String,
     additions: u64,
     deletions: u64,
     truncated: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct SkippedProject {
     title: String,
     error: Option<String>,
@@ -38,19 +41,33 @@ pub(crate) struct ChangesMenu {
     data: Option<Inventory>,
     error: Option<String>,
     read: Latest<Result<Inventory, String>>,
-    checked: Option<Instant>,
+    progress: Option<mpsc::Receiver<Inventory>>,
+    cache_identity: String,
 }
 
 impl ChangesMenu {
+    // Once per host session, after the initial chat load. Opening the menu
+    // joins this scan if it is still running, otherwise refreshes in place.
+    pub fn prewarm(&mut self, host: &crate::host::Host, wake: Option<&rune::Waker>) {
+        if self.cache_identity != host.cache_identity {
+            self.refresh(host, wake);
+        }
+    }
+
     pub fn toggle(&mut self, host: &crate::host::Host, wake: Option<&rune::Waker>) {
         self.open = !self.open;
         self.show_skipped = false;
-        if self.open && self.checked.is_none_or(|when| when.elapsed() >= Duration::from_secs(30)) {
+        if self.open {
             self.refresh(host, wake);
         }
     }
 
     fn refresh(&mut self, host: &crate::host::Host, wake: Option<&rune::Waker>) {
+        if self.cache_identity != host.cache_identity {
+            self.read.cancel();
+            self.data = None;
+            self.cache_identity.clone_from(&host.cache_identity);
+        }
         if self.read.is_pending() {
             return;
         }
@@ -59,22 +76,57 @@ impl ChangesMenu {
         }
         self.error = None;
         let host = host.clone();
-        self.read.request((), move |_| host.changed_projects());
+        let (tx, rx) = mpsc::channel();
+        self.progress = Some(rx);
+        let wake = wake.cloned();
+        self.read.request((), move |_| {
+            let mut result = Inventory::default();
+            let mut cursor = "start".to_owned();
+            // The host caps the inventory at 200 checkouts. Bound even a broken cursor.
+            for _ in 0..200 {
+                let mut page = host.changed_projects(&cursor)?;
+                let next = page.next.take();
+                if next.is_some() {
+                    tx.send(page.clone()).map_err(|_| "Scan cancelled".to_owned())?;
+                    if let Some(wake) = &wake { wake(); }
+                }
+                result.items.extend(page.items);
+                result.unavailable.extend(page.unavailable);
+                result.non_git.extend(page.non_git);
+                result.truncated |= page.truncated;
+                let Some(next) = next else { return Ok(result) };
+                cursor = next;
+            }
+            Err("Too many pages of project changes.".to_owned())
+        });
     }
 
     pub fn poll(&mut self) -> bool {
-        match self.read.take() {
-            Some(Ok(data)) => {
-                self.data = Some(data);
-                self.checked = Some(Instant::now());
+        if let Some(result) = self.read.take() {
+            self.progress = None;
+            match result {
+                Ok(data) => self.data = Some(data),
+                Err(error) => self.error = Some(error),
             }
-            Some(Err(error)) => {
-                self.checked = None;
-                self.error = Some(error);
-            }
-            None => return false,
+            return self.open;
         }
-        self.open
+        let Some(rx) = &self.progress else { return false };
+        let mut changed = false;
+        // Keep cached rows until a complete scan confirms which ones disappeared.
+        for page in rx.try_iter() {
+            changed = true;
+            let data = self.data.get_or_insert_with(Inventory::default);
+            for item in page.items {
+                if let Some(old) = data.items.iter_mut().find(|old| {
+                    old.project_id == item.project_id && old.target == item.target
+                }) {
+                    *old = item;
+                } else {
+                    data.items.push(item);
+                }
+            }
+        }
+        changed && self.open
     }
 }
 
@@ -93,9 +145,12 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
             let id = item.project_id.clone();
             let title = item.title.clone();
             let suffix = if item.truncated { "+" } else { "" };
-            list = list.child(control(&title, c)
-                .key(format!("changed-project/{id}")).w_full()
-                .child(label(&title, NAV_ITEM, c.text).min_w(0.).shrink().grow(1.).max_lines(1))
+            let target = item.target.clone().unwrap_or_else(|| "checkout".into());
+            let name = item.branch.as_ref().map_or_else(|| title.clone(), |branch| format!("{title} · {branch}"));
+            let key = item.target.as_ref().map_or_else(|| format!("changed-project/{id}"), |t| format!("changed-project/{id}/{t}"));
+            list = list.child(control(&name, c)
+                .key(key).w_full()
+                .child(label(&name, NAV_ITEM, c.text).min_w(0.).shrink().grow(1.).max_lines(1))
                 .child(label(&format!("+{}{}", item.additions, suffix), META, if item.additions > 0 { c.working } else { c.muted }))
                 .child(label(&format!("−{}{}", item.deletions, suffix), META, if item.deletions > 0 { c.error } else { c.muted }))
                 .on_press(move |s: &mut State| {
@@ -103,12 +158,13 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
                     s.open_work_area();
                     let wa = &mut s.work_area_state;
                     wa.open_project(&id, &title);
+                    wa.select_target(&target);
                     if let Some(tab) = wa.active_tab() {
                         wa.set_project_view(tab.id, crate::work_area::ProjectSubView::Changes);
                     }
                 }));
         }
-        if data.items.is_empty() {
+        if data.items.is_empty() && !menu.read.is_pending() && menu.error.is_none() {
             list = list.child(empty_state(c, &ICON_CHANGES, "No local changes"));
         }
         let skipped = data.unavailable.len() + data.non_git.len();
@@ -124,10 +180,12 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
             }
         }
         if data.truncated {
-            list = list.child(label("Showing the first 100 projects", META, c.muted).px(8.));
+            list = list.child(label("Project or worktree scan limit reached", META, c.muted).px(8.));
         }
-    } else if menu.error.is_none() {
-        list = list.child(label("Checking projects…", META, c.secondary).padding(8.).role("status"));
+    }
+    if menu.read.is_pending() {
+        let status = if menu.data.is_some() { "Updating changes…" } else { "Checking projects…" };
+        list = list.child(label(status, META, c.secondary).padding(8.).role("status"));
     }
     if let Some(error) = &menu.error {
         list = list.child(label(error, META, c.secondary).wrap().padding(8.).role("alert"));
@@ -170,6 +228,7 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Runtime};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn project_refresh_icons_keep_their_tooltips_and_keyboard_actions() {
@@ -177,7 +236,7 @@ mod tests {
 
         for (width, dark) in [(960., true), (390., false)] {
             for (key, title, surface, path) in [
-                ("changes-refresh", "Refresh project changes", "changes-menu", "/api/workbench/changed-projects"),
+                ("changes-refresh", "Refresh project changes", "changes-menu", "/api/workbench/changed-projects?cursor=start"),
                 ("projects-refresh", "Refresh projects", "settings-scroll", "/api/projects"),
             ] {
                 let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -252,6 +311,55 @@ mod tests {
     }
 
     #[test]
+    fn changes_menu_shows_partial_results_and_refreshes_cached_rows() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut state = state(&format!("http://{}", listener.local_addr().unwrap()), false);
+        let (advance, wait) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for (cursor, data) in [
+                ("start", r#"{"items":[{"projectId":"a","title":"A","additions":1,"deletions":0,"truncated":false}],"next":"more"}"#),
+                ("more", r#"{"items":[{"projectId":"b","title":"B","additions":2,"deletions":0,"truncated":false}]}"#),
+                ("start", r#"{"items":[]}"#),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET /api/workbench/changed-projects?cursor={cursor} ")));
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
+            }
+        });
+        let poll = |menu: &mut ChangesMenu| {
+            let start = Instant::now();
+            while !menu.poll() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let menu = &mut state.changes_menu;
+        menu.prewarm(&state.host, None);
+        assert!(menu.read.is_pending() && !menu.open);
+        menu.toggle(&state.host, None);
+        advance.send(()).unwrap();
+        poll(menu);
+        assert_eq!(menu.data.as_ref().unwrap().items.len(), 1);
+        assert!(menu.read.is_pending());
+        advance.send(()).unwrap();
+        poll(menu);
+        assert_eq!(menu.data.as_ref().unwrap().items.len(), 2);
+        menu.toggle(&state.host, None);
+        let start = Instant::now();
+        menu.toggle(&state.host, None);
+        assert_eq!(menu.data.as_ref().unwrap().items.len(), 2);
+        eprintln!("cached inventory available in {:?}", start.elapsed());
+        assert!(menu.read.is_pending());
+        advance.send(()).unwrap();
+        poll(menu);
+        assert!(menu.data.as_ref().unwrap().items.is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
     fn changes_menu_reads_the_inventory_and_opens_the_chosen_project_diff() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut state = state(&format!("http://{}", listener.local_addr().unwrap()), false);
@@ -259,8 +367,8 @@ mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&socket).read_line(&mut line).unwrap();
-            assert!(line.starts_with("GET /api/workbench/changed-projects "));
-            let data = r#"{"items":[{"projectId":"registered-id","title":"Notes","additions":4,"deletions":2,"truncated":false}],"unavailable":[]}"#;
+            assert!(line.starts_with("GET /api/workbench/changed-projects?cursor=start "));
+            let data = r#"{"items":[{"projectId":"registered-id","title":"Notes","target":"worktree:abc","branch":"feature","additions":4,"deletions":2,"truncated":false}],"unavailable":[]}"#;
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
         });
         state.open_project_changes();
@@ -273,11 +381,12 @@ mod tests {
         let mut rt = Runtime::new(state, super::super::view, (960., 640.), Env::new(true, 1.));
         settle(&mut rt);
         assert!(find(&rt, "changes-menu").is_some());
-        press(&mut rt, "changed-project/registered-id");
+        press(&mut rt, "changed-project/registered-id/worktree:abc");
         let tab = rt.state.work_area_state.active_tab().unwrap();
         let WorkTabKind::Project(project) = &tab.kind else { panic!("expected project changes") };
         assert!(rt.state.work_area && !rt.state.changes_menu.open);
         assert_eq!(project.project_id, "registered-id");
+        assert_eq!(project.target, "worktree:abc");
         assert_eq!(project.view, ProjectSubView::Changes);
     }
 }
