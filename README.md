@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/rune/assets/tot-linux-icon.png" width="88" height="88" alt="Tot app icon">
+  <img src="apps/rune/assets/tot-linux-icon.png" width="96" height="96" alt="Tot app icon">
 </p>
 
 <h1 align="center">Tot</h1>
@@ -7,61 +7,46 @@
 <p align="center"><strong>One conversation for all your coding agents.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/hapwi/tot/releases/latest">Download for macOS or Linux</a> ·
-  <a href="https://source.tanstack.com/@hapwi/tot/releases">Release notes</a> ·
-  <a href="docs/desktop-install.md">Install guide</a> ·
-  <a href="#run-tot-dev">Run Tot Dev</a>
+  Tot is a local-first alternative to T3 Code with an agent engine written entirely in Blood.<br>
+  Give Tot a feature to build. It coordinates Codex and Claude Code across your repositories<br>
+  and brings the changes back to you for review.
 </p>
 
-Tell Tot what you want to build. It brings in the right projects, starts the work in parallel and brings the results back to the same chat. Change your mind halfway through? Send another message.
+<h3 align="center"><a href="https://github.com/hapwi/tot/releases/latest">Download Tot for macOS and Linux</a></h3>
+
+<p align="center">Apple silicon · Linux x64 · Open source</p>
 
 ![Tot coordinating read-only link sharing in Field Notes and the matching update in Guidebook](docs/images/tot-conversation.png)
 
-## From one request to two pull requests
+## One feature, two repositories
 
-> Add link sharing to Field Notes and update the guide. Keep everything local until I’ve tried it.
+> Add shareable links to Field Notes and update the user guide in Guidebook. Keep the changes local until I’ve tried them.
 
-**Tot coordinates.** Field Notes and Guidebook each have a project lead that knows its repository. You can talk to either one directly, or stay in the main chat and let Tot coordinate both.
+Tot starts work on the app and the guide in parallel. Each agent follows its project’s instructions and works in a separate Git worktree, leaving your current edits in place.
 
-**Project threads do the work.** Each lead opens a thread for implementation and checks the result. Independent changes start in separate Git worktrees by default, so the edits already in your folder stay put.
+> Actually, make the links read-only.
 
-**You can steer as you go.** Say “make the links read-only” and the same threads pick up the change. Open **In flight** to see who’s working, or wait for Tot to bring back the results, the checks that ran and anything still unresolved.
+Say it once. Tot passes the change to both agents so the guide matches what the app does. You can keep chatting while they work or open **In flight** to see what’s happening in each repository.
 
-![The In flight panel groups a Codex thread and a Claude thread by project](docs/images/tot-threads.png)
+![In flight shows Codex working on Field Notes and Claude Code updating Guidebook](docs/images/tot-threads.png)
 
-When you’re ready, ask Tot to open a PR in each repository. You can review the changes, ask for another pass or leave them local.
+## Review both changes in one place
 
-## Run it on your own computer
+Inspect the diffs, try the feature in the built-in browser and ask for another pass right beside the conversation. Tot reports which checks ran and what still needs your attention. When you’re ready, ask it to open a pull request in each repository.
 
-Tot has a native [Rune desktop](apps/rune) and a single [Blood host](backend/blood). The host keeps your conversations, project history and settings together in `tot.db`. It runs your tools and coordinates agents. You choose where it runs.
+Your projects and conversation history stay on your computer. You choose the model and can switch providers without starting a new chat. Your chosen provider processes the prompts and context you send it.
 
-- **Use the coding agents you already have.** Sign in to a supported provider such as Codex or Claude Code on the host. Your provider processes the prompts and context you send it.
-- **Keep your workflow.** Work with local repositories, project instructions and [skills](docs/shared-skills.md). Inspect files, diffs and terminals from the desktop. Ask Tot to [track issues, guide a review or record a browser preview](docs/project-tools.md).
-- **Pick up on another machine.** Connect your Mac to a Linux host over a [private network](docs/private-network.md). The same projects, conversations and running work follow you.
+---
 
-## Get started
+<p align="center">
+  <strong><a href="https://github.com/hapwi/tot/releases/latest">Download the latest stable release</a></strong><br>
+  macOS on Apple silicon (.dmg) &nbsp;·&nbsp; Linux x64 (.AppImage)
+</p>
 
-[Download the latest stable release](https://github.com/hapwi/tot/releases/latest). On **Apple silicon Macs**, open the DMG and drag Tot into Applications. On **Linux x64**, make the AppImage executable and open it.
-
-1. Choose **Host on this computer** or **Connect to existing Tot**.
-2. Connect a provider on the host and choose a model.
-3. Add a folder under **Projects**. Try “What changed here this week?” or ask Tot to start a new project.
-
-This README shows the Blood edition in development. Check the [changelog](CHANGELOG.md) for what’s in Stable. [Moving an existing host to Blood?](scripts/UPGRADE.md) Keep your old installation and data until you’ve verified the upgrade.
-
-## Run Tot Dev
-
-With Blood, a C toolchain, Rust, Rune’s native dependencies and Bun installed, run these commands from the repository root.
-
-```sh
-bun install --frozen-lockfile --ignore-scripts
-scripts/tot deps
-scripts/tot dev
-```
-
-Tot Dev opens a separate profile for this checkout. The [development guide](docs/development.md) covers tool versions, running the Mac client against Linux and targeted tests. See [how a request runs](docs/blood-rune.md) or [how projects manage threads](docs/owned-projects.md).
-
-Development happens on [TanStack Source](https://source.tanstack.com/@hapwi/tot). GitHub hosts [desktop builds and downloads](https://github.com/hapwi/tot/releases).
+<p align="center">
+  <a href="CHANGELOG.md">What’s new</a> ·
+  <a href="https://github.com/hapwi/tot/releases">All releases</a>
+</p>
 
 ## License
 
