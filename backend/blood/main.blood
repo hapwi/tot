@@ -1082,7 +1082,9 @@ pub fn main() -> u8 {
                             defer std.tasks.Task.cancel(move viewer)
                             defer viewers.close()
                             defer jobs.close()
-                            provide { Host(changes, inbox, db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
+                            // Host routes can launch parallel checkout scans, including on the
+                            // listener. Use the same fixed environment as the HTTP workers.
+                            provide { std.sys.Env.Fixed(variables.clone()), Host(changes, inbox, db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
                                 serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider)?
                             }
                         }
