@@ -135,12 +135,10 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value, exec
         [plan.clone(),retained.clone()],"[]")?
     if removed!="[]" {
         let .Some(tx) = execution else { return "" }
-        let view = ordered_overview(host,tx,connected_environment(host)?)?
-        if first(host,r#"SELECT 1 FROM json_each(?1) o WHERE NOT EXISTS(
-            SELECT 1 FROM json_each(?2,'$.items') v WHERE v.value->>'id'=o.value->>'id'
-            AND v.value->>'state' IN ('cancelled','done'))
+        let allowed = archivable_steps(host,tx,plan)?
+        if first(host,r#"SELECT 1 FROM json_each(?1) o WHERE o.value->>'id' NOT IN (SELECT value FROM json_each(?2))
             OR EXISTS(SELECT 1 FROM json_each(?3) n,json_each(n.value,'$.dependsOn') d
-                WHERE d.value=o.value->>'id') LIMIT 1"#,[removed.clone(),view,retained.clone()],"")?=="1" { return "" }
+                WHERE d.value=o.value->>'id') LIMIT 1"#,[removed.clone(),allowed,retained.clone()],"")?=="1" { return "" }
     }
     let items = "[]"
     let ids = std.Set.new<str>()
@@ -174,9 +172,7 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value, exec
         json_set(json(?3),'$.workId',?4,'$.evidence',?5),'updatedAt',?6)"#,
         [version.clone(),items,setting(host,"work-source:$source","{}")?,source.clone(),evidence.clone(),worker_now(host)?],"")?
     let result = first(host,"SELECT json_object('version',?1+1,'recorded',json('true'),'fingerprint',?2)",[version,fingerprint],"")?
-    run_sql(host,r#"INSERT INTO settings(key,value)
-        SELECT 'ordered-archive:'||(value->>'id'),json_object('version',?2->>'version','items',json_array(json(value)),
-            'archived',json('true'),'source',?2->'source') FROM json_each(?1)"#,[removed,plan.clone()])?
+    if removed!="[]" { archive_steps(host,plan,removed)? }
     save_setting(host,"ordered-work",next)?
     // Record explicit resumption evidence only for a deferred assignment
     // that actually became eligible. This receipt never launches a run.

@@ -73,7 +73,7 @@ priv fn step_workers(host: Tx, work: str, env: str) -> str needs { SQLite } fail
 // user message off the activity feed. Fetch the exact text on demand.
 fn ordered_overview(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let plan = setting(host,"ordered-work","")?
-    if env=="" || plan=="" || plan=="null" { return "null" }
+    if env=="" || plan=="" || plan=="null" || scalar(host,"SELECT json_array_length(?,'$.items')",plan,"0")?=="0" { return "null" }
     let raw_session = chat_owner(host,tx)?
     if raw_session=="" { return "null" }
     let session = std.json.decode<std.json.Value>(raw_session)?

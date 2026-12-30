@@ -156,3 +156,47 @@ test "ordered replacement frees cancelled slots without losing pending steps or 
         assert scalar(host,"SELECT ?->>'$.items[0].gate'",archived,"")?=="cancelled"
     }
 }
+
+test "idle plan cleanup drains a full plan and retains live dependency chains" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Check first"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let raw = first(host,r#"WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<32)
+            SELECT json_object('version',0,'evidence','Check first','items',json_group_array(json_object(
+            'id','s'||n,'title','Check','request','Check first','finishCriteria','Checked','completion','outcome',
+            'gate',CASE n WHEN 1 THEN 'continue' WHEN 3 THEN 'deferred' ELSE 'cancelled' END,
+            'dependsOn',json(CASE n WHEN 2 THEN '["s1"]' WHEN 3 THEN '["s2"]' ELSE '[]' END)) ORDER BY n)) FROM ids"#,[],"")?
+        assert order_request(host,"origin-0001",words,std.json.decode<std.json.Value>(raw)?)?!=""
+        let _ = update_task_activity(host,"origin-0001","run-origin-0001",std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:s1","action":"done","requestId":"done-1","revision":0,"evidence":"Check first","reason":"Checked"}"#)?)?
+        // An active turn prevents version changes while a control can still be answered.
+        let before = setting(host,"ordered-work","")?
+        let thread = attr(session,"threadId")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE thread_id=?",[thread.clone()])?
+        assert !reconcile_ordered_plan(host,tx)?
+        assert setting(host,"ordered-work","")?==before && !marked(host,"ordered-archive:s32")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE thread_id=?",[thread])?
+        assert reconcile_ordered_plan(host,tx)?
+        let saved = setting(host,"ordered-work","")?
+        assert scalar(host,"SELECT json_array_length(?,'$.items')",saved,"")?=="3"
+        assert scalar(host,"SELECT ?->>'$.items[2].gate'",saved,"")?=="deferred"
+        assert !reconcile_ordered_plan(host,tx)?
+        assert marked(host,"ordered-archive:s32")? && !marked(host,"ordered-archive:s2")?
+        assert ordered_candidate(host,tx,std.json.decode<std.json.Value>(chat_owner(host,tx)?)?)?==""
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[2].gate','cancelled')",saved,"")?)?
+        assert reconcile_ordered_plan(host,tx)?
+        assert ordered_overview(host,tx,"env")?=="null"
+        assert scalar(host,"SELECT ?->>'version'",setting(host,"ordered-work","")?,"")?=="3"
+        assert !reconcile_ordered_plan(host,tx)?
+        assert marked(host,"ordered-archive:s1")?
+    }
+}

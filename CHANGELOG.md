@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Find a saved work plan from desktop search even when nothing is running. Tot can archive verified and cancelled steps during plan updates to make room for new work while preserving unfinished steps and dependencies.
+- Find a saved work plan from desktop search even when nothing is running. Tot automatically archives verified and cancelled steps on startup and as work finishes, keeping any steps needed for unfinished work, holds or approvals.
 - Desktop chat hides inactive work plans and refreshes the indicator while the panel is closed. Running work gets a subtle text shimmer in place of the status dot.
-
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.

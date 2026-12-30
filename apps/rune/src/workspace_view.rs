@@ -2093,6 +2093,10 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
             .child(col().w_full().max_w(640.).gap(18.).items_center().child(body))), c)
 }
 
+fn flight_title(s: &State) -> &'static str {
+    if s.attention.show_saved_plan { "Saved work plan" } else { "In flight" }
+}
+
 fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let unfinished = s.attention.items(&s.catalog);
     let mut needs_you = 0usize;
@@ -2144,7 +2148,7 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let header = row().key("flight-heading").w_full().min_h(56.)
         .px(side + 12.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(label("In flight", TITLE, c.text))
+        .child(label(flight_title(s), TITLE, c.text))
         .child(el().grow(1.))
         .child(summary)
         .child(
@@ -2191,6 +2195,18 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     }
     let mut groups = usize::from(main_working);
     if let Some(plan) = s.attention.plan(&s.catalog) {
+        if s.attention.show_saved_plan && !plan.needs_attention() {
+            let reason = if let Some(step) = plan.items.iter().find(|step|
+                matches!(step.state.as_str(), "review" | "blocked" | "held" | "incomplete" | "stopped" | "shipment"))
+            {
+                format!("This plan is inactive. Ask Tot to review “{}” before continuing.", step.title)
+            } else if plan.items.iter().any(|step| step.state == "waiting") {
+                "This plan is inactive. Ask Tot to check the prerequisites before continuing.".into()
+            } else {
+                "No steps are running. Tot keeps any steps still needed for task history or controls.".into()
+            };
+            list = list.child(label(&reason, META, c.secondary).key("saved-plan-status").w_full().wrap());
+        }
         list = list.child(attention::plan(s, plan, c));
         groups += 1;
     }
@@ -2336,7 +2352,9 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     } else if groups == 0 && !has_decisions && unfinished.is_some()
         && s.attention.read_error.is_none() && s.attention.action_error.is_none()
     {
-        let title = if !s.catalog_loaded { "Checking activity…" } else { "No work in flight" };
+        let title = if !s.catalog_loaded { "Checking activity…" }
+            else if s.attention.show_saved_plan { "No saved work plan" }
+            else { "No work in flight" };
         list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title));
     }
 
@@ -2411,7 +2429,7 @@ fn flight_inspector(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], nar
     let w = (size.0 - left - right - margin * 2.).clamp(0., 640.);
     let h = (size.1 - top - bottom - margin * 2.).clamp(0., 560.);
     let dialog = floating_surface(
-        col().key("flight-inspector").role("dialog").label("In flight")
+        col().key("flight-inspector").role("dialog").label(flight_title(s))
             .size(w, h).modal_tx(true, close_flight_inspector)
             .child(flight_content(s, c, narrow || w < 520.)),
         c, 14.,
