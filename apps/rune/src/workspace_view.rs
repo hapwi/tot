@@ -66,8 +66,8 @@ const TRANSCRIPT_TRAILING: f32 = 18.;
 const MAIN_ORB_SIZE: f32 = 48.;
 const MAIN_NAME_HEIGHT: f32 = 28.;
 const MAIN_IDENTITY_TOP: f32 = 8.;
-const MAIN_IDENTITY_GAP: f32 = 5.;
-pub(super) const MAIN_IDENTITY_HEIGHT: f32 = MAIN_IDENTITY_TOP + MAIN_ORB_SIZE + MAIN_IDENTITY_GAP + MAIN_NAME_HEIGHT;
+const MAIN_NAME_TOP: f32 = MAIN_IDENTITY_TOP + MAIN_ORB_SIZE - 5.;
+pub(super) const MAIN_IDENTITY_HEIGHT: f32 = MAIN_NAME_TOP + MAIN_NAME_HEIGHT;
 const TRANSCRIPT_BOTTOM_FADE: f32 = 32.;
 const ACTIVITY_CARD_HEIGHT: f32 = 28.;
 const ACTIVITY_CARD_INSET: f32 = 4.;
@@ -4139,8 +4139,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if main_identity {
         stage = stage.child(
             col().key("main-chat-identity").pin(Some(0.), Some(0.), Some(0.), None)
-                .items_center().pt(MAIN_IDENTITY_TOP).gap(MAIN_IDENTITY_GAP)
-                .child(mark(s, None, MAIN_ORB_SIZE, &c).key("main-chat-orb").a11y_hidden())
+                .items_center().pt(MAIN_NAME_TOP)
                 .child(row().key("main-chat-profile").max_w(column).h(MAIN_NAME_HEIGHT).px(14.)
                     .items_center().radius(14.).fill(c.pill).hover_fill(c.edge)
                     .border_gradient(1., c.edge_top, c.edge).shadow(1., 2., c.shadow.alpha(0.3))
@@ -4151,7 +4150,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::General);
                     })
                     .child(label(title, TextStyle::new(15., 600.), c.text)
-                        .key("main-chat-name").shrink().min_w(0.).max_lines(1))),
+                        .key("main-chat-name").shrink().min_w(0.).max_lines(1)))
+                .child(row().pin(Some(0.), Some(MAIN_IDENTITY_TOP), Some(0.), None).justify_center()
+                    .child(mark(s, None, MAIN_ORB_SIZE, &c).key("main-chat-orb").a11y_hidden())),
         );
     }
     if !opening && s.away_from_latest && rendered_entries > 0 {
