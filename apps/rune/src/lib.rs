@@ -1231,6 +1231,7 @@ impl State {
                 let changed_environment = !same_environment && self.catalog.environment_id.is_some();
                 if changed_environment {
                     self.recent.clear();
+                    self.changes_menu = Default::default();
                     self.media = Default::default();
                 }
                 let previous_target = self.target();
@@ -2743,6 +2744,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             changed = true;
         }
+    }
+    if !s.embedded && s.catalog_loaded && s.history_loaded && s.catalog_error.is_none()
+        && s.surfaces.scopes().can_read && !s.catalog.project_bots.is_empty()
+    {
+        s.changes_menu.prewarm(&s.host, s.wake.as_ref());
     }
     changed |= s.changes_menu.poll();
     changed |= s.add_project.poll();

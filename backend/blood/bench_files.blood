@@ -202,7 +202,10 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool, known:
         url.push("&path=")
         std.url.encode_form(mut url,path)
         let thread = attr(selected,"threadId")
-        if thread!="" {
+        if attr(selected,"target")!="" {
+            url.push("&target=")
+            std.url.encode_form(mut url,attr(selected,"target"))
+        } else if thread!="" {
             url.push("&threadId=")
             std.url.encode_form(mut url,thread)
         }

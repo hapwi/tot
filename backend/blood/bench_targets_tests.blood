@@ -36,8 +36,8 @@ test "bench git isolates roots, resolves named bases and preserves bounded liter
     }
 }
 
-test "workbench target list includes only active verified worker worktrees" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+test "workbench target list verifies Git worktrees and restricts managed workers" {
+    provide { std.tasks.PoolTasks, SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-targets", |dir: str| -> () {
             let root = bench_fixture(dir)?
             let db = SQLite.open(":memory:")
@@ -68,6 +68,20 @@ test "workbench target list includes only active verified worker worktrees" {
             } else { assert false }
             run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='child'",[])?
             assert bench_targets(tx,tx,workspace)?.body==primary.body
+            let linked = "$root linked"
+            assert checkout_git(root,["worktree","add","-qb","feature/test",linked.clone()]).is_some()
+            let .Text(page) = bench_targets(tx,tx,workspace)?.body else { assert false; return }
+            let id = scalar(tx,"SELECT ?->>'$.targets[1].id'",page.clone(),"")?
+            assert id.starts_with("worktree:") && page.contains("feature/test")
+            let selected = bench_read_workspace(tx,tx,"p",id,"")?
+            assert attr(std.json.decode<std.json.Value>(selected)?,"root")==linked
+            std.sys.write_text("$linked/file","only here\n")?
+            let .Text(changes) = bench_changed_page(tx,tx,"")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->>'$.items[0].target'",changes,"")?==id
+            let .Text(diff) = change_get(tx,selected,"path=file")?.body else { assert false; return }
+            assert diff.contains("+only here") && diff.contains(id)
+            assert checkout_git(root,["worktree","remove","--force",linked.clone()]).is_some()
+            assert bench_read_workspace(tx,tx,"p",id,"")?==""
         })?
     }
 }

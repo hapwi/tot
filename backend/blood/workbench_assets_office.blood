@@ -63,9 +63,10 @@ priv fn office_file(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs,
     .Some(std.bytes.Bytes.into_vec(move data))
 }
 
-priv fn office_root(host: Tx, tx: Tx, project: str, thread: str) -> str
+priv fn office_root(host: Tx, tx: Tx, project: str, target: str) -> str
     needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
-    let workspace = bench_workspace(host,tx,project,thread)?
+    let .Some(thread) = bench_thread(target,"") else { return "" }
+    let workspace = bench_read_workspace(host,tx,project,target,thread)?
     if workspace=="" { return "" }
     scalar(host,"SELECT ?->>'root'",workspace,"")?
 }
@@ -74,12 +75,12 @@ priv fn office_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, device:
     needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let project = query_arg(req,"projectId","")
     let .Some(path) = bench_path(query_arg(req,"path","")) else { return http.Response.status(400) }
-    let .Some(thread) = bench_thread(query_arg(req,"target",""),"") else { return http.Response.status(400) }
-    let root = office_root(host,tx,project,thread)?
+    let target = query_arg(req,"target","")
+    let root = office_root(host,tx,project,target)?
     if office_file(root,path).is_none() { return denied(422,"Choose a regular DOCX, XLSX or PPTX file inside this workspace.") }
     let key = secret()?
     if first(session_store(host)?,"INSERT INTO viewer_grants(key,kind,origin,device,expires,path,project,thread,root) SELECT ?,'pending',?,?,?,?,?,?,? WHERE (SELECT count(*) FROM viewer_grants WHERE kind IN ('pending','session'))<256 RETURNING key",
-        [digest(key),endpoint.clone(),device.clone(),"${now+60000}",path,project,thread,root],"")?=="" { return denied(429,"Too many open documents.") }
+        [digest(key),endpoint.clone(),device.clone(),"${now+60000}",path,project,target,root],"")?=="" { return denied(429,"Too many open documents.") }
     parity_json(scalar(host,"SELECT json_object('token',?,'office',json('true'))",key,"")?)?
 }
 
