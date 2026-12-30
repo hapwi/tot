@@ -1625,6 +1625,11 @@ final class ViewportTests: XCTestCase {
             }
             XCTAssertTrue(header.waitForExistence(timeout: 5), "Missing project sender header \(identifier)")
             XCTAssertEqual(header.label, expectedLabel)
+            if identifier == "proj-main-handoff" {
+                XCTAssertEqual(header.frame.midX, midX, accuracy: 2)
+                XCTAssertFalse(app.descendants(matching: .any)["tot.agent-bubble.\(identifier)"].exists)
+                continue
+            }
             XCTAssertLessThan(header.frame.minX, midX - 40, "\(identifier) must align on the left in user-writable project chat")
             XCTAssertLessThan(header.frame.midX, midX)
             let inset = app.descendants(matching: .any)["tot.agent-bubble.\(identifier)"].firstMatch

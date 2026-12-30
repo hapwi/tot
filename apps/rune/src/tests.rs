@@ -7950,9 +7950,7 @@ fn project_receipt_and_later_review_share_one_incoming_row() {
         let [x, _, width, _] = find(&rt, &format!("entry/{id}")).unwrap();
         let [sx, _, sw, _] = find(&rt, &format!("entry/{id}/sender-heading")).unwrap();
         assert!((sx + sw / 2. - (x + width / 2.)).abs() <= 1., "{id} sender should be centered");
-        let prompt = rt.elements().into_iter().find(|el| el.text.as_deref() == Some(text)).unwrap();
-        let [px, _, pw, _] = prompt.rect;
-        assert!((px + pw + 14. - x - width).abs() <= 1., "{id} prompt should be on the right");
+        assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some(text)));
     }
     assert!(find(&rt, "entry/queued/delivery-status").is_some());
     assert!(find(&rt, "received/entry/review").is_none());
@@ -7961,12 +7959,12 @@ fn project_receipt_and_later_review_share_one_incoming_row() {
     assert!((x + w / 2. - left - width / 2.).abs() <= 1.);
     let reply = rt.elements().into_iter().find(|el| el.text.as_deref() == Some("Checked the layout.")).unwrap();
     assert!((reply.rect[0] - left).abs() <= 1.);
-    assert!(find(&rt, "entry/direct").is_some());
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("My direct request.")));
     assert!(find(&rt, "received/entry/direct").is_none());
 }
 
 #[test]
-fn project_tot_activity_restores_missing_prompt_and_keeps_the_reply_visible() {
+fn project_tot_activity_restores_missing_marker_and_keeps_the_reply_visible() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
     s.messages = serde_json::from_value(json!([
@@ -7978,9 +7976,8 @@ fn project_tot_activity_restores_missing_prompt_and_keeps_the_reply_visible() {
     settle(&mut rt);
     assert!(find(&rt, "entry/direct").is_some());
     assert!(find(&rt, "received/entry/report").is_some());
-    let [x, _, width, _] = find(&rt, "entry/report").unwrap();
-    let prompt = rt.elements().into_iter().find(|el| el.text.as_deref() == Some("Check the layout.")).unwrap();
-    assert!((prompt.rect[0] + prompt.rect[2] + 14. - x - width).abs() <= 1.);
+    let [x, _, _, _] = find(&rt, "entry/report").unwrap();
+    assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Check the layout.")));
     for text in ["Checked the layout.", "Your direct reply."] {
         let reply = rt.elements().into_iter().find(|el| el.text.as_deref() == Some(text)).unwrap();
         assert!((reply.rect[0] - x).abs() <= 1.);

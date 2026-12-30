@@ -45,7 +45,7 @@ test "Main selects project leads by ID and each status handoff carries only its 
             assert codex_run_model(tx,"env",selection.replace("default","priority"))?==""
             save_setting(tx,"preferences",scalar(tx,"SELECT json_object('projectBotModel',json(?))",selection,"")?)?
             let receipt = accept_tool(db,plan,started,call,.None)?
-            assert receipt.starts_with("{") && receipt.contains("tot_thread_wait")
+            assert receipt.starts_with("{") && receipt.contains("end this turn") && !receipt.contains("tot_thread_wait")
             let retry = std.json.decode<std.json.Value>(std.json.encode(pickem).replace("Give me","Report"))?
             assert handoff_project(tx,tx,plan,retry)?==receipt
             assert handoff_project(tx,tx,plan,nico)?.starts_with("{")

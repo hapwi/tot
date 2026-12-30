@@ -83,11 +83,13 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return false }
     if !driver_supports_active_steering(execution_thread_driver(tx,thread,"")?) { return false }
     if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return false }
+    // Bound the join before reading message payloads from long conversations.
     let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId','$.modelSelection'),
         '$.id',?3->>'messageId','$.runId',r.run_id,'$.nodeId',r.payload_json->>'rootNodeId',
         '$.role','user','$.streaming',json('false'),'$.createdAt',?4,'$.updatedAt',?4)
-        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
-        JOIN orchestration_v2_projection_messages u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
+        FROM (SELECT * FROM orchestration_v2_projection_threads WHERE thread_id=?1) t
+        JOIN (SELECT * FROM orchestration_v2_projection_runs WHERE run_id=?2) r USING(thread_id)
+        JOIN (SELECT * FROM orchestration_v2_projection_messages WHERE run_id=?2) u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
             AND u.message_id=r.payload_json->>'userMessageId'
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.provider_thread_id=t.active_provider_thread_id
           AND t.interaction_mode='default'

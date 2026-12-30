@@ -838,6 +838,12 @@ struct WorkerThreadView: View {
         } else if item.isAgentHandoff, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let sender = store.resolvedSender(for: item, channel: channel, workerProjectId: agent?.projectId)
             switch MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: channel?.projectId != nil) {
+            case .leading where sender.avatar == .main:
+                VStack(spacing: 8) {
+                    senderHeader(item, sender, size: 22)
+                    MessageAttachments(photos: displayedPhotos, published: true)
+                }
+                .frame(maxWidth: .infinity)
             case .leading:
                 VStack(alignment: .leading, spacing: 8) {
                     senderHeader(item, sender, size: 22)

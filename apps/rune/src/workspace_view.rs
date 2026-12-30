@@ -4029,8 +4029,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let delivery = if from_main { &message.delivery_id } else { &message.project_request_id };
         let first_request = (from_main || report.is_some()) && delivery.as_deref().map(|id| ("delivery", id))
             .or_else(|| message.thread_run()).is_none_or(|key| shown_requests.insert(key));
-        // Older hosts and partial history may only have the report.
-        let missing_prompt = report.filter(|_| first_request);
         let project_reply = if project_chat && message.role == "assistant" {
             message.thread_run().map(|run| (run, sender_id))
         } else {
@@ -4041,7 +4039,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Search jumps must address the outer virtual row even when its contents are offscreen.
         let continuation = (follows_merge || continues_project_reply).then(|| format!("continuation/{entry}"));
         let row_key = continuation.as_deref().unwrap_or(&entry);
-        matches.record(row_key, missing_prompt, paced_body);
+        if !from_main { matches.record(row_key, None, paced_body); }
         let found = s.chat_find.current.as_deref() == Some(row_key);
         if !follows_merge { merge_run = None; }
         let verified_merges = if message.role == "assistant" {
@@ -4067,7 +4065,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             continue;
         }
         let group = transcript_rows::Group {
-            same_speaker_group, earlier_request, continues_project_reply, follows_merge, first_request, show_files,
+            same_speaker_group, earlier_request, continues_project_reply, follows_merge, first_request, from_main, show_files,
         };
         // Merged activity segments have their own ordering. Verified PR
         // decorations borrow this frame's lookup and must stay current.
