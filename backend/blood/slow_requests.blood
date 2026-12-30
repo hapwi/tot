@@ -63,24 +63,69 @@ fn queue_slow(jobs: std.sync.Channel<SlowJob>, move job: SlowJob) -> bool {
     }
 }
 
+struct SlowConfig {
+    usage_ready: bool, port: u16, is_viewer: bool,
+    executable: str, claude_executable: str, opencode_executable: str,
+    grok_executable: str, pi_executable: str, antigravity_executable: str,
+    instance: str, gateway_key: str, home: str, codex_home: str,
+    release: str, hostname: str, public_origin: str
+}
+
+// Open the worker's SQLite handle lazily on its first job so cold startup
+// never pays for five idle database connections and page caches up front.
+fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>,
+    changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, cfg: SlowConfig)
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+    let .Ok(first_job) = try jobs.recv() else { return }
+    let db = SQLite.open_runtime()
+    if db==0 {
+        let SlowJob { wake, .. } = move first_job
+        wake.release()
+        return
+    }
+    defer { let _ = SQLite.close(db) }
+    if SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON")!=0 {
+        let SlowJob { wake, .. } = move first_job
+        wake.release()
+        return
+    }
+    if cfg.is_viewer {
+        if (try init_viewer_worker(db)) is .Err {
+            let SlowJob { wake, .. } = move first_job
+            wake.release()
+            return
+        }
+    }
+    let _ = SQLite.changes(db)
+    provide { Host(changes, inbox, db, cfg.usage_ready, cfg.port, cfg.executable.clone(), cfg.claude_executable.clone(), cfg.opencode_executable.clone(), cfg.grok_executable.clone(), cfg.pi_executable.clone(), cfg.antigravity_executable.clone(), cfg.instance.clone(), cfg.gateway_key.clone(), cfg.home.clone(), cfg.codex_home.clone(), cfg.release.clone(), cfg.hostname.clone(), cfg.public_origin.clone()) } {
+        handle_slow_job(move first_job,replies,db,cfg.instance,cfg.port,cfg.public_origin)
+        serve_slow(jobs,replies,db,cfg.instance,cfg.port,cfg.public_origin)
+    }
+}
+
+priv fn handle_slow_job(move job: SlowJob, replies: std.sync.Channel<SlowReply>, db: u64, instance: str, port: u16, public_origin: str)
+    needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let SlowJob { id, req, date, wake } = move job
+    let transport = request_endpoint(db,req,"http://127.0.0.1:$port",public_origin)
+    let bytes = std.bytes.Bytes.new()
+    let pending: Option<http.Response> = if req.route_id()==353 && query_arg(req,"kind","")=="stream" {
+        provide { SimulatorWriter(id,replies,wake) } {
+            simulator_stream(db,req,transport,instance) ?? .Some(http.Response.status(503))
+        }
+    } else { .Some(http.App.handle(mut req)) }
+    if pending is .Some(reply) {
+        let done = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
+        http.write_response(mut bytes,move done,date.view_of(),true,.Full)
+    }
+    let _ = simulator_reply(replies,SlowReply { id, bytes })
+    wake.wake()
+    wake.release()
+}
+
 fn serve_slow(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, db: u64, instance: str, port: u16, public_origin: str)
     needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
     while (try jobs.recv()) is .Ok(job) {
-        let SlowJob { id, req, date, wake } = move job
-        let transport = request_endpoint(db,req,"http://127.0.0.1:$port",public_origin)
-        let bytes = std.bytes.Bytes.new()
-        let pending: Option<http.Response> = if req.route_id()==353 && query_arg(req,"kind","")=="stream" {
-            provide { SimulatorWriter(id,replies,wake) } {
-                simulator_stream(db,req,transport,instance) ?? .Some(http.Response.status(503))
-            }
-        } else { .Some(http.App.handle(mut req)) }
-        if pending is .Some(reply) {
-            let done = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
-            http.write_response(mut bytes,move done,date.view_of(),true,.Full)
-        }
-        let _ = simulator_reply(replies,SlowReply { id, bytes })
-        wake.wake()
-        wake.release()
+        handle_slow_job(move job,replies,db,instance,port,public_origin)
     }
 }
 

@@ -424,6 +424,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u1
         if leased {
             std.sys.Poll.register(mut lease,0,std.sys.Token { raw: 1u64 },std.sys.Interest.of(.Readable))?
         }
+        std.sys.Stdio.write_out("$endpoint\n")?
         let events: Vec<std.sys.PollEvent> = Vec.new()
         while !reactor.is_drained() {
             let before = std.sys.Clock.now() / 1000000

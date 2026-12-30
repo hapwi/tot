@@ -17,8 +17,30 @@ fn memory_store(tx: Tx) -> bool needs { SQLite } fails { DbError } {
 
 priv fn storage_contention(code: i32) -> bool { (code & 255)==5 || (code & 255)==6 }
 
+fn json_text_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status,move body).with_content_type("application/json")
+}
+
 fn check_db(code: i32) fails { DbError } {
     if code != 0 { fail DbError { code } }
+}
+
+priv fn begin_tx(db: u64, nested: bool, write: bool) -> i32 needs { SQLite } {
+    if nested && !write { return 0 }
+    SQLite.exec(db, if nested { "SAVEPOINT tot_call" } else if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
+}
+
+priv fn commit_tx(db: u64, nested: bool, write: bool) -> i32 needs { SQLite } {
+    if nested && !write { return 0 }
+    SQLite.exec(db, if nested { "RELEASE tot_call" } else { "COMMIT" })
+}
+
+priv fn rollback_tx(db: u64, nested: bool, write: bool) needs { SQLite } {
+    if nested && !write { return }
+    if nested {
+        let _ = SQLite.exec(db,"ROLLBACK TO tot_call")
+        let _ = SQLite.exec(db,"RELEASE tot_call")
+    } else { let _ = SQLite.exec(db,"ROLLBACK") }
 }
 
 fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails E) -> T
@@ -28,18 +50,13 @@ fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails 
     // Only the outer scope may commit. A caught inner failure undoes just
     // its changes, including session data and notification counters.
     let nested = SQLite.in_transaction(db)
-    check_db(SQLite.exec(db, if nested { "SAVEPOINT tot_call" } else if write { "BEGIN IMMEDIATE" } else { "BEGIN" }))?
+    check_db(begin_tx(db, nested, write))?
     let committed = false
     defer {
-        if !committed {
-            if nested {
-                let _ = SQLite.exec(db,"ROLLBACK TO tot_call")
-                let _ = SQLite.exec(db,"RELEASE tot_call")
-            } else { let _ = SQLite.exec(db,"ROLLBACK") }
-        }
+        if !committed { rollback_tx(db, nested, write) }
     }
     let out = body(mut tx)?
-    check_db(SQLite.exec(db,if nested { "RELEASE tot_call" } else { "COMMIT" }))?
+    check_db(commit_tx(db, nested, write))?
     committed = true
     out
 }

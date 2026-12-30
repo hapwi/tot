@@ -34,7 +34,18 @@ fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Mal
     engine_inputs(cwd,false)?
     run("blood",["pkg","fetch","--offline","--frozen"],cwd)?
     let binary = "$work/tot-host"
-    run("blood",["build","--release","--frozen","-o",binary.clone()],cwd)?
+    let has_lld = platform=="Darwin arm64" || try {
+        let _ = invoke("sh",["-c","command -v ld.lld >/dev/null 2>&1"],".",true)?
+        true
+    } catch { Failure { .. } => false, _ => ? }
+    let build_args: Vec<str> = ["build","--release","--frozen","--opt","3"]
+    if has_lld {
+        build_args.push("--lto")
+        build_args.push("thin")
+    }
+    build_args.push("-o")
+    build_args.push(binary.clone())
+    run("blood",build_args.view_of(),cwd)?
     let sum = sha(std.sys.Fs.read(binary)?.view_of())
     std.sys.Fs.create_dir_mode(dest,448u32)?
     errdefer { let _ = try std.sys.Fs.remove_tree(dest) }

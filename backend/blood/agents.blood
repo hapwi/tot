@@ -3,7 +3,7 @@ namespace tot
 // Inventory reads both snapshots under the same locks as the channel catalog.
 // Discovery authorizes a project only while the local checkout still matches.
 fn agent_inventory(host: Tx, tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
-    http.Response.json(200,std.json.decode<std.json.Value>(agent_snapshot(host,tx,now)?)?)
+    json_text_response(200,agent_snapshot(host,tx,now)?)
 }
 
 fn agent_snapshot(host: Tx, tx: Tx, now: i64) -> str needs { SQLite } fails { DbError, std.json.Bad } {

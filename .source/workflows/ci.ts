@@ -86,11 +86,15 @@ export default defineWorkflow('ci', {
       // Blood 0.0.23+ requires BLOOD_OBJ_CACHE outside the checkout.
       // Blood keys objects by compiler and emitted code. Never reuse test verdicts.
       {
-        name: 'Restore Blood compiler objects',
+        name: 'Restore Blood compiler objects and locked packages',
         do: async (ctx) => {
-          const { stdout } = await ctx.sh`runuser -u totci -- git rev-parse HEAD:scripts/ci-blood.sh`
-          await cache({ key: `blood-objects-v2-host-${stdout.trim()}`, paths: [bloodObjects] }).do(ctx)
-          await ctx.sh`mkdir -p ${bloodObjects} && chown -R totci: /home/totci/.cache && chmod 700 ${bloodObjects}`
+          const { stdout: bloodRev } = await ctx.sh`runuser -u totci -- git rev-parse HEAD:scripts/ci-blood.sh`
+          await cache({ key: `blood-objects-v2-host-${bloodRev.trim()}`, paths: [bloodObjects] }).do(ctx)
+          const { stdout: pkgRevs } = await ctx.sh`runuser -u totci -- git rev-parse HEAD:backend/blood/package.lock HEAD:backend/blood/engine/upstream.lock HEAD:scripts/ci-blood.sh`
+          await cache({ key: `blood-pkg-v1-${pkgRevs.trim().split('\n').join('-')}`, paths: ['/home/totci/.cache/blood'] }).do(ctx)
+          const { stdout: bunRev } = await ctx.sh`runuser -u totci -- git rev-parse HEAD:bun.lock`
+          await cache({ key: `bun-cache-v1-${bunRev.trim()}`, paths: ['/home/totci/.bun/install/cache'] }).do(ctx)
+          await ctx.sh`mkdir -p ${bloodObjects} /home/totci/.cache/blood /home/totci/.bun/install/cache && chown -R totci: /home/totci/.cache /home/totci/.bun && chmod 700 ${bloodObjects}`
         },
       },
       {

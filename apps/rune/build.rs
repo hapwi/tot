@@ -74,7 +74,7 @@ fn build_blood_orb() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let status = std::process::Command::new("blood")
         .current_dir("paint")
-        .args(["build", "paint", "--release", "--emit", "staticlib", "-o"])
+        .args(["build", "paint", "--release", "--opt", "3", "--emit", "staticlib", "-o"])
         .arg(out.join("libtot_paint.a"))
         .status()
         .expect("Blood compiler for the desktop orb");

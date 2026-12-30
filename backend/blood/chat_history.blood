@@ -77,6 +77,211 @@ fn chat_positions(host: Tx, before: str, count: i64, replies: bool) -> str needs
     std.json.encode(positions)
 }
 
+priv struct MessageRow {
+    pos: i64, id: str, role: str, text: str, project_id: str,
+    work_id: str, has_work: bool, created_at: str
+}
+
+priv fn is_hidden_result(host: Tx, work_id: str, text: str) -> bool needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT 1 FROM messages item WHERE item.work_id=?1 AND item.text=?2
+        AND (SELECT value FROM settings WHERE key='message-source:'||item.id)->>'itemId' IS NOT NULL LIMIT 1"#,
+        [work_id.clone(),text.clone()],"")? == "1"
+}
+
+// Fast path for /api/act-as: find the newest visible non-streaming assistant reply
+// using a reverse index scan on messages_timeline(created_at) without scanning the table.
+fn latest_reply_id(host: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let before_at = ""
+    let before_pos = 0i64
+    let first_pass = true
+    let fallback_cursor = ""
+    loop {
+        let rows = if first_pass {
+            prepare(host,"SELECT rowid,id,role,work_id,text,created_at FROM messages INDEXED BY messages_timeline ORDER BY created_at DESC LIMIT 32")?
+        } else if fallback_cursor == "" {
+            statement(host,"SELECT rowid,id,role,work_id,text,created_at FROM messages INDEXED BY messages_timeline WHERE created_at<=?1 ORDER BY created_at DESC LIMIT 32",[before_at.clone()])?
+        } else {
+            statement(host,"SELECT rowid,id,role,work_id,text,created_at FROM messages WHERE created_at<?1 OR (created_at=?1 AND rowid<CAST(?2 AS INTEGER)) ORDER BY created_at DESC,rowid DESC LIMIT 32",[before_at.clone(),"$before_pos"])?
+        }
+        defer { let _ = SQLite.finish(rows) }
+        let scanned = 0u64
+        let advanced = false
+        while next_row(rows)? {
+            scanned += 1
+            let raw_pos = column(rows,0)?
+            let parsed: Option<i64> = try std.text.parse_i64(raw_pos)
+            let .Some(pos) = parsed else { fail DbError { code: 19 } }
+            let created_at = column(rows,5)?
+            if !first_pass && fallback_cursor=="" && created_at==before_at && pos>=before_pos { continue }
+            advanced = true
+            before_at = created_at
+            before_pos = pos
+            let role = column(rows,2)?
+            if role!="assistant" { continue }
+            let id = column(rows,1)?
+            let has_work = !SQLite.is_null(rows,3)
+            let work_id = if has_work { column(rows,3)? } else { "" }
+            let text = column(rows,4)?
+            let src = setting(host,"message-source:$id","")?
+            if src!="" {
+                let streaming = (std.json.decode<std.json.Value>(src)?.get("streaming") ?? .Null).as_bool() ?? false
+                if streaming { continue }
+            }
+            if has_work && id=="$work_id:result" && is_hidden_result(host,work_id,text)? { continue }
+            return id
+        }
+        if scanned<32 { return "" }
+        if !first_pass && !advanced { fallback_cursor = "1" }
+        first_pass = false
+    }
+}
+
+priv fn fetch_chat_rows(host: Tx, before_at: str, before_pos: i64, has_before: bool, count: u64)
+    -> Vec<MessageRow> needs { SQLite } fails { DbError } {
+    let out = Vec.with_capacity<MessageRow>(count)
+    let cur_at = before_at.clone()
+    let cur_pos = before_pos
+    let bounded = has_before
+    let use_fallback = false
+    let batch = if count<=64 { 64u64 } else if count<=128 { 128u64 } else { 512u64 }
+    while out.len()<count {
+        let rows = if !bounded {
+            let q = if batch==64 {
+                "SELECT rowid,id,role,text,project_id,work_id,created_at FROM messages INDEXED BY messages_timeline ORDER BY created_at DESC LIMIT 64"
+            } else if batch==128 {
+                "SELECT rowid,id,role,text,project_id,work_id,created_at FROM messages INDEXED BY messages_timeline ORDER BY created_at DESC LIMIT 128"
+            } else {
+                "SELECT rowid,id,role,text,project_id,work_id,created_at FROM messages INDEXED BY messages_timeline ORDER BY created_at DESC LIMIT 512"
+            }
+            prepare(host,q)?
+        } else if !use_fallback {
+            let q = if batch==64 {
+                "SELECT rowid,id,role,text,project_id,work_id,created_at FROM messages INDEXED BY messages_timeline WHERE created_at<=?1 ORDER BY created_at DESC LIMIT 64"
+            } else if batch==128 {
+                "SELECT rowid,id,role,text,project_id,work_id,created_at FROM messages INDEXED BY messages_timeline WHERE created_at<=?1 ORDER BY created_at DESC LIMIT 128"
+            } else {
+                "SELECT rowid,id,role,text,project_id,work_id,created_at FROM messages INDEXED BY messages_timeline WHERE created_at<=?1 ORDER BY created_at DESC LIMIT 512"
+            }
+            statement(host,q,[cur_at.clone()])?
+        } else {
+            statement(host,r#"SELECT rowid,id,role,text,project_id,work_id,created_at
+                FROM messages WHERE created_at<?1 OR (created_at=?1 AND rowid<CAST(?2 AS INTEGER))
+                ORDER BY created_at DESC,rowid DESC LIMIT CAST(?3 AS INTEGER)"#,
+                [cur_at.clone(),"$cur_pos","$batch"])?
+        }
+        defer { let _ = SQLite.finish(rows) }
+        let scanned = 0u64
+        let advanced = false
+        while next_row(rows)? {
+            scanned += 1
+            let raw_pos = column(rows,0)?
+            let parsed: Option<i64> = try std.text.parse_i64(raw_pos)
+            let .Some(pos) = parsed else { fail DbError { code: 19 } }
+            let created_at = column(rows,6)?
+            if bounded && !use_fallback && created_at==cur_at && pos>=cur_pos { continue }
+            advanced = true
+            let id = column(rows,1)?
+            let role = column(rows,2)?
+            let text = column(rows,3)?
+            let project_id = column(rows,4)?
+            let has_work = !SQLite.is_null(rows,5)
+            let work_id = if has_work { column(rows,5)? } else { "" }
+            cur_at = created_at.clone()
+            cur_pos = pos
+            bounded = true
+            if has_work && id=="$work_id:result" && is_hidden_result(host,work_id,text)? { continue }
+            out.push(MessageRow { pos, id, role, text, project_id, work_id, has_work, created_at })
+            if out.len()==count { break }
+        }
+        if scanned<batch { break }
+        if bounded && !advanced { use_fallback = true }
+    }
+    out
+}
+
+priv fn escape_media_id(id: str) -> str {
+    id.replace("%","%25").replace(":","%3A")
+}
+
+priv fn thread_image_photos(raw: str, msg_id: str) -> str fails { std.json.Bad } {
+    let doc = std.json.decode<std.json.Value>(raw)?
+    let atts = doc.get("attachments") ?? .Null
+    if !atts.is_array() || atts.len()==0 { return "" }
+    let encoded_msg = escape_media_id(msg_id)
+    let w = std.json.Writer.with_capacity(256)
+    w.begin_array()
+    for i in 0u64..atts.len() {
+        let item = atts.at(i) ?? .Null
+        if item is .Object { keys, values } {
+            let aid = attr(item,"id")
+            let url = "/api/media?messageId=$encoded_msg&attachmentId=$aid"
+            w.begin_object()
+            let replaced = false
+            for k in 0u64..keys.len() {
+                if keys[k]=="url" {
+                    w.field_str("url",url)
+                    replaced = true
+                } else {
+                    w.field_raw(keys[k],std.json.encode(values[k]))?
+                }
+            }
+            if !replaced { w.field_str("url",url) }
+            w.end_object()
+        } else {
+            w.raw(std.json.encode(item))?
+        }
+    }
+    w.end_array()
+    w.finish()
+}
+
+priv fn load_message_meta(host: Tx, rows: [MessageRow]) -> Map<str,str> needs { SQLite } fails { DbError } {
+    let meta: Map<str,str> = Map.new()
+    if rows.len==0 { return meta }
+    // Fast-path when no message-level settings exist in the store at all.
+    let has_any = first(host,r#"SELECT 1 FROM settings
+        WHERE (key>='message-' AND key<'message.')
+           OR (key>='native-photo-previews:' AND key<'native-photo-previews;')
+           OR (key>='provider-input:' AND key<'provider-input;') LIMIT 1"#, [], "")?
+    if has_any=="" { return meta }
+    let w = std.json.Writer.with_capacity(rows.len*32)
+    w.begin_array()
+    for r in rows { w.str(r.id) }
+    w.end_array()
+    let ids_json = w.finish()
+    let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key IN (
+        SELECT 'message-source:'||value FROM json_each(?1)
+        UNION ALL SELECT 'message-thread-images:'||value FROM json_each(?1)
+        UNION ALL SELECT 'message-photos:'||value FROM json_each(?1)
+        UNION ALL SELECT 'message-reply-target:'||value FROM json_each(?1)
+        UNION ALL SELECT 'native-photo-previews:'||value FROM json_each(?1)
+        UNION ALL SELECT 'provider-input:'||value FROM json_each(?1)
+        UNION ALL SELECT 'persona-photo-intake:'||value FROM json_each(?1))"#, [ids_json])?
+    defer { let _ = SQLite.finish(stmt) }
+    while next_row(stmt)? {
+        meta.insert(column(stmt,0)?,column(stmt,1)?)
+    }
+    meta
+}
+
+priv fn load_photo_previews(host: Tx, rows: [MessageRow], meta: Map<str,str>) -> Map<str,str>
+    needs { SQLite } fails { DbError } {
+    let out: Map<str,str> = Map.new()
+    for r in rows {
+        if r.role!="user" { continue }
+        if meta.lookup("native-photo-previews:${r.id}").is_some() { continue }
+        if meta.lookup("persona-photo-intake:${r.id}").is_some() { continue }
+        let .Some(photo_ids) = meta.lookup("message-photos:${r.id}") else { continue }
+        let items = first(host,r#"SELECT json_group_array(json(a.preview) ORDER BY i.key)
+            FROM tot_photo_archive a JOIN json_each(?2) i ON i.type='text' AND i.value=a.id
+            WHERE a.message_id=?1 AND (SELECT value FROM settings WHERE key='photo:'||a.id)=a.source
+              AND NOT EXISTS (SELECT 1 FROM tot_project_photo_receipts r WHERE r.id=a.id)"#,
+            [r.id.clone(),photo_ids.clone()],"[]")?
+        if items!="" && items!="[]" { out.insert(r.id.clone(),items) }
+    }
+    out
+}
+
 fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let view = query_arg(req,"view","native")
     if view != "native" { return denied(400,"This host supports the native transcript.") }
@@ -84,15 +289,20 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     let limit = std.text.parse_i64(query_arg(req,limit_key,"50")) ?? 0i64
     if limit < 1 || limit > 500 { return denied(400,"Invalid history limit.") }
     let before = query_arg(req,"before","")
-    let boundary = "null"
+    let before_at = ""
+    let before_pos = 0i64
+    let has_before = false
     if before != "" {
         if before.len()>512 { return denied(400,"Invalid history cursor.") }
         let .Ok(raw) = try history_boundary(before) else { return denied(400,"Invalid history cursor.") }
-        if scalar(host,r#"SELECT CASE WHEN json_valid(?1) THEN json_type(?1)='array' AND json_type(?1,'$[0]')='text'
-            AND json_type(?1,'$[1]')='integer' AND ?1->>1 BETWEEN 1 AND 9007199254740991 ELSE 0 END"#,raw,"")? != "1" {
-            return denied(400,"Invalid history cursor.")
-        }
-        boundary = raw
+        let .Ok(parsed) = try std.json.decode<std.json.Value>(raw) else { return denied(400,"Invalid history cursor.") }
+        if !parsed.is_array() || parsed.len()!=2 { return denied(400,"Invalid history cursor.") }
+        let .Some(ts) = (parsed.at(0) ?? .Null).as_str() else { return denied(400,"Invalid history cursor.") }
+        let .Some(pos) = (parsed.at(1) ?? .Null).as_i64() else { return denied(400,"Invalid history cursor.") }
+        if pos < 1 || pos > 9007199254740991 { return denied(400,"Invalid history cursor.") }
+        before_at = ts.clone()
+        before_pos = pos
+        has_before = true
     }
     // An accepted handoff can change the page before Tot writes another
     // message. Include the execution snapshot in the state cache key.
@@ -108,47 +318,106 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
         let hit = first(local,r#"SELECT body FROM tot_last_state WHERE id=1 AND thread=?1 AND cap=?2
             AND (stamp IS NULL OR stamp=unixepoch()) AND snapshot=?3"#,
             [snapshot.clone(),"$limit",state_version(host)?],"")?
-        if hit!="" { return http.Response.text(200,move hit).with_content_type("application/json") }
+        if hit!="" { return json_text_response(200,move hit) }
         stamp = first(host,"SELECT unixepoch() WHERE EXISTS (SELECT 1 FROM settings WHERE key='hapstack-effective' AND value!='null')",[],"")?
     }
-    let positions = chat_positions(host,boundary,limit+1,false)?
-    let page = first(host,r#"WITH window AS (
-        SELECT m.rowid AS pos,m.* FROM messages m
-        WHERE m.rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))
-    ), shown AS (SELECT w.*,
-        (SELECT value FROM settings WHERE key='message-source:'||w.id) AS source,
-        (SELECT value FROM settings WHERE key='message-thread-images:'||w.id) AS thread_images,
-        (SELECT value FROM settings WHERE key='message-photos:'||w.id) AS photo_ids,
-        CASE WHEN w.role='user' THEN (SELECT value FROM settings WHERE key='message-reply-target:'||w.id) END AS reply_target
-        FROM window w ORDER BY created_at DESC,pos DESC LIMIT CAST(?2 AS INTEGER)),
-    previews AS (
-        SELECT m.id AS message_id,json_group_array(json(a.preview) ORDER BY i.key) AS items
-        FROM shown m JOIN tot_photo_archive a ON a.message_id=m.id
-        JOIN json_each(m.photo_ids) i ON i.type='text' AND i.value=a.id
-        WHERE m.role='user' AND (SELECT value FROM settings WHERE key='photo:'||a.id)=a.source
-          AND NOT EXISTS (SELECT 1 FROM tot_project_photo_receipts r WHERE r.id=a.id)
-          AND NOT EXISTS (SELECT 1 FROM settings WHERE key='persona-photo-intake:'||m.id)
-        GROUP BY m.id
-    )
-    SELECT json_object('messages',json_group_array(json_object('id',id,'role',role,'text',text,
-        'reply_to_message_id',reply_target->>'messageId','reply_to',json(reply_target),
-        'project_id',project_id,'work_id',work_id,'created_at',created_at,'position',pos,
-        'streaming',json(coalesce(source->'streaming','false')),'run_id',source->>'runId',
-        'delivery',CASE WHEN role='user' AND EXISTS (SELECT 1 FROM settings input
-            WHERE input.key='provider-input:'||shown.id AND input.value->>'phase'='uncertain'
-              AND input.value->>'delivery'='steer')
-            THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END,
-        'photos',json(coalesce((SELECT value FROM settings WHERE key='native-photo-previews:'||shown.id),
-            nullif((SELECT json_group_array(json(json_set(a.value,'$.url','/api/media?messageId='||replace(replace(shown.id,'%','%25'),':','%3A')||'&attachmentId='||(a.value->>'id'))))
-                FROM json_each(shown.thread_images,'$.attachments') a),'[]'),
-            (SELECT items FROM previews WHERE message_id=shown.id),'[]')),'artifacts',json_array()) ORDER BY created_at,pos),
-        'hasOlder',json(CASE WHEN (SELECT count(*) FROM window)>count(*) THEN 'true' ELSE 'false' END),
-        'cursor',NULL) FROM shown"#,[positions,"$limit"],"")?
-    let next = scalar(host,r#"SELECT json_array(?1->>'$.messages[0].created_at',?1->>'$.messages[0].position')
-        WHERE ?1->>'hasOlder'=1"#,page,"")?
-    if next != "" {
-        page = first(host,"SELECT json_set(?,'$.cursor',?)",[page,std.enc.base64_str(std.bytes.of_str(next),.UrlNoPad)],"")?
+    let cap = limit.to_u64()
+    let fetched = fetch_chat_rows(host,before_at,before_pos,has_before,cap+1)?
+    let has_older = fetched.len()>cap
+    let shown_count = if has_older { cap } else { fetched.len() }
+    let shown = fetched[0..shown_count]
+    let meta = load_message_meta(host,shown)?
+    let previews = load_photo_previews(host,shown,meta)?
+    let w = std.json.Writer.with_capacity(shown_count*512+512)
+    w.begin_object()
+    w.key("messages")
+    w.begin_array()
+    let idx = shown_count
+    while idx>0 {
+        idx -= 1
+        let m = shown[idx]
+        w.begin_object()
+        w.field_str("id",m.id)
+        w.field_str("role",m.role)
+        w.field_str("text",m.text)
+        let reply_raw = if m.role=="user" { meta.lookup("message-reply-target:${m.id}") ?? "" } else { "" }
+        if reply_raw!="" {
+            let reply_doc = std.json.decode<std.json.Value>(reply_raw)?
+            match reply_doc.get_view("messageId") {
+                .Some(v) => match v.as_str() {
+                    .Some(mid) => w.field_str("reply_to_message_id",mid),
+                    .None => w.field_null("reply_to_message_id"),
+                },
+                .None => w.field_null("reply_to_message_id"),
+            }
+            w.field_raw("reply_to",reply_raw)?
+        } else {
+            w.field_null("reply_to_message_id")
+            w.field_null("reply_to")
+        }
+        w.field_str("project_id",m.project_id)
+        if m.has_work { w.field_str("work_id",m.work_id) } else { w.field_null("work_id") }
+        w.field_str("created_at",m.created_at)
+        w.field_i64("position",m.pos)
+        let src_raw = meta.lookup("message-source:${m.id}") ?? ""
+        if src_raw!="" {
+            let src_doc = std.json.decode<std.json.Value>(src_raw)?
+            match try src_doc.get("streaming") {
+                .Ok(v) => w.field_raw("streaming",std.json.encode(v))?,
+                .Err(_) => w.field_bool("streaming",false),
+            }
+            match src_doc.get_view("runId") {
+                .Some(v) => match v.as_str() {
+                    .Some(rid) => w.field_str("run_id",rid),
+                    .None => w.field_null("run_id"),
+                },
+                .None => w.field_null("run_id"),
+            }
+        } else {
+            w.field_bool("streaming",false)
+            w.field_null("run_id")
+        }
+        let unconfirmed = false
+        if m.role=="user" {
+            if meta.lookup("provider-input:${m.id}") is .Some(inp) {
+                let inp_doc = std.json.decode<std.json.Value>(inp)?
+                if attr(inp_doc,"phase")=="uncertain" && attr(inp_doc,"delivery")=="steer" { unconfirmed = true }
+            }
+        }
+        if unconfirmed {
+            w.field_raw("delivery",r#"{"phase":"unconfirmed","error":"Steering delivery was not confirmed."}"#)?
+        } else {
+            w.field_null("delivery")
+        }
+        let photos_json = "[]"
+        if meta.lookup("native-photo-previews:${m.id}") is .Some(native_p) {
+            photos_json = native_p.clone()
+        } else if meta.lookup("message-thread-images:${m.id}") is .Some(ti) {
+            let rendered = thread_image_photos(ti,m.id)?
+            if rendered!="" { photos_json = rendered }
+            else if previews.lookup(m.id) is .Some(p) { photos_json = p.clone() }
+        } else if previews.lookup(m.id) is .Some(p) {
+            photos_json = p.clone()
+        }
+        w.field_raw("photos",photos_json)?
+        w.field_raw("artifacts","[]")?
+        w.end_object()
     }
+    w.end_array()
+    w.field_bool("hasOlder",has_older)
+    if has_older && shown_count>0 {
+        let oldest = shown[shown_count-1]
+        let cw = std.json.Writer.with_capacity(64)
+        cw.begin_array()
+        cw.str(oldest.created_at)
+        cw.i64(oldest.pos)
+        cw.end_array()
+        w.field_str("cursor",std.enc.base64_str(std.bytes.of_str(cw.finish()),.UrlNoPad))
+    } else {
+        w.field_null("cursor")
+    }
+    w.end_object()
+    let page = w.finish()
     let id = query_arg(req,"trackMessageId","")
     if thread != "" && intake_id(id) {
         page = first(host,r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM work WHERE id=?2 AND thread_id=?3 AND message_id=?2)
@@ -164,16 +433,16 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     }
     if thread!="" { page=chat_exchanges(host,tx,move page)? }
     if req.route_id() == 45 { page = native_state(host,page,thread)? }
-    // SQLite constructed the JSON. Keep at most one small response per connection.
+    // Keep at most one small response per connection.
     if cache && page.len()<=1048576 {
         run_sql(session_store(host)?,"INSERT OR REPLACE INTO tot_last_state VALUES(1,?1,?2,?3,nullif(?4,''),?5)",
             [snapshot,"$limit",state_version(host)?,stamp,page.clone()])?
     }
-    http.Response.text(200,move page).with_content_type("application/json")
+    json_text_response(200,move page)
 }
 
 priv fn state_version(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    let local = first(tx,"SELECT total_changes()",[],"")?
+    let local = SQLite.total_changes(tx.db)
     let external = first(tx,"PRAGMA data_version",[],"")?
     "$local:$external"
 }

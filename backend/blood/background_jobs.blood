@@ -54,6 +54,10 @@ priv fn start_background_lane(environment: str, forge: bool, fixed: std.sys.EnvM
 
 priv fn background_lane(environment: str, forge: bool)
     needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    for _ in 0u64..6 {
+        if std.tasks.scope_cancelled() { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }

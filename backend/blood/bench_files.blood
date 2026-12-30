@@ -217,7 +217,7 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool, known:
     } else {
         result = scalar(host,"SELECT json_set(?,'$.kind','unsupported')",base,"")?
     }
-    http.Response.json(200,std.json.decode<std.json.Value>(result)?).with_header("ETag",etag)
+    json_text_response(200,move result).with_header("ETag",etag)
 }
 
 fn bench_file(host: Tx, workspace: str, path: str) -> http.Response

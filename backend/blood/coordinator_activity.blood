@@ -17,7 +17,7 @@ fn coordinator_activity(host: Tx, tx: Tx, req: http.Request) -> http.Response ne
     let explicit = stored_json(host,"work-activity-provider-session:$work")?.as_str() ?? ""
     if backend == "tot-t3" || backend == "tot-provider" || explicit != "" {
         let saved = saved_coordinator_page(host,work,source,explicit,before,after)?
-        if saved != "" { return http.Response.json(200,std.json.decode<std.json.Value>(saved)?) }
+        if saved != "" { return json_text_response(200,move saved) }
         if backend != "tot-t3" || explicit != "" { return denied(403,"The saved Tot activity session is unavailable.") }
     } else if !source.is_null() && backend != "legacy-t3" {
         return denied(403,"The saved activity source is unavailable.")
@@ -69,7 +69,7 @@ fn coordinator_activity(host: Tx, tx: Tx, req: http.Request) -> http.Response ne
           AND coalesce(t.payload_json->>'historyOrigin','native')='native'"#,[thread.clone(),run.clone(),target],"")?
     if status == "" { return denied(403,"The Tot coordinator binding changed.") }
     let page = coordinator_window(tx,thread,run,status,before,after)?
-    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+    json_text_response(200,move page)
 }
 
 // Native cursors count the underlying thread items before the assignment and

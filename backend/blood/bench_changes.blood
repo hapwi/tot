@@ -185,7 +185,7 @@ fn bench_changes(host: Tx, req: http.Request, workspace: str) -> http.Response
                 [result,diff[0..end].clone(),"$binary","$truncated"],"")?
         }
     }
-    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+    json_text_response(200,move result)
 }
 
 priv struct BenchJob { root: str, entry: str }
@@ -286,7 +286,7 @@ fn bench_changed_page(host: Tx, tx: Tx, cursor: str) -> http.Response
     let page = first(host,r#"SELECT json_object('items',json(?),'unavailable',json(?),'nonGit',json(?),
         'truncated',json(?),'scope','working-tree','next',nullif(?,''))"#,
         [std.json.encode(items),std.json.encode(unavailable),std.json.encode(plain),if truncated { "true" } else { "false" },next],"")?
-    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+    json_text_response(200,move page)
 }
 
 priv fn bench_skipped(host: Tx, project: str) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
