@@ -64,6 +64,11 @@ const PHONE_INSET: f32 = 6.;
 const PANEL_RADIUS: f32 = 12.;
 /// Space under the last message, on top of the transcript's 18pt row gap.
 const TRANSCRIPT_TRAILING: f32 = 18.;
+const MAIN_ORB_SIZE: f32 = 48.;
+const MAIN_NAME_HEIGHT: f32 = 28.;
+const MAIN_IDENTITY_TOP: f32 = 8.;
+const MAIN_IDENTITY_GAP: f32 = 5.;
+pub(super) const MAIN_IDENTITY_HEIGHT: f32 = MAIN_IDENTITY_TOP + MAIN_ORB_SIZE + MAIN_IDENTITY_GAP + MAIN_NAME_HEIGHT;
 const TRANSCRIPT_BOTTOM_FADE: f32 = 32.;
 const ACTIVITY_CARD_HEIGHT: f32 = 28.;
 const ACTIVITY_CARD_INSET: f32 = 4.;
@@ -3630,17 +3635,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let wake = s.wake.clone();
     let sliding_split = work_lingering && bench.split() && !bench.dragging;
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
+    // Keep the first message clear at rest. The inset scrolls away beneath the fixed identity.
+    let main_identity = s.page == Page::Main && !mini;
+    let identity_height = if main_identity { MAIN_IDENTITY_HEIGHT } else { 0. };
     let mut transcript = col()
         .key("transcript")
         .w_full()
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .pt(20.)
+        .pt(20. + identity_height)
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 8., 0., bottom_fade)
+        .clip_fade_linear(0., 8. + identity_height, 0., bottom_fade)
         .scroll(ScrollSpec { stick_bottom: true })
         .on_scroll_offset_with_anchor("transcript-rows", "entry/", move |pos, row| {
             let end = pos.max[1];
@@ -4084,6 +4092,28 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.)
         .child(transcript);
+    if main_identity {
+        stage = stage.child(
+            el().h(identity_height + 20.).pin(Some(0.), Some(0.), Some(0.), None)
+                .linear_gradient(0., [(0., c.panel.alpha(0.)), (0.32, c.panel.alpha(0.52)), (1., c.panel.alpha(0.65))])
+                .inert().a11y_hidden(),
+        ).child(
+            col().key("main-chat-identity").pin(Some(0.), Some(0.), Some(0.), None)
+                .items_center().pt(MAIN_IDENTITY_TOP).gap(MAIN_IDENTITY_GAP)
+                .child(mark(s, None, MAIN_ORB_SIZE, &c).key("main-chat-orb").a11y_hidden())
+                .child(row().key("main-chat-profile").max_w(column).h(MAIN_NAME_HEIGHT).px(14.)
+                    .items_center().radius(14.).fill(c.pill).hover_fill(c.edge)
+                    .border_gradient(1., c.edge_top, c.edge).shadow(1., 2., c.shadow.alpha(0.3))
+                    .role("button").label(format!("Assistant settings for {title}"))
+                    .help("Open assistant settings").cursor(Cursor::Pointer).focusable(true).press_on_return()
+                    .on_press(|s: &mut State| {
+                        s.open_surface(DesktopSurface::Settings);
+                        s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::General);
+                    })
+                    .child(label(title, TextStyle::new(15., 600.), c.text)
+                        .key("main-chat-name").shrink().min_w(0.).max_lines(1))),
+        );
+    }
     if !opening && s.away_from_latest && rendered_entries > 0 {
         // Like a messaging app: when replies arrived below while you read back, say so.
         let fresh = matches!(s.unread_visit,
@@ -4092,11 +4122,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             row().pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
                 .justify_center()
                 .child(jump_button("jump-latest", s.embedded, mini, fresh, &c)
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press_tx(move |s: &mut State, tx| {
                             // Land on the first new message when it's below; otherwise the end.
                             if matches!(s.unread_visit, Some(crate::UnreadVisit::Placed { live: true, .. }))
                                 && s.unread_divider_below() {
-                                tx.scroll_key_to("unread-divider", 16.);
+                                tx.scroll_key_to("unread-divider", identity_height + 16.);
                             } else {
                                 s.away_from_latest = false;
                                 tx.scroll_to_bottom("transcript");
@@ -4124,25 +4154,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(mini_chat_header(s, project, title, &c, work_area_size, worker_status()));
     } else if s.page != Page::Main {
         body = body.child(header);
-    } else {
-        if s.embedded {
-            body = body.child(open_channels(&c));
-        }
-        body = body.child(
-            col().key("main-chat-identity").w(column).items_center().pt(8.).gap(5.)
-                .child(mark(s, None, 48., &c).key("main-chat-orb").a11y_hidden())
-                .child(row().key("main-chat-profile").max_w(column).h(28.).px(14.)
-                    .items_center().radius(14.).fill(c.pill).hover_fill(c.edge)
-                    .border_gradient(1., c.edge_top, c.edge).shadow(1., 2., c.shadow.alpha(0.3))
-                    .role("button").label(format!("Assistant settings for {title}"))
-                    .help("Open assistant settings").cursor(Cursor::Pointer).focusable(true).press_on_return()
-                    .on_press(|s: &mut State| {
-                        s.open_surface(DesktopSurface::Settings);
-                        s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::General);
-                    })
-                    .child(label(title, TextStyle::new(15., 600.), c.text)
-                        .key("main-chat-name").shrink().min_w(0.).max_lines(1))),
-        );
+    } else if s.embedded {
+        body = body.child(open_channels(&c));
     }
     // Compact keeps only the draft and its controls.
     if !compact {

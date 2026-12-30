@@ -5597,16 +5597,20 @@ fn unread_opening_waits_for_an_earlier_page_and_reveals_in_one_frame() {
     assert_eq!(rt.state.read_receipts["main"], "reply-10");
     release.send(()).unwrap();
     pump(&mut rt, "unread boundary page", |s| s.transcript_opening.is_none());
-    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, header_y, _, header_h] = find(&rt, "main-chat-profile").unwrap();
+    let top = header_y + header_h;
     let [_, line, ..] = find(&rt, "unread-divider").unwrap();
     let [_, first, ..] = find(&rt, "entry/reply-11").unwrap();
-    assert!((line - top - 16.).abs() < 2., "first visible frame landed at y={line}, viewport starts at {top}");
+    assert!((line - top - 16.).abs() < 2., "first visible frame landed at y={line}, profile ends at {top}");
     assert!(first > line && first - line < 50.);
     let separator = rt.elements().into_iter().find(|node| node.key.as_deref() == Some("unread-divider")).unwrap();
     assert_eq!((&*separator.role, separator.label.as_deref()), ("separator", Some("New messages")));
     assert_eq!(rt.state.read_receipts["main"], "reply-10");
 
-    rt.update(|s, _| s.older_messages[8].text = "An earlier card now takes up more room.\n\n".repeat(14));
+    // The rows just before the divider now extend behind the floating identity.
+    let [_, earlier_y, _, earlier_h] = find(&rt, "entry/reply-4").unwrap();
+    assert!(earlier_y + earlier_h <= find(&rt, "transcript").unwrap()[1]);
+    rt.update(|s, _| s.older_messages[4].text = "An earlier card now takes up more room.\n\n".repeat(14));
     settle(&mut rt);
     let after = find(&rt, "entry/reply-11").unwrap()[1];
     assert!((after - first).abs() <= 1., "growth above the viewport moved the first unread reply from {first} to {after}");
@@ -5683,7 +5687,8 @@ fn unread_opening_accepts_history_ahead_of_the_catalog() {
     let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
     rt.poll = Some(poll);
     settle(&mut rt);
-    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, header_y, _, header_h] = find(&rt, "main-chat-profile").unwrap();
+    let top = header_y + header_h;
     let [_, line, ..] = find(&rt, "unread-divider").unwrap();
     assert!((line - top - 16.).abs() < 2.);
     assert_eq!(rt.state.read_receipts["main"], "reply-10");
