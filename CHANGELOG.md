@@ -66,6 +66,7 @@
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.
+- Desktop Review no longer keeps every proof screenshot in memory. The open pull request’s images stay, along with some from recent ones, and an image that failed to load is tried again when you reopen its pull request.
 - Review keeps same-named projects separate, opens the first pull request directly and fetches current results when you refresh. Narrow worker views lead with the current activity.
 - Disconnecting an iPhone or losing access clears that host’s conversation and worker history, including delayed saves. A revoked connection keeps its unsent draft for re-pairing.
 - Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
