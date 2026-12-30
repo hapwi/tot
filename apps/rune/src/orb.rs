@@ -93,7 +93,7 @@ const FRAME_INTERVAL_SECS: f64 = 1.0 / 30.0;
 const MAX_STEP_SECS: f64 = 0.09;
 const DEFAULT_DISPLAY_PT: f32 = 36.0;
 const MIN_RASTER_PX: u32 = 16;
-/// The main conversation displays a 56-point orb at up to 2x resolution.
+/// Allow 2x resolution even for the 56-point startup orb.
 pub const DEFAULT_RASTER_LIMIT: u32 = 112;
 
 pub const SETTLE_SECS: f64 = 2.4;
