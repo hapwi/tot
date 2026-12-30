@@ -128,6 +128,23 @@ CREATE TABLE IF NOT EXISTS tot_project_chat (
     message_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL, accepted_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tot_project_chat_bot ON tot_project_chat(environment_id,bot_id,thread_id);
+CREATE TABLE IF NOT EXISTS tot_consultations (
+    source_id TEXT PRIMARY KEY, caller TEXT NOT NULL, caller_run TEXT NOT NULL, sender TEXT NOT NULL,
+    request TEXT NOT NULL, recipient TEXT NOT NULL, item TEXT UNIQUE NOT NULL
+);
+CREATE VIEW IF NOT EXISTS tot_consultation_results AS
+    SELECT c.*,b.thread_id,b.bot_id,b.message_id,b.run_id,r.status,
+      CASE WHEN r.status='completed' THEN (SELECT substr(i.payload_json->>'text',1,20000)
+        FROM orchestration_v2_projection_turn_items i WHERE i.thread_id=b.thread_id AND i.run_id=b.run_id
+          AND i.type='assistant_message' AND i.status='completed'
+          AND coalesce(i.payload_json->>'phase','final_answer')='final_answer'
+        ORDER BY i.ordinal DESC LIMIT 1) END reply
+    FROM tot_consultations c JOIN tot_project_chat b USING(source_id)
+      JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+    WHERE b.environment_id=(SELECT id FROM tot_environment);
+CREATE VIEW IF NOT EXISTS tot_consultation_cards AS
+    SELECT caller,caller_run,item,json_object('id',bot_id,'threadId',thread_id,'name',recipient,
+      'request',request,'reply',reply,'status',status,'from',sender->>'name') card FROM tot_consultation_results;
 -- A handoff can start a lead turn or steer one already running. Its input
 -- identifies the latest user instruction included in this delivery. Only
 -- the original human turn can own work and receive the report.

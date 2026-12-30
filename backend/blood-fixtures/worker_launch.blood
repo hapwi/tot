@@ -14,6 +14,7 @@ fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
     if role=="m" || role=="l" {
         for tool in ["tot_thread_search","tot_queue","tot_task_cancel","tot_thread_force_stop","tot_create_threads"] { expected.push(tool.clone()) }
     }
+    if role=="l" || role=="w" { expected.push("tot_consult") }
     if role=="m" || role=="l" || role=="w" {
         for tool in ["tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
         "tot_submit_output","tot_worktree_status","tot_worktree_list","tot_attachment_prepare_upload",

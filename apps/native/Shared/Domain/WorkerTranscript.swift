@@ -66,7 +66,15 @@ enum WorkerTranscript {
         }
     }
 
+    struct Consultation: Codable, Equatable, Sendable {
+        let name: String
+        let request: String
+        let reply: String?
+        let status: String
+    }
+
     struct Item: Codable, Identifiable, Equatable, Sendable {
+        var consultation: Consultation? = nil
         let itemId: String?
         let type: String?
         let title: String?
@@ -100,6 +108,7 @@ enum WorkerTranscript {
             }
         }
         mutating func preserveContent(from previous: Item) {
+            consultation = consultation ?? previous.consultation
             clientRequestId = clientRequestId ?? previous.clientRequestId
             questionAnswers = questionAnswers ?? previous.questionAnswers
             if (photos?.count ?? 0) < (previous.photos?.count ?? 0) { photos = previous.photos }

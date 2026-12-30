@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browse personas beside your conversation on desktop, with recent messages, timestamps and unread indicators.
+- Project bots, workers and personas can ask a project lead or persona for advice or a draft. Expand “Messaged” and “Message from” in the original conversation to see the exchange.
 - Removed the Chats section and group messaging on desktop and iPhone. Tot chat, personas and project conversations remain available.
 - Restore unavailable main persona chats after upgrading Tot. Personas stay independent of projects and reuse their main conversation for direct messages, slash commands and routines.
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.

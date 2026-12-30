@@ -394,6 +394,34 @@ priv fn independent_persona(d: str,o: str) needs { std.sys.Host }
     assert old!="" && attr(cook,"threadId")==old && ids.len()==1 && enc(ids).contains(q(old))
     let _ = api(o,"act-as/message","{\"id\":\"$bot\",\"messageId\":\"addressed-0000000000000004\",\"text\":\"Status?\",\"clientBrowser\":\"none\"}")?
     let _ = addressed(o,4)?
+    idle(d)?
+    let _ = chat(o,r#"Find help. TOOL::{"tool":"tot_consult","arguments":{"action":"list"}}"#,"cook")?
+    idle(d)?
+    let directory = attr(last(d,"tool")?,"text")
+    assert directory.contains(q(bot)) && directory.contains(q("coach")) && !directory.contains(q("cook"))
+    let words = q(r#"Ask Cook. TOOL::{"tool":"tot_consult","arguments":{"action":"ask","id":"cook","clientRequestId":"draft","message":"Draft a release note for the new inbox."}}"#)
+    let sent = api(o,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"consultation-test-0001\",\"text\":$words,\"clientBrowser\":\"none\"}")?
+    idle(d)?
+    let result = last(d,"tool")?
+    assert bit(result,"ok")? && attr(decode(attr(result,"text"))?,"reply").starts_with("Reply ")
+    let lead = attr(sent,"threadId")
+    let history = enc(api(o,"agent?threadId=$lead&view=messages")?)
+    assert history.contains("\"consultation\":{") && history.contains("\"from\":\"Demo\"")
+    let messages = enc(api(o,"agent?threadId=$old&view=messages")?)
+    assert messages.contains("\"kind\":\"projectBot\"") && messages.contains("Draft a release note")
+    let updated = person(o,"cook")?
+    assert attr(updated,"threadId")==old && updated.get("threadIds")?.len()==1 && attr(updated,"preview").starts_with("Reply ")
+    let _ = chat(o,"Ask Demo. TOOL::{\"tool\":\"tot_consult\",\"arguments\":{\"action\":\"ask\",\"id\":\"$bot\",\"clientRequestId\":\"feedback\",\"message\":\"What is the release name?\"}}","cook")?
+    idle(d)?
+    assert attr(decode(attr(last(d,"tool")?,"text"))?,"reply").starts_with("Reply ")
+    assert enc(api(o,"agent?threadId=$lead&view=messages")?).contains("\"kind\":\"persona\"")
+    let main = enc(main_messages(o)?)
+    let answers = decode(runs(d,"SELECT json_group_array(run_id) FROM tot_consultation_results")?)?
+    assert answers.len()==2
+    for i in 0..answers.len() {
+        let run = answers.at(i)?.as_str() ?? ""
+        assert run!="" && !main.contains("act-as-reply:$run")
+    }
 }
 
 test "offline personas" {

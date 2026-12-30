@@ -787,6 +787,20 @@ struct WorkerThreadView: View {
         let displayedPhotos = echo.flatMap { $0.isAcknowledged(by: item) ? nil : $0.photos } ?? photos
         if item.isSystem {
             EmptyView()
+        } else if let exchange = item.consultation {
+            VStack(alignment: .leading, spacing: 8) {
+                DisclosureGroup("Messaged \(exchange.name)") {
+                    Text(exchange.request).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let reply = exchange.reply {
+                    DisclosureGroup("Message from \(exchange.name)") {
+                        ResultMarkdown(text: reply).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if ["completed", "failed", "cancelled", "interrupted"].contains(exchange.status) {
+                    Text("No reply").foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
         } else if item.isAgentHandoff, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let sender = store.resolvedSender(for: item, channel: channel, workerProjectId: agent?.projectId)
             switch MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: channel != nil) {

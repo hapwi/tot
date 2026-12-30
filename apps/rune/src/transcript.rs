@@ -65,6 +65,8 @@ pub(crate) struct DeploymentActivity {
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectHandoff {
+    pub from: Option<String>,
+    pub status: Option<String>,
     pub id: String,
     pub name: String,
     pub thread_id: String,
@@ -342,6 +344,7 @@ impl WorkerActivity {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadItem {
+    consultation: Option<ProjectHandoff>,
     worker_order: Option<u64>,
     position: Option<u64>,
     #[serde(default)]
@@ -433,7 +436,7 @@ impl ThreadItem {
         (worker_activity.is_some() || role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
             deployment: None,
             streaming: self.streaming,
-            project_handoffs: vec![],
+            project_handoffs: self.consultation.into_iter().collect(),
             project_request: self.project_request,
             project_request_id: self.project_request_id,
             role: role.into(),
