@@ -998,12 +998,17 @@ fn browser_pages_share_the_single_work_area_strip() {
     assert!(!rt.state.wa.is_browser_visible());
     assert!(shown(&rt, &project_key));
 
+    assert!(!rt.state.wa.take_close_request());
+    rt.state.wa.close_tab(0);
+    assert!(rt.state.wa.take_close_request());
+
     // ⌘W on the last page (browser path) is picked up by the Work area's poll.
     rt.state.wa.open_browser();
     rt.state.browser.new_tab("about:blank");
     rt.state.browser.close_tab(0);
     rt.state.wa.poll(&catalog, true);
     assert!(rt.state.wa.browser_slot().is_none());
+    assert!(rt.state.wa.take_close_request());
 }
 
 #[test]

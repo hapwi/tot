@@ -961,9 +961,13 @@ impl WorkAreaState {
         }
         let tab = self.tabs.remove(index);
         self.remember_closed(tab.kind);
+        if self.tabs.is_empty() {
+            self.active = None;
+            self.request_close();
+            return;
+        }
         self.active = match self.active {
             None => None,
-            Some(_) if self.tabs.is_empty() => None,
             Some(cur) if cur == index => Some(index.min(self.tabs.len() - 1)),
             Some(cur) if cur > index => Some(cur - 1),
             Some(cur) => Some(cur),
