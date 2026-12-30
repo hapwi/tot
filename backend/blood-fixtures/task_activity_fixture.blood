@@ -181,7 +181,7 @@ priv fn run() -> u8 needs { std.sys.Host } fails { std.Malformed, std.sys.IoErro
     let text = ""
     let it0 = input_arr.elems()
     if it0.next(input_arr) is .Some(item0) {
-        text = (item0.get("text") ?? item0).as_str() ?? ""
+        text = fixture_io.scenario_text((item0.get("text") ?? item0).as_str() ?? "")
     }
     // Strip worker guidance suffix
     let guidance_sep = "\n\nHow Tot workers work:\n"

@@ -117,11 +117,11 @@ impl crate::BrowserHost {
         tab.residency = self.initial_residency(id);
         self.tabs.push(tab);
         self.sync_has_tabs();
-        self.focused_tab = Some(id);
+        if self.auto_focus { self.focused_tab = Some(id); }
         if can_open_in_engine {
             if connected && (context.is_default() || ready) {
                 self.send_open_tab_with_ext(
-                    id, url, width_pt, height_pt, scale, true, Vec::new(), context, None,
+                    id, url, width_pt, height_pt, scale, self.auto_focus, Vec::new(), context, None,
                     agent_driven, allow_extension_pages, ext_open_request_id,
                 );
                 if sync_site_zoom {

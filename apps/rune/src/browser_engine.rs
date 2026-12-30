@@ -206,9 +206,11 @@ pub(crate) enum Event {
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     CopyImage(rune::ClipboardImage),
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-    ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
+    ChromiumPointer { id: TabId, point: [f32; 2] },
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     ChromiumCursor { id: TabId, cursor: rune::Cursor },
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    ChromiumFavicon { id: TabId, icon: Option<String> },
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
     Loading { id: TabId, loading: bool },

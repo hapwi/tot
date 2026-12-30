@@ -260,6 +260,7 @@ const MAX_QUEUED_CDP_EVENTS: usize = 2_048;
 pub struct BrowserHost {
     pub(crate) tabs: Vec<BrowserTab>,
     pub(crate) focused_tab: Option<u64>,
+    pub(crate) auto_focus: bool,
     pub(crate) visible_tabs: Vec<u64>,
     pub(crate) unthrottled_tabs: HashSet<u64>,
     pub(crate) retained_hidden: VecDeque<u64>,
@@ -387,6 +388,7 @@ impl BrowserHost {
         Self {
             tabs: Vec::new(),
             focused_tab: None,
+            auto_focus: true,
             visible_tabs: Vec::new(),
             unthrottled_tabs: HashSet::new(),
             retained_hidden: VecDeque::new(),
@@ -553,6 +555,12 @@ impl BrowserHost {
     /// to arm `tx.wake_after` when `poll()` returns `false`).
     pub fn scroll_cursor_wake_at(&self) -> Option<rune::time::Instant> {
         self.tabs.iter().filter_map(|t| t.scroll_cursor.wake_at()).min()
+    }
+
+    /// Embedded hosts choose which page is presented. Opening, restoring or
+    /// closing another tab must never change keyboard focus on their behalf.
+    pub fn set_auto_focus(&mut self, enabled: bool) {
+        self.auto_focus = enabled;
     }
 
     /// Leaves the engine running when the last tab closes, so the next page skips its start and

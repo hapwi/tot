@@ -40,7 +40,15 @@ esac
 case "$1" in
 --version) echo 'blood 0.0.25' ;;
 pkg) exit 0 ;;
-build) echo changed > "$FIXTURE/dist/office.html"; cp /usr/bin/true "$5" ;;
+build)
+  echo changed > "$FIXTURE/dist/office.html"
+  out=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+    shift
+  done
+  cp /usr/bin/true "$out"
+  ;;
 *) exit 1 ;;
 esac
 "#)?

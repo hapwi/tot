@@ -40,7 +40,12 @@ TOT_BROWSER_TEST_ROOT="$root" TOT_RUNE_DEV_DIR="$root" \
 
 - `cef_managed_smoke` and `browser_agent_workflow` exercise Tot Browse actions,
   background work and a human decision in an agent tab.
-- `browser_controls_workflow` checks the context menu, Find and history.
+- `browser_background_tabs_workflow` runs two local searches using the foreground
+  tab’s test session and checks concurrent input, focus, history and cleanup.
+- `browser_hidden_tabs_workflow` runs Tot Browse with Work closed and the chat
+  composer focused.
+- `browser_controls_workflow` checks site icons, address suggestions, zoom,
+  the context menu, Find and mouse and keyboard history navigation.
 - `browser_inline_workflow` uses a local Manifest V3 fixture to fill dummy fields.
 - `browser_store_workflow` installs 1Password from the live Chrome Web Store,
   opens the sign-in page and replays the tab-close notification. It does not

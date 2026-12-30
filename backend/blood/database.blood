@@ -10,6 +10,9 @@ shareable service SQLite {
     fn backup(source: u64, target: str) -> i32;
     fn temporary(db: u64) -> u64;
     fn in_transaction(db: u64) -> bool;
+    fn wait_for_writer() -> bool;
+    fn acquire_writer(wait: bool) -> bool;
+    fn release_writer();
     fn needs_repack(db: u64) -> bool;
     fn tables(db: u64) -> Option<Vec<bsqlite.TransferTable>>;
     fn transfer(source: u64, target: u64) -> i32;
@@ -55,6 +58,16 @@ priv fn open_database(path: str, mode: u32, wait: bool, local: bool=false) -> (i
     (db_status(code),db)
 }
 
+// Runtime handles share one write permit. Reads use their own connection's
+// WAL snapshot. The listener can defer chat admission without parking.
+layer SQLite.Serialized(permit: std.sync.Channel<u8>): SQLite needs { SQLite } {
+    fn acquire_writer(wait: bool) -> bool {
+        permit.recv_timeout(if wait { 3000000000u64 } else { 0u64 }) is .Ok(_)
+    }
+    fn release_writer() { let _ = permit.try_send(1u8) }
+    ..
+}
+
 layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn open(path: str) -> u64 { open_database(path,bsqlite.ABI_WRITER,true).1 }
     // Only for the primary store after startup admission under the host lock.
@@ -65,6 +78,9 @@ layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
         db_status(bsqlite.snapshot(source,target))
     }
     fn temporary(db: u64) -> u64 { bsqlite.temporary(db,true) }
+    fn wait_for_writer() -> bool { true }
+    fn acquire_writer(_wait: bool) -> bool { true }
+    fn release_writer() {}
     fn in_transaction(db: u64) -> bool { bsqlite.active_transaction(db) }
     fn needs_repack(db: u64) -> bool { bsqlite.needs_repack(db) }
     fn tables(db: u64) -> Option<Vec<bsqlite.TransferTable>> { bsqlite.transfer_tables(db) }

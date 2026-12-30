@@ -230,6 +230,7 @@ impl Browser {
         }
     }
     pub(super) fn set_zoom(&mut self, zoom: usize) {
+        if !self.can_navigate() { return; }
         if let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| !tab.blank()) {
             tab.zoom = zoom;
             let id = tab.id;

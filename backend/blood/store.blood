@@ -25,22 +25,34 @@ fn check_db(code: i32) fails { DbError } {
     if code != 0 { fail DbError { code } }
 }
 
-priv fn begin_tx(db: u64, nested: bool, write: bool) -> i32 needs { SQLite } {
-    if nested && !write { return 0 }
-    SQLite.exec(db, if nested { "SAVEPOINT tot_call" } else if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
-}
+// Distinguish a pending permit from SQLite contention after admission.
+const WRITER_PENDING: i32 = -1001
 
-priv fn commit_tx(db: u64, nested: bool, write: bool) -> i32 needs { SQLite } {
-    if nested && !write { return 0 }
-    SQLite.exec(db, if nested { "RELEASE tot_call" } else { "COMMIT" })
-}
-
-priv fn rollback_tx(db: u64, nested: bool, write: bool) needs { SQLite } {
-    if nested && !write { return }
+priv fn begin_transaction(db: u64, nested: bool, write: bool) needs { SQLite } fails { DbError } {
     if nested {
-        let _ = SQLite.exec(db,"ROLLBACK TO tot_call")
-        let _ = SQLite.exec(db,"RELEASE tot_call")
-    } else { let _ = SQLite.exec(db,"ROLLBACK") }
+        if !write { return }
+        return check_db(SQLite.exec(db,"SAVEPOINT tot_call"))?
+    }
+    if !write { return check_db(SQLite.exec(db,"BEGIN"))? }
+    let wait = SQLite.wait_for_writer()
+    if !SQLite.acquire_writer(wait) { fail DbError { code: if wait { 5 } else { WRITER_PENDING } } }
+    let code = SQLite.exec(db,"BEGIN IMMEDIATE")
+    if code!=0 { SQLite.release_writer(); fail DbError { code } }
+}
+
+priv fn commit_transaction(db: u64, nested: bool, write: bool) needs { SQLite } fails { DbError } {
+    if nested && !write { return }
+    check_db(SQLite.exec(db, if nested { "RELEASE tot_call" } else { "COMMIT" }))?
+}
+
+priv fn end_transaction(db: u64, nested: bool, write: bool, committed: bool) needs { SQLite } {
+    if !committed && (!nested || write) {
+        if nested {
+            let _ = SQLite.exec(db,"ROLLBACK TO tot_call")
+            let _ = SQLite.exec(db,"RELEASE tot_call")
+        } else { let _ = SQLite.exec(db,"ROLLBACK") }
+    }
+    if write && !nested { SQLite.release_writer() }
 }
 
 fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails E) -> T
@@ -50,13 +62,11 @@ fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails 
     // Only the outer scope may commit. A caught inner failure undoes just
     // its changes, including session data and notification counters.
     let nested = SQLite.in_transaction(db)
-    check_db(begin_tx(db, nested, write))?
+    begin_transaction(db,nested,write)?
     let committed = false
-    defer {
-        if !committed { rollback_tx(db, nested, write) }
-    }
+    defer { end_transaction(db,nested,write,committed) }
     let out = body(mut tx)?
-    check_db(commit_tx(db, nested, write))?
+    commit_transaction(db,nested,write)?
     committed = true
     out
 }

@@ -255,7 +255,7 @@ priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move i
             return .Respond
         }
         let reply = http.App.handle(mut req)
-        if reply.status==409 && mode==.Full && req.body_bytes().len<=262144 &&
+        if (reply.status==409 || reply.status==503) && mode==.Full && req.body_bytes().len<=262144 &&
            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
                defer_input(Tx { db },mut subs.intake,id,mut req,reply,transport,date)
            }) {
@@ -452,7 +452,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u1
                 }
                 if (wait ?? 101)>100 { wait=.Some(100) }
             }
-            if (wait ?? 51)>50 && std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.pipes.len()>0 }) { wait=.Some(50) }
+            if (wait ?? 51)>50 && std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.pipes.len()>0 || !subs.intake.is_empty() }) { wait=.Some(50) }
             reactor.wait_until(before,wait)?
             let now = dates.now()
             reactor.dispatch_stream_service_sockets(sockets,router,now)?

@@ -146,6 +146,16 @@ fn pixels(b: &Browser, id: &str, src: &str) -> Option<rune::Pixels> {
     if let Some((_, pixels)) = icons.get(id).filter(|(stored, _)| stored == src) {
         return Some(pixels.clone());
     }
+    let image = icon_pixels(src)?;
+    if icons.len() >= 64 {
+        icons.clear();
+    }
+    icons.insert(id.to_owned(), (src.to_owned(), image.clone()));
+    Some(image)
+}
+
+/// CEF supplies both site and extension icons as bounded PNG data.
+pub(super) fn icon_pixels(src: &str) -> Option<rune::Pixels> {
     let encoded = src.strip_prefix("data:image/png;base64,")?;
     if encoded.len() > 100_000 {
         return None;
@@ -156,12 +166,7 @@ fn pixels(b: &Browser, id: &str, src: &str) -> Option<rune::Pixels> {
         return None;
     }
     let (w, h, rgba) = rune::image::png_rgba_bytes(&bytes)?;
-    let image = rune::Pixels::from_rgba(w, h, rgba);
-    if icons.len() >= 64 {
-        icons.clear();
-    }
-    icons.insert(id.to_owned(), (src.to_owned(), image.clone()));
-    Some(image)
+    Some(rune::Pixels::from_rgba(w, h, rgba))
 }
 
 fn mark(b: &Browser, id: &str, label: &str, src: Option<&str>, size: f32, c: &ThemeColors) -> El {

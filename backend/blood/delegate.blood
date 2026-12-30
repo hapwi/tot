@@ -248,8 +248,15 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
 priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
     needs { SQLite, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(db,true,|mut host: Tx| -> str {
-        transaction(db,true,|mut tx: Tx| -> str {
+    // Keep authorization and lookup in one WAL snapshot, without reserving
+    // the writer for a history search or project inventory.
+    let tool = attr(params,"tool")
+    let args = member(params,"arguments")
+    let listing = tool=="tot_projects" && args.is_object() &&
+        (args.len()==0 || (args.len()==1 && attr(args,"action")=="list"))
+    let write = tool!="tot_recall" && !listing
+    transaction(db,write,|mut host: Tx| -> str {
+        transaction(db,write,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
             if direct_bot_thread(plan.thread) && stored_json(host,"persona-request-kind:${plan.thread}:${plan.message}")?.as_str() == .Some("room-peer") { return "" }
             if attr(params,"tool")=="tot_thread_wait" {
@@ -343,6 +350,11 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
             if attr(params,"tool")=="tot_recall" {
                 let _ = active_codex_run(tx,plan,started)?
                 if main_tool_request(host,tx,plan)?=="" { return "Recall is available only in a live main chat request." }
+                if first(tx,r#"SELECT 1 FROM tot_project_handoffs h JOIN settings s ON s.key='project-status:'||h.source_id
+                    WHERE h.origin=? AND h.input_id=? AND h.report IS NULL LIMIT 1"#,
+                    [plan.message.clone(),latest_instruction(tx,plan)?],"")?=="1" {
+                    return "Use the project handoff result for this update. Do not search chat history."
+                }
                 return recall_tool(host,plan,params.get("arguments") ?? .Null)?
             }
             if attr(params,"tool")=="tot_projects" {

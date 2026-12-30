@@ -32,7 +32,7 @@ fn classify(mut p: Peer, s: std.json.Value, t: std.json.Value, resume: bool) -> 
     let inputs = t.get("input")?
     let first = inputs.at(0)?
     let image = parse(r#"{"type":"image","url":"data:image/png;base64,iVBORw0KGgoA/w=="}"#)?
-    let scenario = attr(first,"text")
+    let scenario = fixture_io.scenario_text(attr(first,"text"))
     if attr(first,"type") == "localAudio" {
         assert inputs.len() == 2
         let audio = attr(first,"path")
