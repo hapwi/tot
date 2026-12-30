@@ -55,10 +55,13 @@ Medians from eight alternating runs per version on Linux x86-64 with an AMD Ryze
 | --- | ---: | ---: |
 | Host listening | 103.59 ms | 62.41 ms |
 | Identity, catalog and first history page ready | 187.55 ms | 147.98 ms |
+| Time from listening to the end of those reads | 84.75 ms | 87.10 ms |
 | Host resident memory after opening | 100,966 KiB | 99,928 KiB |
 | HTTP request and response bytes | 49,991 | 49,991 |
 | Initial desktop frame | 189.88 ms | 127.10 ms |
 | Initial message rows constructed | 512 | 8 |
-| Median desktop update per run | 10.26 ms | 8.62 ms |
+| Median desktop update per run | 10.26 ms | 8.61 ms |
+
+Most of the gain came before the host started listening. The three reads that followed took 2.35 ms longer at the median. To reproduce that interval, subtract `listeningMs` from `readyMs` in each trial, then take the median for each version. Round only the final results.
 
 The host reuses the schema of unchanged disposable tables and clears their contents at startup. Changed definitions or extra triggers force recreation. Desktop keeps the row keys, search index, reader position and mixed activity cards. The frame measurement covers the headless view and layout path. Display presentation, GPU execution, real provider time and remote network latency are outside these fixtures.
