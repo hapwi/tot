@@ -10,6 +10,7 @@ shareable service SQLite {
     fn backup(source: u64, target: str) -> i32;
     fn temporary(db: u64) -> u64;
     fn in_transaction(db: u64) -> bool;
+    fn wait_for_writer() -> bool;
     fn acquire_writer(wait: bool) -> bool;
     fn release_writer();
     fn needs_repack(db: u64) -> bool;
@@ -75,6 +76,7 @@ layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
         db_status(bsqlite.snapshot(source,target))
     }
     fn temporary(db: u64) -> u64 { bsqlite.temporary(db,true) }
+    fn wait_for_writer() -> bool { true }
     fn acquire_writer(_wait: bool) -> bool { true }
     fn release_writer() {}
     fn in_transaction(db: u64) -> bool { bsqlite.active_transaction(db) }

@@ -94,6 +94,11 @@ fn refreshed_chat_page(db: u64, req: http.Request, endpoint: str, instance: str,
     })?
 }
 
+priv layer ChatAdmission: SQLite needs { SQLite } {
+    fn wait_for_writer() -> bool { false }
+    ..
+}
+
 // Never sleep on the HTTP listener behind a provider write. The live server
 // can hold the original request and retry after a clean rollback.
 fn submit_chat(db: u64, req: http.Request, endpoint: str, instance: str, enabled: bool) -> http.Response
@@ -102,16 +107,19 @@ fn submit_chat(db: u64, req: http.Request, endpoint: str, instance: str, enabled
     try {
         check_db(SQLite.exec(db,"PRAGMA busy_timeout=0"))?
         defer { let _ = SQLite.exec(db,"PRAGMA busy_timeout=3000") }
-        return transaction(db,true,|mut host: Tx| -> http.Response {
-            if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-            main_chat(host,db,req,enabled)?
-        },false)?
+        provide { ChatAdmission } {
+            return transaction(db,true,|mut host: Tx| -> http.Response {
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                main_chat(host,db,req,enabled)?
+            })?
+        }
     } catch {
         DbError { code } => {
-            if !storage_contention(code) { return denied(500,"Could not save this message (database error $code).") }
+            if code!=WRITER_PENDING && !storage_contention(code) { return denied(500,"Could not save this message (database error $code).") }
             let busy = denied(503,"The host is busy. Retry this message.")
             if SQLite.in_transaction(db) || std.tasks.scope_cancelled() { return busy }
             if (guard(Tx { db },req,endpoint,instance,now) ?? .Some(http.Response.status(503))) is .Some(rejected) { return rejected }
+            if code==WRITER_PENDING { return busy.with_header("X-Tot-Wait","writer") }
             return busy.with_header("Retry-After","1")
         },
         _ => ?

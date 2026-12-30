@@ -784,6 +784,13 @@ priv fn take_grok_decision(
     .Some((meta.rpc_id_json, result_json))
 }
 
+priv fn commit_grok_usage(db: u64, plan: CodexStart, started: CodexStarted, usage: std.json.Value, max_tokens: Option<i64>)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        record_grok_live_token_usage(tx,plan,started,usage,max_tokens)?
+    })?
+}
+
 priv fn record_grok_live_token_usage(tx: Tx, plan: CodexStart, started: CodexStarted, usage: std.json.Value, max_tokens: Option<i64>)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let run = active_provider_run(tx, plan, started)?
@@ -963,9 +970,7 @@ priv fn grok_stream(
             let res_usage = res_obj.get("usage") ?? std.json.Value.Null
             if res_usage.is_object() {
                 grok_accumulate_usage(mut usage_acc, res_usage)
-                transaction(db, true, |mut t: Tx| -> () {
-                    record_grok_live_token_usage(t, plan, started, res_usage, model_ctx_window)?
-                })?
+                commit_grok_usage(db, plan, started, res_usage, model_ctx_window)?
             }
             return grok_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, stop_reason, "", interrupt_sent)?
         }
@@ -1028,9 +1033,7 @@ priv fn grok_stream(
                 let u = upd.get("usage") ?? std.json.Value.Null
                 if u.is_object() {
                     grok_accumulate_usage(mut usage_acc, u)
-                    transaction(db, true, |mut t: Tx| -> () {
-                        record_grok_live_token_usage(t, plan, started, u, model_ctx_window)?
-                    })?
+                    commit_grok_usage(db, plan, started, u, model_ctx_window)?
                 }
                 let stop_reason = attr(upd, "stop_reason")
                 if stop_reason == "" { stop_reason = attr(upd, "stopReason") }
@@ -1084,18 +1087,14 @@ priv fn grok_stream(
             if kind == "usage_update" {
                 let u = if (try upd.get("usage")) is .Ok(uv) && uv.is_object() { uv } else { upd }
                 grok_accumulate_usage(mut usage_acc, u)
-                transaction(db, true, |mut t: Tx| -> () {
-                    record_grok_live_token_usage(t, plan, started, u, model_ctx_window)?
-                })?
+                commit_grok_usage(db, plan, started, u, model_ctx_window)?
                 continue
             }
             if kind == "state_update" && attr(upd, "state") == "idle" {
                 let u = upd.get("usage") ?? std.json.Value.Null
                 if u.is_object() {
                     grok_accumulate_usage(mut usage_acc, u)
-                    transaction(db, true, |mut t: Tx| -> () {
-                        record_grok_live_token_usage(t, plan, started, u, model_ctx_window)?
-                    })?
+                    commit_grok_usage(db, plan, started, u, model_ctx_window)?
                 }
                 continue
             }

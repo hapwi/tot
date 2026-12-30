@@ -172,15 +172,27 @@ fn recall_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
     // Resolve exclusions once per snapshot instead of searching the settings
     // table again for each full-text hit.
     let forgotten = first(host,r#"SELECT json_group_array(lower(json_extract(value,'$')))
-        FROM settings WHERE key GLOB 'memory-forgotten:*' AND value!='null'"#,[],"[]")?
-    let messages = json_rows(host,r#"SELECT json_object('role',m.role,'text',substr(m.text,1,800),'at',m.created_at),m.text
-        FROM memory_message_search s JOIN messages m ON m.rowid=s.rowid
-        JOIN work w ON w.id=m.work_id JOIN settings i ON i.key='provider-input:'||w.id
-        WHERE memory_message_search MATCH ?1 AND m.project_id='__workspace__' AND w.project_id=m.project_id
-          AND w.thread_id=?2 AND w.run_id!=?3 AND w.status='completed'
-          AND i.value->>'kind'='user' AND i.value->>'phase'='terminal' AND i.value->>'runId'=w.run_id
-          AND (m.role='assistant' OR (m.role='user' AND m.id=w.id))
-          AND (SELECT 1 FROM json_each(?4) f WHERE instr(lower(m.text),f.value)>0 LIMIT 1) IS NULL
-        ORDER BY rank,m.created_at DESC,m.rowid DESC LIMIT 6"#,[terms.phrase,plan.thread.clone(),plan.run.clone(),forgotten],secrets,true)?
+        FROM settings WHERE key>='memory-forgotten:' AND key<'memory-forgotten;' AND value!='null'"#,[],"[]")?
+    // Rank in the full-text index before fetching message bodies and checking
+    // ownership. Exclude the boundary score so a tie cannot hide a newer hit.
+    // If fewer than six survive, repeat without a cutoff in the same snapshot.
+    let params = [terms.phrase,plan.thread.clone(),plan.run.clone(),forgotten]
+    let messages: Vec<std.json.Value> = []
+    for limited in [true,false] {
+        let limit = if limited { "ORDER BY rank LIMIT 65" } else { "" }
+        let cutoff = if limited { "s.score < (SELECT max(score) FROM hits) AND" } else { "" }
+        messages = json_rows(host,"WITH hits AS MATERIALIZED (
+            SELECT rowid rid,rank score FROM memory_message_search WHERE memory_message_search MATCH ?1 $limit)
+            SELECT json_object('role',m.role,'text',substr(m.text,1,800),'at',m.created_at),m.text
+            FROM hits s CROSS JOIN messages m ON m.rowid=s.rid
+            JOIN work w ON w.id=m.work_id JOIN settings i ON i.key='provider-input:'||w.id
+            WHERE $cutoff m.project_id='__workspace__' AND w.project_id=m.project_id
+              AND w.thread_id=?2 AND w.run_id!=?3 AND w.status='completed'
+              AND i.value->>'kind'='user' AND i.value->>'phase'='terminal' AND i.value->>'runId'=w.run_id
+              AND (m.role='assistant' OR (m.role='user' AND m.id=w.id))
+              AND (SELECT 1 FROM json_each(?4) f WHERE instr(lower(m.text),f.value)>0 LIMIT 1) IS NULL
+            ORDER BY s.score,m.created_at DESC,m.rowid DESC LIMIT 6",params,secrets,true)?
+        if messages.len()==6 { break }
+    }
     std.json.encode(ChatMatches { facts, messages })
 }

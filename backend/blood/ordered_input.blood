@@ -9,9 +9,23 @@ fn missing_predecessor(after: str, error: str) -> http.Response {
     http.Response.json(409,MissingInput { error: error.clone(), afterMessageId: after.clone() })
 }
 
+@derive(Eq)
+enum InputWait { Writer, Storage, Predecessor(str) }
+
+// A local write permit is ordinary queueing. The connection and session
+// bound its lifetime. A missing input or an external database lock may
+// never clear and needs its own deadline.
+priv fn input_deadline(reason: InputWait, now: u64) -> u64 {
+    match reason {
+        .Writer => std.u64.MAX,
+        .Storage => now+5000,
+        .Predecessor(_) => now+10000,
+    }
+}
+
 struct OrderedInput {
     id: http.ConnId, req: http.Request, date: std.bytes.Bytes, endpoint: str,
-    scope: str, receipt: str, until: u64, retry_at: u64
+    scope: str, reason: InputWait, until: u64, retry_at: u64
 }
 
 priv fn intake_scope(host: Tx) -> str needs { SQLite } fails { DbError } {
@@ -20,9 +34,10 @@ priv fn intake_scope(host: Tx) -> str needs { SQLite } fails { DbError } {
         WHERE s.key='chat-current-session'"#,[],"")?
 }
 
-priv fn input_wait(host: Tx, route: u32, reply: http.Response) -> Option<str> needs { SQLite } {
-    if reply.status==503 && (route==35 || route==106 || route==386) && reply.header("Retry-After")==.Some("1") {
-        return .Some("")
+priv fn input_wait(host: Tx, route: u32, reply: http.Response) -> Option<InputWait> needs { SQLite } {
+    if reply.status==503 && (route==35 || route==106 || route==386) {
+        if reply.header("X-Tot-Wait")==.Some("writer") { return .Some(.Writer) }
+        if reply.header("Retry-After")==.Some("1") { return .Some(.Storage) }
     }
     if reply.status!=409 || (route!=35 && route!=32 && route!=136) { return .None }
     let .Text(body) = reply.body else { return .None }
@@ -31,20 +46,20 @@ priv fn input_wait(host: Tx, route: u32, reply: http.Response) -> Option<str> ne
     if !intake_id(after) { return .None }
     let receipt = if route==35 { "provider-input:$after" } else { "project-bot-input:$after" }
     if marked(host,receipt) ?? true { return .None }
-    .Some(receipt)
+    .Some(.Predecessor(receipt))
 }
 
 fn defer_input(host: Tx, mut pending: Vec<OrderedInput>, id: http.ConnId, mut req: http.Request,
     reply: http.Response, endpoint: str, date: [u8]) -> bool needs { SQLite, std.sys.Clock } {
     if pending.len()>=64 { return false }
-    let .Some(receipt) = input_wait(host,req.route_id(),reply) else { return false }
+    let .Some(reason) = input_wait(host,req.route_id(),reply) else { return false }
     let scope = intake_scope(host) ?? ""
     if scope=="" { return false }
     let now = std.sys.Clock.now()/1000000
     let sent = std.bytes.Bytes.new()
     sent.push_bytes(date)
     pending.push(OrderedInput { id, req: take_request(mut req), date: sent, endpoint: endpoint.clone(),
-        scope, receipt, until: now+10000, retry_at: now+50 })
+        scope, until: input_deadline(reason,now), reason, retry_at: now+50 })
     true
 }
 
@@ -63,14 +78,19 @@ fn deliver_ordered_inputs(host: Tx, mut pending: Vec<OrderedInput>, instance: st
             continue
         }
         let changed = scope!=pending[i].scope
-        let arrived = if pending[i].receipt=="" { ms>=pending[i].retry_at } else { marked(host,pending[i].receipt) ?? false }
+        let arrived = match pending[i].reason {
+            .Predecessor(receipt) => marked(host,receipt) ?? false,
+            _ => ms>=pending[i].retry_at,
+        }
         if !changed && !arrived && ms<pending[i].until { i+=1; continue }
         let .Ok(item) = try pending.swap_remove(i) else { return }
         let result = if changed { denied(409,"The conversation changed. Retry in the current conversation.") }
-            else if !arrived && item.receipt!="" { denied(409,"The earlier message has no confirmed delivery. Check it before retrying.") }
+            else if !arrived && item.reason is .Predecessor(_) { denied(409,"The earlier message has no confirmed delivery. Check it before retrying.") }
             else { http.App.handle(mut item.req) }
-        if !changed && ms<item.until && input_wait(host,item.req.route_id(),result) is .Some(receipt) {
-            item.receipt=receipt
+        if !changed && input_wait(host,item.req.route_id(),result) is .Some(reason) &&
+           (reason!=item.reason || ms<item.until) {
+            if reason!=item.reason { item.until=input_deadline(reason,ms) }
+            item.reason=reason
             item.retry_at=ms+50
             pending.push(move item)
             continue

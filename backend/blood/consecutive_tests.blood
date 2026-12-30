@@ -26,8 +26,8 @@ test "ordered chat follow-ups survive a busy writer and retry exactly once" {
             let pending: Vec<OrderedInput> = []
             assert defer_input(tx,mut pending,http.ConnId { slot: 0,gen: 1 },mut next,busy,endpoint,b"")
             let item = pending[0]
-            assert item.receipt=="" && !SQLite.in_transaction(db)
-            assert input_wait(tx,35,submit_chat(db,item.req,endpoint,"instance",true)?)==.Some("")
+            assert item.reason==.Storage && !SQLite.in_transaction(db)
+            assert input_wait(tx,35,submit_chat(db,item.req,endpoint,"instance",true)?)==.Some(.Storage)
             check_db(SQLite.exec(blocker,"COMMIT"))?
             assert submit_chat(db,item.req,endpoint,"instance",true)?.status==202
             assert submit_chat(db,item.req,endpoint,"instance",true)?.status==202
@@ -141,8 +141,19 @@ test "main recall and project listing can read while another connection owns the
                     assert accept_tool(db,plan,started,list,.None)?.contains("projects")
                     let next = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-3","text":"more"}"#,"")?
                     let reply = submit_chat(db,next,"http://127.0.0.1:4317","instance",true)?
-                    assert input_wait(tx,35,reply)==.Some("")
+                    assert input_wait(tx,35,reply)==.Some(.Writer)
+                    assert input_deadline(.Writer,0)>10000
+                    assert input_deadline(.Storage,0)==5000
+                    assert input_deadline(.Predecessor("previous"),0)==10000
                 })?
+                // A tie across the fast search boundary still returns the newest six.
+                run_sql(tx,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+                    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<70)
+                    SELECT 'tie-'||i,'__workspace__','assistant','Cranberry','prior',printf('%03d',i) FROM n"#,[])?
+                let query = std.json.decode<std.json.Value>(r#"{"query":"Cranberry"}"#)?
+                let result = std.json.decode<std.json.Value>(recall_tool(tx,plan,query)?)?
+                let matches = member(result,"earlierMessages")
+                assert matches.len()==6 && attr(matches.at(0)?,"at")=="070" && attr(matches.at(5)?,"at")=="065"
                 let history = updates_test_req("GET /api/messages HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n","",36u32)?
                 let page = refreshed_chat_page(db,history,"http://127.0.0.1:4317","instance",0)?
                 assert page.status==200

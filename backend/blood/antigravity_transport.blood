@@ -948,6 +948,13 @@ priv fn take_antigravity_decision(
     .Some((meta.rpc_id_json, result_json))
 }
 
+priv fn commit_antigravity_usage(db: u64, plan: CodexStart, started: CodexStarted, usage: std.json.Value, max_tokens: Option<i64>)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        record_antigravity_live_token_usage(tx,plan,started,usage,max_tokens)?
+    })?
+}
+
 priv fn record_antigravity_live_token_usage(
     tx: Tx,
     plan: CodexStart,
@@ -1191,9 +1198,7 @@ priv fn antigravity_stream(
             let res_usage = res_obj.get("usage") ?? std.json.Value.Null
             if res_usage.is_object() {
                 antigravity_accumulate_usage(mut usage_acc, res_usage)
-                transaction(db, true, |mut t: Tx| -> () {
-                    record_antigravity_live_token_usage(t, plan, started, res_usage, cfg.model_ctx_window)?
-                })?
+                commit_antigravity_usage(db, plan, started, res_usage, cfg.model_ctx_window)?
             }
             return antigravity_settle_terminal(
                 db, plan, started, msg_id, assistant_text, usage_acc,
@@ -1282,18 +1287,14 @@ priv fn antigravity_stream(
             if kind == "usage_update" {
                 let u = if (try upd.get("usage")) is .Ok(uv) && uv.is_object() { uv } else { upd }
                 antigravity_accumulate_usage(mut usage_acc, u)
-                transaction(db, true, |mut t: Tx| -> () {
-                    record_antigravity_live_token_usage(t, plan, started, u, cfg.model_ctx_window)?
-                })?
+                commit_antigravity_usage(db, plan, started, u, cfg.model_ctx_window)?
                 continue
             }
             if kind == "state_update" && attr(upd, "state") == "idle" {
                 let u = upd.get("usage") ?? std.json.Value.Null
                 if u.is_object() {
                     antigravity_accumulate_usage(mut usage_acc, u)
-                    transaction(db, true, |mut t: Tx| -> () {
-                        record_antigravity_live_token_usage(t, plan, started, u, cfg.model_ctx_window)?
-                    })?
+                    commit_antigravity_usage(db, plan, started, u, cfg.model_ctx_window)?
                 }
                 continue
             }
