@@ -169,11 +169,11 @@ import Foundation
         let socket = ConversationSocket(api: api, target: target, onThreadBatch: { published.append($0) }, onAvailability: { ready = $0 })
         defer { socket.close() }
         func event(_ sequence: Int, _ text: String, type: String = "message.updated", id: String = "a",
-                   role: String = "assistant", base: Int? = nil) -> [String: Any] {
+                   role: String = "assistant", base: Int? = nil, after: Int? = nil) -> [String: Any] {
             var value: [String: Any] = ["kind": "event", "sequence": sequence, "event": [
                 "type": type, "threadId": "chat", "payload": ["id": id, "role": role, "text": text, "streaming": true] as [String: Any]
             ] as [String: Any]]
-            if let base { value["textBase"] = base }
+            if let base { value["textBase"] = base; value["textBaseSequence"] = after }
             return value
         }
         func deliver(_ values: [[String: Any]]) -> Bool {
@@ -182,7 +182,7 @@ import Foundation
         }
         func texts() -> [[UInt8]] {
             let rows = try! JSONSerialization.jsonObject(with: published.last!) as! [[String: Any]]
-            precondition(rows.allSatisfy { $0["textBase"] == nil }, "The projection must never see an append marker")
+            precondition(rows.allSatisfy { $0["textBase"] == nil && $0["textBaseSequence"] == nil }, "The projection must never see an append marker")
             return rows.compactMap { (($0["event"] as? [String: Any])?["payload"] as? [String: Any])?["text"] as? String }.map { Array($0.utf8) }
         }
         let marker: [String: Any] = ["kind": "synchronized"]
@@ -194,19 +194,21 @@ import Foundation
         for suffix in ["e", "\u{301} \"q\\u0041\" ", "\u{1F469}", "\u{200D}\u{1F4BB}\r", "\n\u{1F1FA}", "\u{1F1F8}完整", "", " שלום"] {
             let base = text.isEmpty ? nil : text.utf8.count
             text += suffix
-            precondition(deliver([event(sequence + 1, base == nil ? text : suffix, base: base),
-                                      event(sequence + 2, base == nil ? text : suffix, type: "turn-item.updated", id: "item", base: base)]))
+            precondition(deliver([event(sequence + 1, base == nil ? text : suffix, base: base, after: sequence - 1),
+                                      event(sequence + 2, base == nil ? text : suffix, type: "turn-item.updated", id: "item", base: base, after: sequence)]))
             sequence += 2
             precondition(texts() == [Array(text.utf8), Array(text.utf8)] && socket.sequence == sequence, "Appended text must match byte for byte")
         }
         // Other events and a changed reply travel whole, in order, beside appends.
-        precondition(deliver([event(18, "!", base: text.utf8.count), event(19, "hello", id: "me", role: "user"),
-                                  event(20, "edited"), event(21, " again", base: 6)]))
+        precondition(deliver([event(18, "!", base: text.utf8.count, after: 16), event(19, "hello", id: "me", role: "user"),
+                                  event(20, "edited"), event(21, " again", base: 6, after: 20)]))
         precondition(texts() == [text + "!", "hello", "edited", "edited again"].map { Array($0.utf8) })
 
         // A gap publishes nothing from its chunk and leaves the cursor for the next subscription.
         let count = published.count
-        for wrong in [event(23, "x", base: 5), event(23, "x", id: "other", base: 12), event(23, "x", type: "run.updated", base: 12)] {
+        for wrong in [event(23, "x", base: 5, after: 22), event(23, "x", base: 16, after: 21), event(23, "x", base: 16),
+                      event(22, "x", base: 16, after: 22), event(23, "x", id: "other", base: 16, after: 22),
+                      event(23, "x", type: "run.updated", base: 16, after: 22)] {
             precondition(!deliver([event(22, "edited again and"), wrong]))
             precondition(published.count == count && socket.sequence == 21, "A gap must not advance the cursor")
             socket.endThreadDelivery()
@@ -215,12 +217,21 @@ import Foundation
         }
         // A dropped connection forgets its text, so an append without a new base is refused.
         socket.endThreadDelivery()
-        precondition(!deliver([event(22, "x", base: 12)]) && published.count == count)
+        precondition(!deliver([event(22, "x", base: 12, after: 21)]) && published.count == count)
         socket.endThreadDelivery()
-        precondition(deliver([event(22, "edited again, resumed"), marker, event(23, ".", base: 21)]))
+        precondition(deliver([event(22, "edited again, resumed"), marker, event(23, ".", base: 21, after: 22)]))
         precondition(texts() == [Array("edited again, resumed.".utf8)] && socket.sequence == 23)
+        // The same length does not make it the same text: a missed replacement or a repeated append is refused.
+        let latest = published.count
+        precondition(!deliver([event(25, "x", base: 22, after: 24)]) && published.count == latest)
+        socket.endThreadDelivery()
+        precondition(deliver([marker, event(24, "Edited again, resumed."), event(25, "x", base: 22, after: 24)]))
+        precondition(texts() == ["Edited again, resumed.", "Edited again, resumed.x"].map { Array($0.utf8) })
+        precondition(!deliver([event(25, "x", base: 22, after: 24)]) && socket.sequence == 25)
+        socket.endThreadDelivery()
+        precondition(deliver([marker, event(26, "whole")]) && socket.sequence == 26)
         // A snapshot also starts over.
-        precondition(!deliver([["kind": "snapshot", "snapshotSequence": 24, "projection": [:] as [String: Any]], event(25, "x", base: 22)]))
-        precondition(socket.sequence == 23)
+        precondition(!deliver([["kind": "snapshot", "snapshotSequence": 27, "projection": [:] as [String: Any]], event(28, "x", base: 5, after: 26)]))
+        precondition(socket.sequence == 26)
     }
 }

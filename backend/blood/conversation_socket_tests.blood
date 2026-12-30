@@ -325,18 +325,20 @@ priv fn restore_appends(tx: Tx, chunk: str, mut held: Vec<str>, mut appended: u6
         let value = scalar(tx,"SELECT ?->'$.values[$i]'",chunk,"")?
         let family = scalar(tx,"SELECT ?->>'$.event.type'",value,"")?
         if scalar(tx,"SELECT ?->>'$.event.payload.role'",value,"")?!="assistant" { continue }
-        let slot = if family=="message.updated" { 0u64 } else { 2u64 }
+        let slot = if family=="message.updated" { 0u64 } else { 3u64 }
         let id = scalar(tx,"SELECT ?->>'$.event.payload.id'",value,"")?
         let text = scalar(tx,"SELECT ?->>'$.event.payload.text'",value,"")?
         let base = scalar(tx,"SELECT ?->>'textBase'",value,"")?
         if base!="" {
-            assert held[slot]==id && base=="${held[slot+1].len()}"
+            assert held[slot]==id && base=="${held[slot+1].len()}" &&
+                held[slot+2]==scalar(tx,"SELECT ?->>'textBaseSequence'",value,"")?
             text="${held[slot+1]}$text"
             appended+=1
-            out=first(tx,"SELECT json_remove(json_set(?1,'$.values[$i].event.payload.text',?2),'$.values[$i].textBase')",[out.clone(),text.clone()],"")?
+            out=first(tx,"SELECT json_remove(json_set(?1,'$.values[$i].event.payload.text',?2),'$.values[$i].textBase','$.values[$i].textBaseSequence')",[out.clone(),text.clone()],"")?
         }
         held[slot]=id
         held[slot+1]=text
+        held[slot+2]=scalar(tx,"SELECT ?->>'sequence'",value,"")?
     }
     out
 }
@@ -356,7 +358,7 @@ test "text appends restore the exact plain stream across Unicode, edits, mixed e
         c.input=masked_client(r#"{"_tag":"Request","id":"1","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s","afterSequence":0,"acceptTextAppends":true}}"#)
         assert conversation_frames(t,t,mut plain,"instance",1200,false)? && conversation_frames(t,t,mut c,"instance",1200,false)?
         assert c.appends && !plain.appends
-        let held: Vec<str> = ["","","",""]
+        let held: Vec<str> = ["","","","","",""]
         let appended = 0u64
         let version = 0u64
         // Growth splits a combining mark, an emoji sequence and a CRLF. Then an
@@ -364,7 +366,7 @@ test "text appends restore the exact plain stream across Unicode, edits, mixed e
         let steps: Vec<(str,str,str)> = [
             ("a","e","true"),("a","e\u{301} \"q\\u0041\" 👩","true"),("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r","true"),
             ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整","true"),("user","hello","false"),
-            ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整🌍","true"),("a","edited","true"),("a","edit","true"),
+            ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整🌍","true"),("a","edited","true"),("a","EDITED","true"),("a","edit","true"),
             ("a","edit more <tot-facts>secret","true"),("a","edit more","false"),
             ("b","second","true"),("b","second\u{0}x","true"),("b","second\u{0}xy","true"),("b","second\u{0}xyz","false")]
         for (id,text,streaming) in steps {

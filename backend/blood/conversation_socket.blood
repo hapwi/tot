@@ -1,7 +1,7 @@
 namespace tot
 
 // The last text sent for one live entity on this subscription.
-struct SentReply { id: str = "", text: str = "" }
+struct SentReply { id: str = "", sequence: str = "", text: str = "" }
 
 struct ConversationSocket {
     id: http.ConnId, binding: str, endpoint: str, fd: i32, input: std.bytes.Bytes, output: std.bytes.Bytes,

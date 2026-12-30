@@ -67,22 +67,23 @@ fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { S
 priv struct LiveReplySlot { key: str = "", index: Option<u64> = .None }
 
 // A client that opted in keeps the last text of each live reply entity. Send
-// only what grew, with the UTF-8 length it extends. New identities, edits and
-// the first update after a snapshot or catch-up still carry the whole text.
+// only what grew, with the sequence and UTF-8 length it extends. New identities,
+// edits and the first update after a snapshot or catch-up carry the whole text.
 priv fn conversation_append(tx: Tx, mut c: ConversationSocket, event: str) -> str needs { SQLite } fails { DbError } {
-    let row = statement(tx,r#"SELECT e->>'type',e->>'$.payload.id',e->>'$.payload.text' FROM (SELECT ?->'event' e)
+    let row = statement(tx,r#"SELECT e->>'type',e->>'$.payload.id',e->>'$.payload.text',seq FROM (SELECT ?1->'event' e,?1->>'sequence' seq)
         WHERE e->>'$.payload.role'='assistant' AND e->>'type' IN ('message.updated','turn-item.updated')"#,[event.clone()])?
     defer { let _ = SQLite.finish(row) }
     if !next_row(row)? { return event.clone() }
     let message = column(row,0)?=="message.updated"
-    let latest = SentReply { id: column(row,1)?, text: column(row,2)? }
+    let latest = SentReply { id: column(row,1)?, text: column(row,2)?, sequence: column(row,3)? }
     // SQLite's text functions stop at NUL. Leave such a reply whole.
     if event.contains("\\u0000") { latest=SentReply {} }
     let prior = if message { c.sent_message.clone() } else { c.sent_item.clone() }
     let out = event.clone()
     if prior.text!="" && latest.id==prior.id && latest.text.starts_with(prior.text) {
-        out=first(tx,"SELECT json_set(?1,'$.event.payload.text',?2,'$.textBase',cast(?3 AS integer))",
-            [event.clone(),latest.text[prior.text.len()..].clone(),"${prior.text.len()}"],"")?
+        out=first(tx,"SELECT json_set(?1,'$.event.payload.text',?2,'$.textBase',cast(?3 AS integer),
+            '$.textBaseSequence',cast(?4 AS integer))",
+            [event.clone(),latest.text[prior.text.len()..].clone(),"${prior.text.len()}",prior.sequence.clone()],"")?
     }
     if message { c.sent_message=latest } else { c.sent_item=latest }
     out
