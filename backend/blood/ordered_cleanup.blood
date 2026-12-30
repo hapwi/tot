@@ -111,6 +111,6 @@ priv fn retire_ordered_plan(host: Tx, tx: Tx, plan: str, manual: bool) -> bool
 }
 
 fn archived_gate(host: Tx, root: str) -> bool needs { SQLite } fails { DbError } {
-    scalar(host,r#"SELECT 1 FROM settings s,json_each(s.value) i WHERE s.key=?
-        AND i.value->>'gate'!='continue' LIMIT 1"#,"ordered-history:$root","")?=="1"
+    scalar(host,"SELECT 1 FROM json_each(?) i WHERE i.value->>'gate'!='continue' LIMIT 1",
+        setting(host,"ordered-history:$root","[]")?,"")?=="1"
 }

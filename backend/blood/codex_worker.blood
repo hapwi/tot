@@ -219,12 +219,36 @@ priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs 
     true
 }
 
+// A turn owns a live provider pipe. Wait out lock contention at the write
+// boundary, where no provider action or transaction body can be repeated.
+layer ProviderWrites: SQLite needs { SQLite, std.sys.Clock } {
+    fn acquire_writer(wait: bool) -> bool {
+        if !wait { return SQLite.acquire_writer(false) }
+        while !std.tasks.scope_cancelled() {
+            if SQLite.acquire_writer(true) { return true }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        false
+    }
+    fn exec(db: u64, sql: str) -> i32 {
+        loop {
+            let code = SQLite.exec(db,sql)
+            if !storage_contention(code) || std.tasks.scope_cancelled() { return code }
+            if sql=="BEGIN IMMEDIATE" && !SQLite.in_transaction(db) ||
+               sql=="COMMIT" && SQLite.in_transaction(db) {
+                std.sys.Clock.sleep(std.time.millis(100))
+            } else { return code }
+        }
+    }
+    ..
+}
+
 fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
     polls: std.sync.Channel<u8>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let env_map = std.sys.EnvMap.from(base_env)?
-        provide { std.sys.Env.Fixed(env_map) } {
+        provide { std.sys.Env.Fixed(env_map), ProviderWrites } {
             worker_loop(fallbacks,environment,lane,host_home,path_env,base_env,polls)?
         }
     } catch {
@@ -334,15 +358,19 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
     let owner = std.Uuid.v4()?.text()
     let check_results = 0u64
     while !std.tasks.scope_cancelled() {
-        let .Some(job) = next_provider_job(db,owner,lane,polls,mut check_results)? else { return }
-        if attr(job.request,"type")=="checkpoint.capture" {
-            capture_checkpoint(db,job)?
-            sync_turn_after_work(db,job.thread)?
-            continue
+        let claimed = try { next_provider_job(db,owner,lane,polls,mut check_results)? } catch {
+            DbError { code } => {
+                if !storage_contention(code) { fail DbError { code } }
+                std.sys.Clock.sleep(std.time.millis(100))
+                continue
+            },
+            other => fail other
         }
+        let .Some(job) = claimed else { return }
+        let checkpoint = attr(job.request,"type")=="checkpoint.capture"
         let usage = make_codex_turn_token_usage_state()
         let error = try {
-            execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage)?
+            if !checkpoint { execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage)? }
             ""
         } catch {
             CodexError { reason } => if tool_loop_stop(reason) { reason } else { "Provider transport: $reason" },
@@ -351,11 +379,26 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
             std.json.Bad { .. } => "Provider returned invalid JSON.",
             DbError { code: 18 } => "The local store exceeded its query limit while handling this turn.",
             DbError { code: 19 } => "Provider state conflicts with the recorded turn.",
+            DbError { code } if storage_contention(code) => "The database was busy during this turn. The original message was not resent.",
             other => fail other
         }
-        if error != "" {
-            let turn_usage = complete_active_codex_turn_token_usage(mut usage)
-            transaction(db,true,|mut t: Tx| -> () { fail_local_start_with_usage(t,job.id,error,false,turn_usage)? })?
+        if checkpoint || error != "" {
+            let turn_usage = if checkpoint { "" } else { complete_active_codex_turn_token_usage(mut usage) }
+            // A checkpoint is pinned to its original ref. A lost provider
+            // attempt can only be closed, never relaunched by this retry.
+            loop {
+                try {
+                    if checkpoint { capture_checkpoint(db,job)? }
+                    else { transaction(db,true,|mut t: Tx| -> () { fail_local_start_with_usage(t,job.id,error,false,turn_usage)? })? }
+                    break
+                } catch {
+                    DbError { code } => {
+                        if !storage_contention(code) || std.tasks.scope_cancelled() { fail DbError { code } }
+                        std.sys.Clock.sleep(std.time.millis(100))
+                    },
+                    other => fail other
+                }
+            }
         }
         sync_turn_after_work(db,job.thread)?
     }

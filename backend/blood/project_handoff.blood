@@ -187,7 +187,7 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
 
 // Wait for all assignments on this request, including any revision that
 // replaced the first result. Never hold an unrelated user request behind it.
-fn ready_project_origins(host: Tx, tx: Tx, env: str, pending: str, thread: str) -> str
+fn ready_project_origins(host: Tx, tx: Tx, env: str, pending: str, thread: str, parent_run: str="") -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let rows = statement(tx,r#"SELECT h.origin,m.thread_id,m.run_id FROM tot_project_handoffs h
         JOIN tot_project_inputs b USING(source_id)
@@ -201,7 +201,7 @@ fn ready_project_origins(host: Tx, tx: Tx, env: str, pending: str, thread: str) 
         LEFT JOIN orchestration_v2_projection_runs child ON child.run_id=coalesce(c.run_id,d.run_id)
         LEFT JOIN tot_review_wakes w ON w.source_run=child.run_id AND w.parent_run=d.parent_run
         LEFT JOIN orchestration_v2_projection_runs review ON review.run_id=w.run_id
-        WHERE h.report IS NULL AND b.environment_id=?1 AND (?3='' OR m.thread_id=?3)
+        WHERE h.report IS NULL AND b.environment_id=?1 AND (?3='' OR m.thread_id=?3) AND (?4='' OR m.run_id=?4)
         GROUP BY h.origin HAVING min(g.session_id=o.session_id AND g.epoch=o.epoch
           AND lead.status IN ('completed','failed','interrupted','cancelled')
           AND NOT EXISTS(SELECT 1 FROM tot_project_handoffs h2 JOIN tot_project_inputs b2 USING(source_id)
@@ -214,7 +214,7 @@ fn ready_project_origins(host: Tx, tx: Tx, env: str, pending: str, thread: str) 
             AND NOT EXISTS(SELECT 1 FROM tot_worker_followups WHERE thread_id=d.thread_id AND status='pending')
             AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE run_id=child.run_id)
             AND (w.source_run IS NULL OR review.status IN ('completed','failed','interrupted','cancelled')))))=1
-        ORDER BY min(h.rowid)"#,[env.clone(),pending.clone(),thread.clone()])?
+        ORDER BY min(h.rowid)"#,[env.clone(),pending.clone(),thread.clone(),parent_run.clone()])?
     defer { let _ = SQLite.finish(rows) }
     let origins: Vec<str> = Vec.new()
     while next_row(rows)? {
@@ -305,11 +305,11 @@ priv fn project_report(host: Tx, tx: Tx, env: str, source: str, batch: str) -> s
     first(tx,"SELECT json_set(?,'$.text',?,'$.workers',json(?))",[raw,text,results],"")?
 }
 
-fn deliver_project_reports(host: Tx, tx: Tx, session: std.json.Value, pending: str, now: str) -> bool
+fn deliver_project_reports(host: Tx, tx: Tx, session: std.json.Value, pending: str, now: str, parent_run: str="") -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let env = attr(session,"environmentId")
     let thread = attr(session,"threadId")
-    let origins = ready_project_origins(host,tx,env,pending,thread)?
+    let origins = ready_project_origins(host,tx,env,pending,thread,parent_run)?
     if origins=="[]" { return false }
     let batch = "[]"
     {

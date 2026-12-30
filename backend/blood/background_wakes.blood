@@ -454,23 +454,31 @@ fn chat_quiescent(tx: Tx, session: std.json.Value) -> bool needs { SQLite } fail
     true
 }
 
-// Check that main chat is idle and ready to receive a background notification
-// AFTER Tot's current reply finishes.
-fn main_chat_idle(host: Tx, tx: Tx, session: std.json.Value) -> bool
+// Only a failed turn's own project report may wake it. Ordinary notifications
+// still wait for a finished reply, and active or queued user input goes first.
+enum ChatReadiness { Busy, Idle, Failed(str) }
+
+fn main_chat_readiness(host: Tx, tx: Tx, session: std.json.Value) -> ChatReadiness
     needs { SQLite } fails { DbError } {
-    if !chat_quiescent(tx,session)? { return false }
+    if !chat_quiescent(tx,session)? { return .Busy }
     let thread = attr(session,"threadId")
     let latest = first(tx,r#"SELECT json_object('runId',run_id,'status',status,'checkpoint',payload_json->>'checkpointId')
         FROM orchestration_v2_projection_runs WHERE thread_id=?1 ORDER BY ordinal DESC LIMIT 1"#,
         [thread],"")?
-    if latest == "" { return true }
+    if latest == "" { return .Idle }
     let status = scalar(tx,"SELECT ?->>'status'",latest,"")?
-    if status == "completed" { return true }
+    if status == "completed" { return .Idle }
+    if status == "failed" { return .Failed(scalar(tx,"SELECT ?->>'runId'",latest,"")?) }
     if status == "interrupted" && scalar(tx,"SELECT coalesce(?->>'checkpoint','')",latest,"")? != "" {
         let rid = scalar(tx,"SELECT ?->>'runId'",latest,"")?
-        return !marked(host,"stopped-run:$rid")?
+        if !marked(host,"stopped-run:$rid")? { return .Idle }
     }
-    false
+    .Busy
+}
+
+fn main_chat_idle(host: Tx, tx: Tx, session: std.json.Value) -> bool
+    needs { SQLite } fails { DbError } {
+    main_chat_readiness(host,tx,session)? is .Idle
 }
 
 // Batch up to 8 ready local durable notifications, verify ownership and

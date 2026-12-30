@@ -65,3 +65,78 @@ test "Main selects project leads by ID and each status handoff carries only its 
         })?
     }
 }
+
+// Exercise admission, begin and commit separately without sleeping on a real writer.
+priv layer BusyProviderStore(admit: std.sync.Channel<u8>, begin: std.sync.Channel<u8>, commit: std.sync.Channel<u8>): SQLite needs { SQLite } {
+    fn acquire_writer(wait: bool) -> bool {
+        if admit.try_recv() is .Ok(_) { return false }
+        SQLite.acquire_writer(wait)
+    }
+    fn exec(db: u64, sql: str) -> i32 {
+        if sql=="BEGIN IMMEDIATE" && begin.try_recv() is .Ok(_) { return 5 }
+        if sql=="COMMIT" && commit.try_recv() is .Ok(_) { return 6 }
+        SQLite.exec(db,sql)
+    }
+    ..
+}
+
+test "a saved project reply wakes only its failed parent after restart and survives writer contention" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("project-return", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            let session = bg_test_setup(tx,tx)?
+            assert register_project_folder(tx,db,dir,"Demo","")? is .Ok(_)
+            refresh_projects(tx,tx,"env")?
+            let input = updates_test_post("/api/message",35u32,r#"{"id":"project-recovery-01","text":"Check Demo."}"#,"")?
+            assert submit_chat(db,input,"http://127.0.0.1:4317","instance",true)?.status==202
+            let .Some(job) = claim_effect(db,"main","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+            let main = load_codex_start(tx,job)?
+            commit_codex_running(db,job,main,"main-thread")?
+            commit_codex_turn(db,job,main,"main-turn")?
+            let args = first(tx,"SELECT json_object('projectId',project_id,'brief','Check Demo.') FROM projection_projects WHERE title='Demo'",[],"")?
+            assert handoff_project(tx,tx,main,std.json.decode<std.json.Value>(args)?)?.starts_with("{")
+            let .Some(work) = claim_effect(db,"project","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+            let lead = load_codex_start(tx,work)?
+            let started = CodexStarted { native_thread:"project-thread",native_turn:"project-turn" }
+            commit_codex_running(db,work,lead,started.native_thread)?
+            commit_codex_turn(db,work,lead,started.native_turn)?
+            commit_assistant(db,lead,started,"answer","Demo is ready.",.Complete,"final_answer")?
+            transaction(db,true,|mut t: Tx| -> () {
+                settle_codex(t,lead,started,"completed",unavailable_codex_turn_token_usage(false))?
+            })?
+            let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+            capture_checkpoint(db,capture)?
+            assert !deliver_worker_results(db)?
+            recover_local_starts(db)?
+            sync_main_turn(db,main.thread)?
+            assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",main.run,"")?=="failed"
+            assert ready_project_origins(tx,tx,"env","[]",main.thread,"unrelated")?=="[]"
+            save_setting(tx,"stopped-run:${main.run}","true")?
+            assert !deliver_worker_results(db)?
+            run_sql(tx,"DELETE FROM settings WHERE key=?",["stopped-run:${main.run}"])?
+            let admit = std.sync.Channel.new<u8>(1)
+            let begin = std.sync.Channel.new<u8>(1)
+            let commit = std.sync.Channel.new<u8>(1)
+            defer std.sync.Channel.close_drain(move admit,|move _v: u8| {})
+            defer std.sync.Channel.close_drain(move begin,|move _v: u8| {})
+            defer std.sync.Channel.close_drain(move commit,|move _v: u8| {})
+            let _ = admit.try_send(1u8)
+            let _ = begin.try_send(1u8)
+            let _ = commit.try_send(1u8)
+            provide { BusyProviderStore(admit,begin,commit), ProviderWrites } {
+                assert deliver_worker_results(db)?
+            }
+            assert admit.try_recv().is_err() && begin.try_recv().is_err() && commit.try_recv().is_err()
+            assert !deliver_worker_results(db)?
+            assert first(tx,r#"SELECT count(*) FROM tot_project_handoffs h JOIN tot_chat_delivery d ON d.message_id=h.report
+                JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+                WHERE m.payload_json->>'createdBy'='agent' AND instr(m.payload_json->>'text','Demo is ready.')>0"#,[],"")?=="1"
+            assert scalar(tx,"SELECT count(*) FROM tot_chat_delivery WHERE thread_id=?",attr(session,"threadId"),"")?=="2"
+            assert first(tx,"SELECT count(*) FROM tot_project_inputs",[],"")?=="1"
+        })?
+    }
+}
