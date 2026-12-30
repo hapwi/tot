@@ -26,8 +26,6 @@ const BUFFER_MIN: f64 = 0.025;
 const BUFFER_MAX: f64 = 0.14;
 /// The slowest a reveal moves while it is behind, in bytes per second.
 const RATE_FLOOR: f64 = 18.0;
-/// A message posted whole flows in over about this long at most, as if it streamed.
-const WHOLE_LAG_MAX: f64 = 0.6;
 /// How quickly the reveal speeds up and slows down toward its target speed (seconds).
 const SPEED_UP: f64 = 0.065;
 const SLOW_DOWN: f64 = 0.14;
@@ -60,16 +58,12 @@ struct Reveal {
     gap: f64,
     last_tick: f64,
     shown: usize,
-    /// Arrived whole (a posted message): it flows in at reading speed as if it streamed.
-    whole: bool,
 }
 
 impl Reveal {
-    fn new(text: &str, fresh: bool, whole: bool, now: f64) -> Self {
-        let start = match (fresh, whole) {
-            // A posted message reads in from near its end, as if it streamed.
-            (_, true) => text.len().saturating_sub(320),
-            (true, false) if text.len() <= FIRST_SIGHT => 0,
+    fn new(text: &str, fresh: bool, now: f64) -> Self {
+        let start = match fresh {
+            true if text.len() <= FIRST_SIGHT => 0,
             _ => text.len(),
         };
         let start = snap(text, start);
@@ -83,7 +77,6 @@ impl Reveal {
             gap: 0.25,
             last_tick: now,
             shown: start,
-            whole: false,
         }
     }
 
@@ -93,7 +86,6 @@ impl Reveal {
     fn step(&mut self, text: &str, live: bool, now: f64) -> bool {
         let len = text.len();
         let before = self.shown;
-        let live = live || self.whole && self.behind();
         let was_behind = self.behind() || self.cursor < self.arrived as f64;
         let stalled = was_behind && now - self.last_tick > STALL;
         if len < self.arrived || stalled || !text.is_char_boundary(self.shown.min(len)) {
@@ -137,9 +129,7 @@ impl Reveal {
                     // slower as the buffer empties.
                     let settle = (self.gap * 1.45).clamp(0.075, 0.26);
                     let buffer = self.arrival_rate * (self.gap * BUFFER_SHARE).clamp(BUFFER_MIN, BUFFER_MAX);
-                    let wanted = if self.whole {
-                        (backlog / (self.gap * 1.15).clamp(0.055, WHOLE_LAG_MAX)).max(60.0)
-                    } else if backlog >= buffer {
+                    let wanted = if backlog >= buffer {
                         self.arrival_rate + (backlog - buffer) / settle
                     } else {
                         (self.arrival_rate * backlog / buffer.max(8.0)).max(backlog / settle).max(RATE_FLOOR)
@@ -162,7 +152,7 @@ impl Reveal {
         self.shown != before
     }
 
-    fn done(&self, live: bool) -> bool { (!live || self.whole) && !self.behind() }
+    fn done(&self, live: bool) -> bool { !live && !self.behind() }
 }
 
 /// The reveal state for the conversation on screen.
@@ -172,7 +162,6 @@ pub(crate) struct StreamReveal {
     reveals: HashMap<String, Reveal>,
     seen: HashSet<String>,
     seen_order: VecDeque<String>,
-    arriving: HashSet<String>,
 }
 
 /// One reply the pacer looks at: its row key, its text so far, and whether more is coming.
@@ -206,7 +195,6 @@ impl StreamReveal {
         if self.scope.as_deref() != scope || !motion || scope.is_none() {
             let changed = !self.reveals.is_empty();
             for key in std::mem::take(&mut self.reveals).into_keys() { self.mark_seen(key); }
-            self.arriving.clear();
             self.scope = scope.map(str::to_owned);
             // Everything on screen when a conversation opens, or with motion off, is shown.
             for part in parts { self.mark_seen(part.key); }
@@ -221,17 +209,12 @@ impl StreamReveal {
                 continue;
             }
             if part.text.trim().is_empty() { continue; }
-            let whole = self.arriving.remove(part.key);
-            if !part.live && !whole {
+            if !part.live {
                 self.mark_seen(part.key);
                 continue;
             }
             // A reply already on screen keeps what it shows and paces only what comes next.
-            let mut reveal = Reveal::new(part.text, !self.seen.contains(part.key), whole, now);
-            if whole {
-                reveal.whole = true;
-                reveal.gap = (part.text.len() as f64 / 900.0).clamp(0.2, WHOLE_LAG_MAX / 1.15);
-            }
+            let mut reveal = Reveal::new(part.text, !self.seen.contains(part.key), now);
             reveal.step(part.text, part.live, now);
             changed = true;
             live.insert(part.key, part.live);
@@ -248,12 +231,6 @@ impl StreamReveal {
         let wake = self.reveals.values().any(|reveal| reveal.behind() || matches!(reveal.phase, Phase::Draining { .. }))
             .then(|| Duration::from_secs_f64(FRAME));
         (changed, wake)
-    }
-
-    /// A message that arrives whole (a group chat post) flows in at reading speed, as if it
-    /// streamed, the next time the conversation is polled.
-    pub(crate) fn arrive_whole(&mut self, key: &str) {
-        if !self.seen.contains(key) && !self.reveals.contains_key(key) { self.arriving.insert(key.to_owned()); }
     }
 
     fn mark_seen(&mut self, key: impl AsRef<str> + Into<String>) {
@@ -419,22 +396,6 @@ mod tests {
         reveal.poll(Some("chat"), [], true, 0.0);
         reveal.poll(Some("chat"), [Part { key: "a", text: "Hi there", live: true }], false, 0.0);
         assert_eq!(reveal.shown("a"), None);
-    }
-
-    #[test]
-    fn a_whole_message_flows_in_then_settles() {
-        let mut reveal = StreamReveal::default();
-        reveal.poll(Some("chat"), [], true, 0.0);
-        let text = "A posted message that arrives all at once.";
-        reveal.arrive_whole("a");
-        let first = step(&mut reveal, text, false, 0.0).unwrap();
-        assert!(first < text.len());
-        let mut now = 0.0;
-        while reveal.active() && now < 5.0 {
-            now += FRAME;
-            step(&mut reveal, text, false, now);
-        }
-        assert!(!reveal.active());
     }
 
     #[test]

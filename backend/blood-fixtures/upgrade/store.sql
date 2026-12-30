@@ -58,9 +58,6 @@ INSERT INTO settings VALUES('act-as-thread-project:tot-persona:8e3de639-55dc-48d
 INSERT INTO settings VALUES('act-as-thread:coach','"tot-persona:8e3de639-55dc-48d7-949f-c1c6daa5640e"');
 INSERT INTO settings VALUES('act-as-threads:coach','["tot-persona:8e3de639-55dc-48d7-949f-c1c6daa5640e"]');
 INSERT INTO settings VALUES('act-as-delivered:persona-upgrade-0001','{"threadId":"tot-persona:8e3de639-55dc-48d7-949f-c1c6daa5640e","messageId":"persona:c911523bcc28d9da552ba984b2ba68c0e20babfffbb817d94adbf6b9e35f606c","runId":"run:thread:tot-persona%3A8e3de639-55dc-48d7-949f-c1c6daa5640e:ordinal:1"}');
-INSERT INTO settings VALUES('group-rooms','[{"id":"group-bcf5a022-d902-41dc-b92b-b5d205276923","name":"Kitchen","memberIds":["coach","tot"],"goal":"Eat well","createdAt":"2026-12-26T21:46:59.171Z","updatedAt":"2026-12-26T21:46:59.174Z"}]');
-INSERT INTO settings VALUES('group-room-messages:group-bcf5a022-d902-41dc-b92b-b5d205276923','[{"id":"group-upgrade-0001","author":{"kind":"user","id":"owner"},"text":"Just a note.","createdAt":"2026-12-26T21:46:59.174Z","hop":0}]');
-INSERT INTO settings VALUES('group-room-routes','[{"id":"r","roomId":"group-bcf5a022-d902-41dc-b92b-b5d205276923","sourceId":"group-upgrade-0001","asked":[],"fallback":[],"direct":false}]');
 INSERT INTO settings VALUES('acting-for:other:remote-worker:run:remote-run','{"environmentId": "other", "threadId":"remote-worker","runId":"remote-run"}');
 INSERT INTO settings VALUES('workers:remote-request','[{"environmentId": "other","threadId":"remote-worker","runId":"remote-run","status":"running"}]');
 INSERT INTO settings VALUES('preferences','{"theme":"dark","nickname":"Ink"}');

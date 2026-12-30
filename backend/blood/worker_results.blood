@@ -29,7 +29,6 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     // completed turns on their worker. Only detached stores need a full pull.
     if host.db!=tx.db { sync_run_usage(host,tx,"")? }
     let _ = relay_answers(host,tx,true)?
-    if run_groups(host,tx)? { return true }
     settle_told_tasks(host,now)?
     settle_finished_task_requests(host,now)?
     recover_stranded_requests(host,tx,session)?

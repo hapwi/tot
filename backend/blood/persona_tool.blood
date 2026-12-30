@@ -64,7 +64,7 @@ fn send_direct(host: Tx, tx: Tx, ask: DirectSend) -> str
     let message = "persona:${digest(first(host,"SELECT json_array(?,?)",[ask.bot.clone(),ask.source.clone()],"")?)}"
     let send = ProjectSend { env, bot: ask.bot.clone(), project: target.project.clone(), title: target.title.clone(), root: target.root.clone(),
         source: ask.source.clone(), message, raw: "{}", ids: "[]", device: "", text: ask.text.clone(), identity, session, after: "", reply: "",
-        target: target.thread.clone(), addressed: false, origin: ask.origin.clone(), room: "", note: ask.brief.clone() }
+        target: target.thread.clone(), addressed: false, origin: ask.origin.clone(), note: ask.brief.clone() }
     let response = accept_project_message(host,tx,send,true)?
     let .Text(body) = response.body else { return "Delivery is unconfirmed. Retry with the same clientRequestId." }
     if response.status != 200 { attr(std.json.decode<std.json.Value>(body)?,"error") } else { body }

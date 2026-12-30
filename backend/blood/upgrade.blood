@@ -183,21 +183,6 @@ priv fn adopt_conversations(host: Tx, tx: Tx, environment: str, stopped: str) ne
     }
 }
 
-// The old host was still choosing who should answer these group posts.
-priv fn close_group_routes(host: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let routes = stored_json(host,"group-room-routes")?
-    if !routes.is_array() || routes.len() == 0 { return }
-    let told: Vec<str> = Vec.new()
-    for room in group_rooms(host)? {
-        for i in 0u64..routes.len() {
-            if attr(routes.at(i) ?? std.json.Value.Null,"roomId") != room.id || has_text(told,room.id) { continue }
-            told.push(room.id.clone())
-            tell_room(host,room.id,"Tot was upgraded before the last message reached anyone. Send it again.")?
-        }
-    }
-    save_setting(host,"group-room-routes","[]")?
-}
-
 // Accepted worker bindings carry the request, thread and run. Give each worker
 // one root and point at its newest run, as a native delegation does.
 priv fn adopt_workers(host: Tx, tx: Tx, environment: str, stopped: str) -> u64 needs { SQLite } fails { DbError, std.json.Bad } {
@@ -321,7 +306,6 @@ priv fn build_upgrade(source: str, target: str) -> UpgradeReport
         std.sys.Fs.symlink(workspace,"tot-dev.execution/workspace")?
         let stopped = stop_abandoned_runs(tx,now)?
         adopt_conversations(host,tx,environment,std.json.encode(stopped))?
-        close_group_routes(host)?
         let workers = adopt_workers(host,tx,environment,std.json.encode(stopped))?
         let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
         .Some(UpgradeReport { environment: environment.clone(), instance, stopped, workers, photos: 0u64, skipped: 0u64 })

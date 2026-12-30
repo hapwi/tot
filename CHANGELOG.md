@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the Chats section and group messaging on desktop and iPhone. Tot chat, personas and project conversations remain available.
+
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
 - The main desktop chat shows a larger animated orb above your chosen assistant name. Messages fade behind the orb and name as you scroll. Click the name to open settings. Replies from project bots and personas still show who sent them.
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
