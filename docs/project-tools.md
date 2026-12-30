@@ -17,7 +17,7 @@ Each conversation has its own history, model and draft. Choose it in project act
 
 > Have the API and app teams check their parts independently. After both finish, use their results to verify the integration. Ask before starting the last step.
 
-Open **In flight → Work plan** on desktop or iPhone. Expand a step to see its dependencies, worker threads, attempt number and any assessment. Choose **Details** on a full-control device to read the request and finish criteria. Each action needs confirmation and applies to the revision you inspected. A newer message or changed result invalidates the old confirmation.
+Open **In flight → Work plan** on desktop or iPhone. The **Check work** iPhone shortcut also reports progress and names the first step that needs attention. Expand a step to see its dependencies, worker threads, attempt number and any assessment. Choose **Details** on a full-control device to read the request and finish criteria. Each action needs confirmation and applies to the revision you inspected. A newer message or changed result invalidates the old confirmation.
 
 - **Pause** holds a queued step. **Resume** restores its prior approval requirements. **Continue** answers an explicit go-ahead. **Cancel step** leaves explicit dependents waiting. Active bots keep their own stop and input controls.
 - **Retry step** is available for a settled handoff with no worker or one failed or blocked assignment. Tot passes the prior attempt to the next worker. Inspect partial edits first. Multi-worker results require individual review so successful assignments stay put.

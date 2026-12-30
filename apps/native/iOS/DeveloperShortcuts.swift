@@ -25,6 +25,7 @@ private struct ShortcutCatalog: Decodable, Sendable {
     let activityWorkers: [Worker]?
     let activityWorkersCurrent: Bool?
     let unfinishedWork: [Unfinished]?
+    let workPlan: PhoneWorkPlan?
 
     var summary: String {
         var active = Set<String>()
@@ -40,7 +41,17 @@ private struct ShortcutCatalog: Decodable, Sendable {
         if activityWorkersCurrent != false { active.formUnion((activityWorkers ?? []).map(\.threadId)) }
         var parts = [active.count == 1 ? "One thread in flight." : "\(active.count) threads in flight."]
         if !waiting.isEmpty { parts.append("Waiting for you in " + waiting.sorted().prefix(5).joined(separator: ", ") + ".") }
-        if let items = unfinishedWork, !items.isEmpty {
+        var items = unfinishedWork ?? []
+        if let plan = workPlan, plan.hasOpenSteps {
+            let ids = Set(plan.items.map { "ordered:" + $0.id })
+            items.removeAll { ids.contains($0.id) }
+            let verified = plan.items.filter { $0.state == "done" }.count
+            parts.append("Work plan has \(verified) of \(plan.items.count) steps verified.")
+            if let step = plan.items.first(where: { ["approval", "incomplete", "blocked", "review"].contains($0.state) }) {
+                parts.append("\(step.title) · \(step.status).")
+            }
+        }
+        if !items.isEmpty {
             parts.append(items.count == 1 ? "One unfinished request." : "\(items.count) unfinished requests.")
         }
         if activityWorkersCurrent == false { parts.append("Worker status is unavailable.") }
