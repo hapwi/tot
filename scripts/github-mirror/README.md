@@ -4,9 +4,7 @@
 
 ## Merged code
 
-[Sync main from TanStack Source](../../.github/workflows/source-mirror.yml) runs on GitHub every 15 minutes and on manual dispatch. It compares the public Source tip with the GitHub revision before downloading history. If they differ, it fetches only Source `main`, checks ancestry and pushes a normal fast-forward to GitHub `main`. It never runs code from the fetched tree, copies feature branches, pushes tags or forces a ref. A divergent branch needs investigation.
-
-Keep Source’s bidirectional GitHub sync disabled. The job uses the repository’s GitHub Actions token by default. If GitHub refuses a change to workflow files, a maintainer can configure `TOT_MIRROR_TOKEN` for this repository alone with **Contents** and **Workflows** write access. Check branch protections and the reported error before making any permission changes.
+TanStack Source’s built-in GitHub sync keeps `main` in sync with `hapwi/tot` on GitHub. Run `src github-sync status` to check readiness and recent activity. If the two tips differ, investigate before starting a release.
 
 ## Stable releases
 
@@ -16,7 +14,3 @@ Keep Source’s bidirectional GitHub sync disabled. The job uses the repository�
 4. Verify the entry on [Source](https://source.tanstack.com/@hapwi/tot/releases) and the files on [GitHub](https://github.com/hapwi/tot/releases/latest). The page carries the original date and notes, plus links to GitHub. The Source job uses its protected run token only for the Source API. It has the tag permission required to publish notes but never writes Git refs.
 
 The notes job starts after the existing `v2.30.2` entry. It skips unchanged and older versions and never edits a published entry. Drafts, prereleases and Latest snapshots stay out. A local `src ci run stable notes` is read-only.
-
-## Moving off the old Linux timer
-
-The previous timer only mirrored Git refs. For an existing installation, let it carry the first merged copy of the workflows to GitHub. Verify the hosted run on both forges, including a successful GitHub fast-forward, before disabling the old `tot-github-mirror.timer` with the machine owner’s approval. New installations need no timer. Local development uses [Tot Dev](../../docs/development.md).
