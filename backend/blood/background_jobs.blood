@@ -33,7 +33,6 @@ fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sy
         }
     }
     refresh_reviews(host,active,55000)?
-    if session!="" { refresh_pull_subscriptions(tx,session)? }
     if session!="" { watch_project_pulls(host,tx,active,session)? }
 }
 
@@ -65,6 +64,7 @@ priv fn background_lane(environment: str, forge: bool)
     let reviews = std.sys.Clock.now()+60000000000
     let recovery = 0u64
     let deployments = 0u64
+    let watches = 0u64
     let cleanup = 0u64
     let delivery = 0u64
     let push = ApplePush { routing: "null", jwt: "", issued: 0 }
@@ -77,6 +77,13 @@ priv fn background_lane(environment: str, forge: bool)
         if forge && now>=cleanup {
             cleanup = now+86400000000000
             prune_render_cache("chat/tmp",std.sys.Clock.wall().ns)
+        }
+        if forge && now>=watches {
+            watches = now+15000000000
+            try { observe_pull_subscriptions(tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry pull request watches.") }
+        }
+        if !forge {
+            try { deliver_pull_notices(tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry queued review notices.") }
         }
         if forge && now>=reviews {
             reviews = now+60000000000

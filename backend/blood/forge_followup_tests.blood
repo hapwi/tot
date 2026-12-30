@@ -100,3 +100,27 @@ esac
         })?
     }
 }
+
+test "project forge watch detects edits without retaining untrusted review text or replaying old baselines" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        for source in [true,false] {
+            let notes = if source { r#"{"timeline":[{"id":1,"review":{"body":"secret"}}]}"# }
+                else { r#"{"comments":[],"reviews":[{"id":1,"body":"secret"}]}"# }
+            let lines = if source { r#"[{"comments":[{"id":3,"body":"first"}]}]"# }
+                else { r#"[{"id":3,"body":"first"}]"# }
+            let a = forge_watch_activity(tx,notes,lines,source)?
+            let b = forge_watch_activity(tx,notes.replace("secret","change"),lines.replace("first","second"),source)?
+            assert !a.contains("secret") && !b.contains("second")
+            let before = "{\"activity\":$a}"
+            let after = "{\"activity\":$b}"
+            let delta = forge_watch_delta(tx,before,after)?
+            assert delta=="edited comment, edited review" && forge_watch_delta(tx,after,after)?==""
+            let old = scalar(tx,"SELECT json_remove(?,'$.activity[0].version','$.activity[1].version')",before,"")?
+            assert forge_watch_delta(tx,old,after)?==""
+        }
+    }
+}

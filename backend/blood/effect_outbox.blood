@@ -260,6 +260,14 @@ CREATE TABLE IF NOT EXISTS tot_pull_subscriptions (
     PRIMARY KEY(environment_id,thread_id,ref)
 );
 CREATE INDEX IF NOT EXISTS tot_pull_due ON tot_pull_subscriptions(environment_id,chat_thread,epoch,checked_at);
+-- Polling may overlap a long reply or an unavailable client. A change and
+-- its baseline commit together. Unlinking or cancelling retires both.
+CREATE TABLE IF NOT EXISTS tot_pull_notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    ref TEXT NOT NULL, change TEXT NOT NULL, detail TEXT NOT NULL, generation TEXT NOT NULL,
+    UNIQUE(environment_id,thread_id,ref,change),
+    FOREIGN KEY (environment_id,thread_id,ref) REFERENCES tot_pull_subscriptions(environment_id,thread_id,ref) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS tot_forge_guides (
     environment_id TEXT NOT NULL, project_id TEXT NOT NULL, ref TEXT NOT NULL, guide TEXT NOT NULL,
     PRIMARY KEY(environment_id,project_id,ref)

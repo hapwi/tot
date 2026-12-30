@@ -147,15 +147,30 @@ esac
     assert review.contains(head) && review.contains("commented") && review.contains("\"startLine\":10")
     assert std.sys.Fs.read_text("${h.repo}/reruns")?=="run rerun $run --job build --repo acme/demo\n"
     wh_idle(h)?
-    let session = chat_owner(h.tx,h.tx)?
+    let env = channel_environment(h.tx,h.tx)?
     run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
-    refresh_pull_subscriptions(h.tx,session,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
+    observe_pull_subscriptions(h.tx,env,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
     assert first(h.tx,"SELECT 1 FROM tot_pull_subscriptions WHERE checked_at>0 AND watch_until='checks'",[],"")?=="1"
+    // Observe even with no selected chat, but deliver only to the original owner.
+    let selected = setting(h.tx,"chat-current-session","null")?
+    save_setting(h.tx,"chat-current-session","null")?
+    for _ in 0..4 {
+        run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
+        observe_pull_subscriptions(h.tx,env,"$bin/missing") catch { std.os.Errno { .. } => assert false, other => fail other }
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_pull_notices WHERE change LIKE 'watch unavailable%'",[],"0")?=="1"
     let changed = std.sys.Fs.read_text("${h.repo}/pull")?.replace("FAILURE","SUCCESS")
     std.sys.write_text("${h.repo}/pull",changed)?
     run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
-    refresh_pull_subscriptions(h.tx,chat_owner(h.tx,h.tx)?,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
+    observe_pull_subscriptions(h.tx,env,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
     assert first(h.tx,"SELECT 1 FROM tot_pull_subscriptions WHERE baseline->>'checks'='passed'",[],"")?=="1"
+    deliver_pull_notices(h.tx) catch { std.os.Errno { .. } => assert false, other => fail other }
+    assert first(h.tx,"SELECT count(*) FROM tot_pull_notices",[],"")?=="2"
+    save_setting(h.tx,"chat-current-session",selected)?
+    for _ in 0..2 {
+        deliver_pull_notices(h.tx) catch { std.os.Errno { .. } => assert false, other => fail other }
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_pull_notices",[],"")?=="0"
     assert first(h.tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages
         WHERE payload_json->>'text' LIKE 'A watched pull request changed.%checks passed%'"#,[],"")?=="1"
 }

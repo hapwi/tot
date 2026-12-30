@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Watched pull requests keep updating during long replies. Tot reports edited comments, new commits and interruptions in monitoring, then delivers the changes together when the conversation is free.
+
 - Ask Tot to list or configure MCP servers for the host or one project. Review changes before saving, supply secrets privately and choose which conversations can use a connection in Apps.
 - Open iOS simulators and Android emulators from a conversation. Watch and control the device on desktop, request screenshots and close a session without turning off the device.
 - Preview private charts and interactive HTML in chat. Check the layout at phone or desktop widths, see missing images and console errors, and expand a saved visual without publishing it.
