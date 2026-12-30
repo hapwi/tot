@@ -44,10 +44,48 @@ export function receivePersonas(raw: string, environment: string) {
   return window(environment);
 }
 
-/** Apply every replay item in wire order, then serialize the visible window once. */
+// Blood sends whole items. Between two replacements it may also send the
+// matching message, which only updates projection.messages. Keep that frame
+// in order and never look past a duplicate, reset or visibility change.
+function supersededStreamItem(frames: ChatThreadEvent[], index: number, thread: string): boolean {
+  const frame = frames[index]!;
+  if (frame.kind !== "event" || frame.event.type !== "turn-item.updated" || frame.event.threadId !== thread)
+    return false;
+  const item = frame.event.payload;
+  if (
+    !isRecord(item) || item.type !== "assistant_message" || item.streaming !== true ||
+    item.threadId !== thread || typeof item.id !== "string" || typeof item.ordinal !== "number"
+  ) return false;
+
+  let next = frames[index + 1];
+  if (next?.kind !== "event" || next.sequence <= frame.sequence) return false;
+  if (next.event.type === "message.updated") {
+    const message = next.event.payload;
+    if (
+      next.event.threadId !== thread || !isRecord(message) || message.role !== "assistant" ||
+      message.streaming !== true || message.id !== item.messageId ||
+      message.runId !== item.runId || message.nodeId !== item.nodeId
+    ) return false;
+    const following = frames[index + 2];
+    if (following?.kind !== "event" || following.sequence <= next.sequence) return false;
+    next = following;
+  }
+  const replacement = next.event.payload;
+  return next.event.type === "turn-item.updated" && next.event.threadId === thread &&
+    isRecord(replacement) && replacement.threadId === thread && replacement.type === item.type &&
+    replacement.streaming === true && replacement.status === item.status &&
+    replacement.id === item.id && replacement.ordinal === item.ordinal &&
+    replacement.messageId === item.messageId && replacement.runId === item.runId &&
+    replacement.nodeId === item.nodeId;
+}
+
+/** Serialize the visible window once after replay. */
 export function receiveBatch(raw: string, thread: string, environment: string): string | null {
   let changed = false;
-  for (const frame of JSON.parse(raw) as ChatThreadEvent[]) {
+  const frames = JSON.parse(raw) as ChatThreadEvent[];
+  for (let index = 0; index < frames.length; index++) {
+    const frame = frames[index]!;
+    if (index + 1 < frames.length && supersededStreamItem(frames, index, thread)) continue;
     changed = applyFrame(frame, thread) || changed;
   }
   if (!changed) return null;
