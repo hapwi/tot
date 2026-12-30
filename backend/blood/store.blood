@@ -17,6 +17,10 @@ fn memory_store(tx: Tx) -> bool needs { SQLite } fails { DbError } {
 
 priv fn storage_contention(code: i32) -> bool { (code & 255)==5 || (code & 255)==6 }
 
+fn json_text_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status,move body).with_content_type("application/json")
+}
+
 fn check_db(code: i32) fails { DbError } {
     if code != 0 { fail DbError { code } }
 }
@@ -25,7 +29,10 @@ fn check_db(code: i32) fails { DbError } {
 const WRITER_PENDING: i32 = -1001
 
 priv fn begin_transaction(db: u64, nested: bool, write: bool) needs { SQLite } fails { DbError } {
-    if nested { return check_db(SQLite.exec(db,"SAVEPOINT tot_call"))? }
+    if nested {
+        if !write { return }
+        return check_db(SQLite.exec(db,"SAVEPOINT tot_call"))?
+    }
     if !write { return check_db(SQLite.exec(db,"BEGIN"))? }
     let wait = SQLite.wait_for_writer()
     if !SQLite.acquire_writer(wait) { fail DbError { code: if wait { 5 } else { WRITER_PENDING } } }
@@ -33,8 +40,13 @@ priv fn begin_transaction(db: u64, nested: bool, write: bool) needs { SQLite } f
     if code!=0 { SQLite.release_writer(); fail DbError { code } }
 }
 
+priv fn commit_transaction(db: u64, nested: bool, write: bool) needs { SQLite } fails { DbError } {
+    if nested && !write { return }
+    check_db(SQLite.exec(db, if nested { "RELEASE tot_call" } else { "COMMIT" }))?
+}
+
 priv fn end_transaction(db: u64, nested: bool, write: bool, committed: bool) needs { SQLite } {
-    if !committed {
+    if !committed && (!nested || write) {
         if nested {
             let _ = SQLite.exec(db,"ROLLBACK TO tot_call")
             let _ = SQLite.exec(db,"RELEASE tot_call")
@@ -54,7 +66,7 @@ fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails 
     let committed = false
     defer { end_transaction(db,nested,write,committed) }
     let out = body(mut tx)?
-    check_db(SQLite.exec(db,if nested { "RELEASE tot_call" } else { "COMMIT" }))?
+    commit_transaction(db,nested,write)?
     committed = true
     out
 }

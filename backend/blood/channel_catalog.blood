@@ -102,7 +102,7 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
 }
 
 struct Sidebar {
-    version: Option<ViewVersion>, env: str, entries: str, inventory: str, compact: str, revision: str, positions: str
+    version: Option<ViewVersion>, env: str, entries: str, inventory: str, compact: str, revision: str, latest_reply: str
 }
 
 priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
@@ -115,14 +115,22 @@ priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.
         })
         if saved is .Some(row) { return row.clone() }
     }
-    let entries = channel_entries(host,tx,env)?
-    let main = chat_owner(host,tx)?
+    let entries = if env=="" { "[]" } else { channel_entries(host,tx,env)? }
+    let main = if env=="" { "" } else { chat_owner(host,tx)? }
     let root = if main == "" { "" } else { scalar(host,"SELECT ?->>'threadId'",main,"")? }
-    let inventory = channel_workers(host,tx,env,entries,root)?
-    let compact=scalar(host,r#"SELECT json_set(?1,'$.projectBots',json((SELECT
-        json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?1,'$.projectBots'))))"#,inventory,"")?
+    let inventory = if entries=="[]" && root=="" {
+        "{\"activityWorkers\":[],\"projectBots\":[]}"
+    } else {
+        channel_workers(host,tx,env,entries,root)?
+    }
+    let compact = if entries=="[]" {
+        inventory.clone()
+    } else {
+        scalar(host,r#"SELECT json_set(?1,'$.projectBots',json((SELECT
+            json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?1,'$.projectBots'))))"#,inventory,"")?
+    }
     let row=Sidebar { version, env: env.clone(), entries, revision: digest("$env\n$inventory"), inventory, compact,
-        positions: chat_positions(host,"null",1,true)? }
+        latest_reply: latest_reply_id(host)? }
     if version.is_some() {
         std.sync.Shared.with_mutex(state,|mut shared: HostChanges| { shared.sidebar=.Some(row.clone()) })
     }
@@ -137,11 +145,30 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
     // Only omit finished workers when the desktop still has this exact
     // inventory. Personas and server time are read afresh.
     let inventory=if !startup && known==snapshot.revision { snapshot.compact.clone() } else { snapshot.inventory.clone() }
+    let personas_json = if env=="" { "[]" } else { persona_entries_json(host,tx,env)? }
+    if env=="" && !flight && inventory=="{\"activityWorkers\":[],\"projectBots\":[]}" {
+        let w = std.json.Writer.with_capacity(384)
+        w.begin_object()
+        w.field_raw("activityWorkers","[]")?
+        w.field_raw("projectBots","[]")?
+        w.field_i64("serverTimeMs",now)
+        w.field_null("environmentId")
+        w.field_bool("projectModelPicker",false)
+        w.field_bool("inlineChatWindow",true)
+        w.field_bool("orderedChatDelivery",true)
+        w.field_bool("activityWorkersCurrent",false)
+        if snapshot.latest_reply!="" { w.field_str("latestReplyId",snapshot.latest_reply) } else { w.field_null("latestReplyId") }
+        w.field_str("workerRevision",snapshot.revision)
+        w.field_bool("orderedPersonaDelivery",true)
+        w.field_raw("personas","[]")?
+        w.end_object()
+        return json_text_response(200,w.finish())
+    }
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',(SELECT id FROM messages WHERE rowid=?5->>0),'$.workerRevision',?6,
+        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4))"#,
-        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),snapshot.positions.clone(),snapshot.revision.clone()],"")?
+        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone()],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }
@@ -151,7 +178,7 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
         let plan = ordered_overview(host,tx,env)?
         if plan!="null" { page = first(host,"SELECT json_set(?,'$.workPlan',json(?))",[page,plan],"")? }
     }
-    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+    json_text_response(200,move page)
 }
 
 @derive(std.Json)

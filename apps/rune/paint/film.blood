@@ -10,54 +10,108 @@ pub struct Frame {
     floor: f32, icon: f32, personas: f32, projects: f32,
 }
 
+struct Dirty {
+    x0: u64, x1: u64, y0: u64, y1: u64,
+    step: u64,
+    band_x0: [u32; 64],
+    band_x1: [u32; 64],
+}
+
+@inline
+fn Dirty.empty(w: u64, h: u64) -> Dirty {
+    let step = (h + 63) / 64
+    let step = if step == 0 { 1 } else { step }
+    Dirty {
+        x0: w, x1: 0, y0: h, y1: 0,
+        step,
+        band_x0: [w.to_u32(); 64],
+        band_x1: [0u32; 64],
+    }
+}
+
+@inline
+fn Dirty.mark(mut d: Dirty, x0: u64, x1: u64, y0: u64, y1: u64) {
+    if x0 < x1 && y0 < y1 {
+        if x0 < d.x0 { d.x0 = x0 }
+        if x1 > d.x1 { d.x1 = x1 }
+        if y0 < d.y0 { d.y0 = y0 }
+        if y1 > d.y1 { d.y1 = y1 }
+        let b0 = y0 / d.step
+        let b1 = (y1 - 1) / d.step
+        if b1 >= 64 { b1 = 63 }
+        let x0u = x0.to_u32()
+        let x1u = x1.to_u32()
+        for b in b0..b1+1 {
+            if x0u < d.band_x0[b] { d.band_x0[b] = x0u }
+            if x1u > d.band_x1[b] { d.band_x1[b] = x1u }
+        }
+    }
+}
+
+@inline
 fn sq(x: f32) -> f32 { x*x }
 
+@inline
 fn unit(x: f32) -> f32 { std.f32.clamp(x,0.0,1.0) }
 
+@inline
 fn smooth(x: f32) -> f32 {
     let u = unit(x)
     u*u*(3.0-2.0*u)
 }
 
+@inline
 fn bound(x: f32, limit: u32) -> u64 {
     std.f32.clamp(x,0.0,limit.to_f32()).to_u64()
 }
 
 // Intersect the liquid with a horizontal scanline. Store squared depth
 // with a one-pixel halo so the meniscus and every bead share one normal.
-fn slice(f: Frame, mut depth: [f32], row: u64, x: f32, radius2: f32, blend: f32, relief: f32 = 1.0) {
+fn slice(f: Frame, mut depth: [f32], mut dirty: Dirty, row: u64, x: f32, radius2: f32, blend: f32, relief: f32 = 1.0) {
     let reach = std.f32.sqrt(std.f32.max(radius2,0.0))*f.scale + 2.0
     let from = bound(x*f.scale-reach,f.width)
     let end = bound(x*f.scale+reach+1.0,f.width)
+    if from >= end { return }
+    dirty.mark(from,end,row,row+1)
     let start = (row+1)*(f.width.to_u64()+2)+1
+    let inv_scale = 1.0/f.scale
+    let inv_blend = 0.25/blend
     for i in from..end {
-        let d = relief*(radius2 - sq((i.to_f32()+0.5)/f.scale-x))
+        let d = relief*(radius2 - sq((i.to_f32()+0.5)*inv_scale-x))
         let h = depth[start+i]
-        depth[start+i] = std.f32.max(h,d) + 0.25*sq(std.f32.max(blend-std.f32.abs(h-d),0.0))/blend
+        let gap = std.f32.max(blend-std.f32.abs(h-d),0.0)
+        depth[start+i] = std.f32.max(h,d) + gap*gap*inv_blend
     }
 }
 
-fn bead(f: Frame, mut depth: [f32], x: f32, y: f32, radius: f32, stretch: f32) {
+fn bead(f: Frame, mut depth: [f32], mut dirty: Dirty, x: f32, y: f32, radius: f32, stretch: f32) {
     if radius < 0.12 { return }
     let half = radius*stretch
     let from = bound((y-half)*f.scale-2.0,f.height)
     let end = bound((y+half)*f.scale+3.0,f.height)
+    let inv_scale = 1.0/f.scale
+    let inv_stretch = 1.0/stretch
+    let r2 = sq(radius)
+    let b = 0.6*r2
     for row in from..end {
-        let dy = ((row.to_f32()+0.5)/f.scale-y)/stretch
-        slice(f,mut depth,row,x,sq(radius)-sq(dy),0.6*sq(radius))
+        let dy = ((row.to_f32()+0.5)*inv_scale-y)*inv_stretch
+        slice(f,mut depth,mut dirty,row,x,r2-dy*dy,b)
     }
 }
 
+@inline
 @overflow(wrap)
 fn grain(index: u64) -> f32 {
     let n = index.to_u32()*0x9e3779b9u32
-    (((n ^ (n >> 11u8))*0x85ebca6bu32) >> 24u8).to_f32()/255.0
+    (((n ^ (n >> 11u8))*0x85ebca6bu32) >> 24u8).to_f32()*0.003921569f32
 }
 
+@inline
 fn channel(x: f32) -> u8 { std.f32.clamp(x,0.0,255.0).to_u8() }
 
 // A broad softbox, a narrow hot strip and a cool bounce on the shadow
 // side. Grain is fixed in image space so the lacquer never flickers.
+@inline
 priv fn light(x: f32, y: f32, z: f32, tilt: f32, noise: f32, thin: f32,
               phase: f32, orb: bool) -> (f32,f32,f32) {
     let u = x*0.86-y*0.51
@@ -79,52 +133,73 @@ priv fn light(x: f32, y: f32, z: f32, tilt: f32, noise: f32, thin: f32,
 
 // Grazing light on the wet vertical film. The overhanging button casts
 // a soft contact shadow, while the deeper red meniscus catches the window.
+@inline
 priv fn glaze(f: Frame, rgb: (f32,f32,f32), x: f32, y: f32, height: f32, py: f32, tilt: f32) -> (f32,f32,f32) {
-    let shadow = 0.17+0.83*smooth((py-13.55)/4.15)
-    let wet = smooth(height/1.45)
+    let shadow = 0.17+0.83*smooth((py-13.55)*0.24096386f32)
+    let wet = smooth(height*0.6896552f32)
     let shine = smooth(1.0-13.0*sq(x+0.48+tilt)-4.6*sq(y+0.18))
-    let lip = smooth((23.0-py)/3.0)*smooth(1.0-35.0*sq(y-0.54)-19.0*sq(x+0.19))
+    let lip = smooth((23.0-py)*0.33333334f32)*smooth(1.0-35.0*sq(y-0.54)-19.0*sq(x+0.19))
     // Blend back into the falling drop's lighting as it leaves the surface.
-    let contact = smooth((release_y(f)-py-9.0)/23.0)
+    let contact = smooth((release_y(f)-py-9.0)*0.04347826f32)
     let glint = wet*shadow*(0.33*shine+0.39*lip)*contact
     let body = std.f32.lerp(1.0,shadow*(0.57+0.43*wet),contact)
     (rgb.0*body+196.0*glint,rgb.1*body+234.0*glint,rgb.2*body+211.0*glint)
 }
 
-priv fn shade(f: Frame, depth: [f32], mut rgba: [u8]) {
+priv fn shade(f: Frame, depth: [f32], dirty: Dirty, mut rgba: [u8]) {
+    if dirty.x0 >= dirty.x1 || dirty.y0 >= dirty.y1 { return }
     let orb = f.layer==0
-    let stride = f.width.to_u64()+2
+    let w = f.width.to_u64()
+    let stride = w+2
+    let inv_scale = 1.0/f.scale
+    let d_thresh = -16.0*inv_scale
+    let q_scale = 0.25*f.scale
+    let h_scale = 0.5*f.scale
     let tilt = 0.092*std.f32.sin((if orb { f.time } else { std.f32.min(f.time,6.5) })*1.1+f.swirl)
     let phase = f.swirl + f.time*0.69 + f.spin*0.47
-    for y in 0u64..f.height.to_u64() {
-        for x in 0u64..f.width.to_u64() {
-            let i = (y+1)*stride+x+1
+    let y0 = dirty.y0
+    let y1 = dirty.y1
+    let step = dirty.step
+    for y in y0..y1 {
+        let py = (y.to_f32()+0.5)*inv_scale
+        if !orb && py>f.floor+1.0 { break }
+        let b = y / step
+        let bx0 = dirty.band_x0[b].to_u64()
+        let bx1 = dirty.band_x1[b].to_u64()
+        if bx0 >= bx1 { continue }
+        let clip_top = !orb && f.layer==1 && py<14.5
+        let depth_row = (y+1)*stride+1
+        let rgba_row = y*w*4
+        for x in bx0..bx1 {
+            let i = depth_row+x
             let d = depth[i]
-            if d < -16.0/f.scale { continue }
-            if d<=0.0 && (depth[i-1]< -1000.0 || depth[i+1]< -1000.0 ||
-                depth[i-stride]< -1000.0 || depth[i+stride]< -1000.0) { continue }
-            let nx = (depth[i-1]-depth[i+1])*0.25*f.scale
-            let ny = (depth[i-stride]-depth[i+stride])*0.25*f.scale
+            if d < d_thresh { continue }
+            let d_l = depth[i-1]
+            let d_r = depth[i+1]
+            let d_u = depth[i-stride]
+            let d_d = depth[i+stride]
+            if d<=0.0 && (d_l< -1000.0 || d_r< -1000.0 || d_u< -1000.0 || d_d< -1000.0) { continue }
+            let nx = (d_l-d_r)*q_scale
+            let ny = (d_u-d_d)*q_scale
             let nz = std.f32.sqrt(std.f32.max(d,0.0))
-            let len = std.f32.max(0.1,std.f32.sqrt(sq(nx)+sq(ny)+sq(nz)))
-            let alpha = unit(0.5+0.5*d*f.scale/len)
+            let len = std.f32.max(0.1,std.f32.sqrt(nx*nx+ny*ny+nz*nz))
+            let inv_len = 1.0/len
+            let alpha = unit(0.5+d*h_scale*inv_len)
             let dry = 0.0f32
-            let py = (y.to_f32()+0.5)/f.scale
             if !orb {
-                if py>f.floor+1.0 { continue }
-                if f.layer==1 && py<14.5 {
-                    alpha *= outside(f,(x.to_f32()+0.5)/f.scale,py)
+                if clip_top {
+                    alpha *= outside(f,(x.to_f32()+0.5)*inv_scale,py)
                 }
                 // Thin edges dry first. The thicker beads darken more slowly.
                 dry = smooth((f.time-6.8)/(12.5+std.f32.min(4.5,nz)))
                 alpha *= 1.0-dry
             }
             if alpha<=0.0 { continue }
-            let rgb = light(nx/len,ny/len,nz/len,tilt,grain(i),smooth((6.0-len)*0.22),phase,orb)
+            let rgb = light(nx*inv_len,ny*inv_len,nz*inv_len,tilt,grain(i),smooth((6.0-len)*0.22),phase,orb)
             let (r,g,b) = if f.layer==1 {
-                glaze(f,rgb,nx/len,ny/len,nz,py,tilt)
+                glaze(f,rgb,nx*inv_len,ny*inv_len,nz,py,tilt)
             } else { rgb }
-            let at = (y*f.width.to_u64()+x)*4
+            let at = rgba_row+x*4
             rgba[at] = channel(r*(1.0-0.43*dry))
             rgba[at+1] = channel(g*(1.0-dry))
             rgba[at+2] = channel(b*(1.0-0.8*dry))
@@ -143,9 +218,10 @@ pub fn render(f: Frame, mut depth: [f32], mut rgba: [u8]) -> u32 {
     if (f.layer==2 && f.time<FIRST_DRIP) || (f.layer==3 && f.time<CORNER_DRIP) { return 2 }
     for value in mut rgba { value = 0 }
     for value in mut depth { value = -1024.0 }
-    if f.layer==0 { marble(f,mut depth) }
-    else if f.layer==1 { trail(f,mut depth) }
-    else { falling(f,mut depth) }
-    shade(f,depth,mut rgba)
+    let dirty = Dirty.empty(w,h)
+    if f.layer==0 { marble(f,mut depth,mut dirty) }
+    else if f.layer==1 { trail(f,mut depth,mut dirty) }
+    else { falling(f,mut depth,mut dirty) }
+    shade(f,depth,dirty,mut rgba)
     1
 }

@@ -2,46 +2,50 @@ namespace tot
 
 // Personas and their conversations for the sidebar. `attention` names the
 // decision a waiting conversation needs.
+fn persona_entries_json(host: Tx, tx: Tx, env: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
+    if env == "" { return "[]" }
+    let out: Vec<str> = Vec.new()
+    for p in personas()? {
+        let (stored,ids) = persona_thread_settings(host,p.id)?
+        let main = stored.as_str() ?? ""
+        let threads: Vec<str> = Vec.new()
+        for thread in ids {
+            if marked(host,"group-member-thread:$thread")? { continue }
+            let project = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
+            if !persona_conversation(host,tx,env,project,thread)? { continue }
+            let entry = persona_thread(host,tx,env,thread,thread == main)?
+            if entry != "" { threads.push(entry) }
+        }
+        let routines = scalar(host,r#"SELECT json_group_array(id) FROM (SELECT id FROM tot_routines WHERE value->>'deletedAt' IS NULL
+            AND value->>'actAs'=? ORDER BY rowid)"#,p.id,"[]")?
+        // Bind the complete key so Blood can seek straight to the setting
+        // without parsing the persona's instructions once per settings row.
+        let raw = first(host,r#"WITH t AS (SELECT value FROM json_each('['||?2||']'))
+            SELECT json_set(json_patch(?1,json_object('threadId',nullif(?3,''))),
+              '$.threadId',nullif(?3,''),'$.routineIds',json(?4),'$.icon',?1->>'icon',
+              '$.model',json((SELECT value->'selection' FROM settings WHERE key=?5)),
+              '$.latestReplyId',(SELECT value->>'latestReplyId' FROM t WHERE value->>'threadId'=?3),
+              '$.preview',(SELECT value->>'preview' FROM t WHERE value->>'threadId'=?3),
+              '$.previewAt',(SELECT value->>'previewAt' FROM t WHERE value->>'threadId'=?3),
+              '$.latestReplyAt',(SELECT value->>'latestReplyAt' FROM t WHERE value->>'threadId'=?3),
+              '$.activeRunId',(SELECT value->>'activeRunId' FROM t WHERE value->>'threadId'=?3),
+              '$.startedAt',(SELECT min(value->>'startedAt') FROM t),
+              '$.working',json(CASE WHEN EXISTS(SELECT 1 FROM t WHERE value->>'working'=1) THEN 'true' ELSE 'false' END),
+              '$.queued',json(CASE WHEN EXISTS(SELECT 1 FROM t WHERE value->>'queued'=1) THEN 'true' ELSE 'false' END),
+              '$.attention',(SELECT min(value->>'attention') FROM t),
+              '$.threads',json((SELECT json_group_array(json(value)) FROM t)),
+              '$.threadIds',json((SELECT json_group_array(value->>'threadId') FROM t)),
+              '$.imageGenerations',json_array(),'$.workers',json_array())"#,
+            [std.json.encode(persona_json(p)?),std.text.join(threads,","),main,routines,"project-bot-model:${p.id}"],"")?
+        out.push(raw)
+    }
+    "[${std.text.join(out,",")}]"
+}
+
 fn persona_entries(host: Tx, tx: Tx, env: str) -> std.json.Value
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
-    let out: Vec<std.json.Value> = Vec.new()
-    if env != "" {
-        for p in personas()? {
-            let (stored,ids) = persona_thread_settings(host,p.id)?
-            let main = stored.as_str() ?? ""
-            let threads: Vec<str> = Vec.new()
-            for thread in ids {
-                if marked(host,"group-member-thread:$thread")? { continue }
-                let project = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
-                if !persona_conversation(host,tx,env,project,thread)? { continue }
-                let entry = persona_thread(host,tx,env,thread,thread == main)?
-                if entry != "" { threads.push(entry) }
-            }
-            let routines = scalar(host,r#"SELECT json_group_array(id) FROM (SELECT id FROM tot_routines WHERE value->>'deletedAt' IS NULL
-                AND value->>'actAs'=? ORDER BY rowid)"#,p.id,"[]")?
-            // Bind the complete key so Blood can seek straight to the setting
-            // without parsing the persona's instructions once per settings row.
-            let raw = first(host,r#"WITH t AS (SELECT value FROM json_each('['||?2||']'))
-                SELECT json_set(json_patch(?1,json_object('threadId',nullif(?3,''))),
-                  '$.threadId',nullif(?3,''),'$.routineIds',json(?4),'$.icon',?1->>'icon',
-                  '$.model',json((SELECT value->'selection' FROM settings WHERE key=?5)),
-                  '$.latestReplyId',(SELECT value->>'latestReplyId' FROM t WHERE value->>'threadId'=?3),
-                  '$.preview',(SELECT value->>'preview' FROM t WHERE value->>'threadId'=?3),
-                  '$.previewAt',(SELECT value->>'previewAt' FROM t WHERE value->>'threadId'=?3),
-                  '$.latestReplyAt',(SELECT value->>'latestReplyAt' FROM t WHERE value->>'threadId'=?3),
-                  '$.activeRunId',(SELECT value->>'activeRunId' FROM t WHERE value->>'threadId'=?3),
-                  '$.startedAt',(SELECT min(value->>'startedAt') FROM t),
-                  '$.working',json(CASE WHEN EXISTS(SELECT 1 FROM t WHERE value->>'working'=1) THEN 'true' ELSE 'false' END),
-                  '$.queued',json(CASE WHEN EXISTS(SELECT 1 FROM t WHERE value->>'queued'=1) THEN 'true' ELSE 'false' END),
-                  '$.attention',(SELECT min(value->>'attention') FROM t),
-                  '$.threads',json((SELECT json_group_array(json(value)) FROM t)),
-                  '$.threadIds',json((SELECT json_group_array(value->>'threadId') FROM t)),
-                  '$.imageGenerations',json_array(),'$.workers',json_array())"#,
-                [std.json.encode(persona_json(p)?),std.text.join(threads,","),main,routines,"project-bot-model:${p.id}"],"")?
-            out.push(std.json.decode<std.json.Value>(raw)?)
-        }
-    }
-    std.json.decode<std.json.Value>(std.json.encode(out))?
+    std.json.decode<std.json.Value>(persona_entries_json(host,tx,env)?)?
 }
 
 priv fn persona_thread(host: Tx, tx: Tx, env: str, thread: str, main: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {

@@ -10,10 +10,11 @@ df -h "$GITHUB_WORKSPACE" /mnt
 # Tot's Linux x64 package uses neither Android, .NET, nor GHC. Don't clear
 # the runner cache or shared tool directories; Rust, Bun and Go still need them.
 workspace_device=$(stat -c %d "$GITHUB_WORKSPACE")
+rm_pids=()
 for sdk in /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup; do
   if [[ -d "$sdk" && ! -L "$sdk" && "$(stat -c %d "$sdk")" == "$workspace_device" ]]; then
-    sudo du -shx "$sdk"
-    sudo rm -rf --one-file-system -- "$sdk"
+    sudo rm -rf --one-file-system -- "$sdk" &
+    rm_pids+=("$!")
   fi
 done
 
@@ -23,6 +24,14 @@ sudo fallocate -l 4G /mnt/tot-build.swap
 sudo chmod 600 /mnt/tot-build.swap
 sudo mkswap /mnt/tot-build.swap
 sudo swapon /mnt/tot-build.swap
+
+rm_status=0
+for pid in "${rm_pids[@]}"; do
+  wait "$pid" || rm_status=$?
+done
+if (( rm_status != 0 )); then
+  exit "$rm_status"
+fi
 free -m
 df -h "$GITHUB_WORKSPACE" /mnt
 

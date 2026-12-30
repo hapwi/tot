@@ -105,17 +105,38 @@ jobs:
           if [[ -n "$TOT_RELEASE_TAG" ]]; then git merge-base --is-ancestor "$GITHUB_SHA" origin/main; fi
       - name: Install native browser development libraries
         if: matrix.target == 'linux-x64'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev libsqlite3-dev clang sqlite3 socat curl
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev libsqlite3-dev clang lld sqlite3 socat curl
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - name: Provide the host smoke test relay and SQLite CLI
         if: matrix.target == 'darwin-arm64'
         run: |
           command -v socat || brew install socat
           test -x "$(brew --prefix sqlite)/bin/sqlite3" || brew install sqlite
           echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
+      - name: Restore Bun package cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-bun-
       - name: Install locked dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Restore Blood compiler objects and locked packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/blood-objects
+            ~/.cache/blood
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-v1-${{ hashFiles('scripts/ci-blood.sh', 'backend/blood/package.lock', 'backend/blood/engine/upstream.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-blood-v1-${{ hashFiles('scripts/ci-blood.sh') }}-
       - name: Prepare the pinned Blood compiler and locked host packages
-        run: bash scripts/ci-blood.sh
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood-objects"
+          chmod 700 "$RUNNER_TEMP/blood-objects"
+          echo "BLOOD_OBJ_CACHE=$RUNNER_TEMP/blood-objects" >> "$GITHUB_ENV"
+          BLOOD_OBJ_CACHE="$RUNNER_TEMP/blood-objects" bash scripts/ci-blood.sh
       - name: Build the document viewers
         run: bun run build
       # Cache Cargo dependencies only. Rebuild Tot with this commit's embedded identity.
@@ -137,6 +158,12 @@ jobs:
           cache-on-failure: true
           cache-bin: false
           cache-workspace-crates: false
+      - name: Restore Mac browser engine cache
+        if: matrix.target == 'darwin-arm64' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/rune/browser
+          key: darwin-arm64-cef-v1-${{ hashFiles('vendor/browser-pane/UPSTREAM.json', 'apps/cef/**') }}
       - name: Load the Developer ID signing identity and notarization key
         if: matrix.target == 'darwin-arm64' && env.TOT_BUILD_CHANNEL == 'release'
         env:
