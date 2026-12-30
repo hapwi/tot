@@ -2,7 +2,7 @@ namespace tot
 
 const PROJECT_HANDOFF_TOOL: str = r#"{
     "name":"tot_project_handoff",
-    "description":"Send a repository question or task to its project lead using the projectId from tot_projects. The lead manages implementation in project threads and reports back automatically. On a project report, continue only the unfinished request for that project. No path is needed. Send corrections immediately, even mid-turn. A receipt confirms acceptance only.",
+    "description":"Send a project status question, repository question or task to its project lead using the projectId from tot_projects. The lead manages implementation in project threads and reports back automatically. On a project report, continue only the unfinished request for that project. No path is needed. Send corrections immediately, even mid-turn. A receipt confirms acceptance only.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["projectId","brief"],
         "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000}}}
 }"#

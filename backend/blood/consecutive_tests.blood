@@ -1,12 +1,5 @@
 namespace tot
 
-priv layer ReleaseChatLock(blocker: u64): std.sys.Clock needs { SQLite } {
-    fn now() -> u64 { 0 }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) { assert SQLite.exec(blocker,"COMMIT")==0 }
-}
-
 test "ordered chat follow-ups survive a busy writer and retry exactly once" {
     provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("chat-busy", |dir: str| -> () {
@@ -29,11 +22,15 @@ test "ordered chat follow-ups survive a busy writer and retry exactly once" {
             let next = updates_test_post("/api/message",35u32,r#"{"id":"follow-up-message-2","text":"who are you","orderedDelivery":true,"afterMessageId":"follow-up-message-1"}"#,"")?
             assert submit_chat(db,first_req,endpoint,"instance",true)?.status==202
             check_db(SQLite.exec(blocker,"BEGIN IMMEDIATE"))?
-            assert storage_contention(SQLite.exec(db,"BEGIN IMMEDIATE"))
-            provide { ReleaseChatLock(blocker) } {
-                assert submit_chat(db,next,endpoint,"instance",true)?.status==202
-            }
-            assert submit_chat(db,next,endpoint,"instance",true)?.status==202
+            let busy = submit_chat(db,next,endpoint,"instance",true)?
+            let pending: Vec<OrderedInput> = []
+            assert defer_input(tx,mut pending,http.ConnId { slot: 0,gen: 1 },mut next,busy,endpoint,b"")
+            let item = pending[0]
+            assert item.receipt=="" && !SQLite.in_transaction(db)
+            assert input_wait(tx,35,submit_chat(db,item.req,endpoint,"instance",true)?)==.Some("")
+            check_db(SQLite.exec(blocker,"COMMIT"))?
+            assert submit_chat(db,item.req,endpoint,"instance",true)?.status==202
+            assert submit_chat(db,item.req,endpoint,"instance",true)?.status==202
             assert first(tx,"SELECT count(*) FROM tot_chat_steers WHERE run_id='run'",[],"")?=="2"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")?=="2"
         })?
@@ -73,5 +70,30 @@ test "early ordered chat follows the active provider turn in order without repla
         }
         assert claim_steer(tx,plan,started,"rpc")?==""
         assert scalar(tx,"SELECT count(*) FROM tot_confirmed_steers WHERE run_id=?",plan.run,"")?=="3"
+    }
+}
+
+test "completed project deliveries stop blocking handoffs only with exact receipts" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let message = pending_project_fixture(tx)?
+        let bot = bot_id(tx,"env","p")?
+        let entry = scalar(tx,r#"SELECT json_object('threadId','tot-project-bot:p','messageId',?,
+            'runId','lead','sourceMessageId','source','awaitingAcceptance',json('false'))"#,message,"")?
+        save_setting(tx,"act-as-pending:$bot","[$entry]")?
+        assert pending_project_delivery(tx,tx,bot,"env","p")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='lead'",[])?
+        assert !pending_project_delivery(tx,tx,bot,"env","p")?
+        assert pending_project_delivery(tx,tx,bot,"other","p")?
+        save_setting(tx,"act-as-pending:$bot","[$entry,{}]")?
+        assert pending_project_delivery(tx,tx,bot,"env","p")?
+        save_setting(tx,"act-as-pending:$bot","[$entry]")?
+        save_setting(tx,"act-as-delivered:source","{}")?
+        assert pending_project_delivery(tx,tx,bot,"env","p")?
     }
 }

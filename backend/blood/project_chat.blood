@@ -129,6 +129,35 @@ priv fn persona_selection(host: Tx, bot: str) -> str needs { SQLite, std.sys.Fs 
     first(host,"SELECT json_object('providerId',?1->>'instanceId','modelId',?1->>'model')",[std.json.encode(p.provider)],"null")?
 }
 
+// Older hosts retained accepted messages in the pending list, including
+// steers that share a run. Require a receipt and the exact completed user
+// message for every entry. Never replay or discard an uncertain delivery.
+fn pending_project_delivery(host: Tx, tx: Tx, bot: str, env: str, project: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let pending = stored_json(host,"act-as-pending:$bot")?
+    if pending.is_null() { return false }
+    if !pending.is_array() { return true }
+    for i in 0..pending.len() {
+        let entry = pending.at(i) ?? std.json.Value.Null
+        let source = attr(entry,"sourceMessageId")
+        let thread = attr(entry,"threadId")
+        let message = attr(entry,"messageId")
+        let run = attr(entry,"runId")
+        if !bot.starts_with("project-bot-") || !thread.starts_with("tot-project-bot:") ||
+           source=="" || message=="" || run=="" || member(entry,"awaitingAcceptance").as_bool()!=.Some(false) { return true }
+        let receipt = stored_json(host,"act-as-delivered:$source")?
+        if attr(receipt,"threadId")!=thread || attr(receipt,"messageId")!=message ||
+           stored_json(host,"project-bot-thread:$thread")?.as_str()!=.Some(bot.clone()) { return true }
+        if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_messages m
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE m.thread_id=?1 AND m.message_id=?2 AND m.run_id=?3 AND m.role='user' AND r.status='completed'
+              AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=?1 AND b.run_id=?3
+                AND b.bot_id=?4 AND b.environment_id=?5 AND b.project_id=?6)"#,
+            [thread,message,run,bot.clone(),env.clone(),project.clone()],"")?=="" { return true }
+    }
+    false
+}
+
 fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) -> http.Response
     needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let bot = send.bot
@@ -159,7 +188,7 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     }
     if !local_work_enabled(host)? { return denied(409,"Local work is turned off. Enable it in Host & devices.") }
     if marked(host,"project-bot-input:$source")? ||
-       scalar(host,"SELECT 1 WHERE json(?) NOT IN ('null','[]')",setting(host,"act-as-pending:$bot","null")?,"")? == "1" {
+       pending_project_delivery(host,tx,bot,send.env,send.project)? {
         return denied(409,"Recover the pending project delivery first.")
     }
     if !enabled || !is_folder(send.root) || held(host,source)? || marked(host,"act-as-delivered:$source")? {
