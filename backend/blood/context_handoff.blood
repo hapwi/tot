@@ -146,6 +146,8 @@ priv fn load_delivered_item_ids(tx: Tx, thread: str, pt_id: str, native_id: str)
 priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordinal: i64, excluded: Set<str>) -> Vec<HandoffItem>
     needs { SQLite } fails { DbError } {
     let out: Vec<HandoffItem> = Vec.new()
+    // Restrict both sides before joining. Rebuilding a provider session
+    // otherwise scans unrelated runs while holding the chat writer.
     let rows = statement(tx, r#"SELECT i.turn_item_id, i.type, i.status, coalesce(i.run_id,''),
             coalesce(i.provider_thread_id,''), r.status,
             CASE i.type
@@ -161,14 +163,13 @@ priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordina
                 WHEN 'proposed_plan' THEN coalesce(i.payload_json->>'markdown','')
                 ELSE ''
             END
-        FROM orchestration_v2_projection_turn_items i
-        JOIN orchestration_v2_projection_runs r ON r.thread_id=i.thread_id AND r.run_id=i.run_id
-        WHERE i.thread_id=?1
-          AND r.ordinal>CAST(?2 AS INTEGER) AND r.ordinal<=CAST(?3 AS INTEGER)
-          AND r.status IN ('completed','interrupted','failed')
-          AND i.type IN ('user_message','assistant_message','command_execution','file_change','error','run_interrupt_result','proposed_plan')
-          -- Do not replay a past review wake as a fresh instruction from the user.
-          AND (i.type!='user_message' OR i.payload_json->>'delegatedCompletion' IS NULL)
+        FROM (SELECT * FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
+           AND type IN ('user_message','assistant_message','command_execution','file_change','error','run_interrupt_result','proposed_plan')) i
+        JOIN (SELECT thread_id,run_id,status FROM orchestration_v2_projection_runs
+            WHERE thread_id=?1 AND ordinal>CAST(?2 AS INTEGER) AND ordinal<=CAST(?3 AS INTEGER)
+              AND status IN ('completed','interrupted','failed')) r ON r.run_id=i.run_id AND r.thread_id=i.thread_id
+        -- Do not replay a past review wake as a fresh instruction from the user.
+        WHERE (i.type!='user_message' OR i.payload_json->>'delegatedCompletion' IS NULL)
         ORDER BY i.ordinal ASC, i.turn_item_id ASC"#,
         [thread.clone(), "$base_ordinal", "$max_ordinal"])?
     defer { let _ = SQLite.finish(rows) }

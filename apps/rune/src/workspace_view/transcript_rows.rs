@@ -31,6 +31,7 @@ pub(super) struct Group {
     pub continues_project_reply: bool,
     pub follows_merge: bool,
     pub first_request: bool,
+    pub from_main: bool,
     pub show_files: bool,
 }
 
@@ -115,7 +116,7 @@ pub(super) struct Style {
 impl Style {
     pub fn render(&self, s: &State, message: &Message, (project, speaker, body): (Option<&Channel>, &str, &str),
         group: Group, links: result_cards::ReplyKeys<'_>) -> El {
-        let Group { same_speaker_group, earlier_request, continues_project_reply, follows_merge, first_request, show_files } = group;
+        let Group { same_speaker_group, earlier_request, continues_project_reply, follows_merge, first_request, from_main, show_files } = group;
         let result_cards::ReplyKeys { entry, palette, verified_merges, live_prs, participants } = links;
         let entry = entry.to_owned();
         let (c, column, bubble_width, in_worker) = (self.c, self.column, self.bubble_width, self.in_worker);
@@ -123,7 +124,6 @@ impl Style {
         let main_assistant = s.page == Page::Main && message.role == "assistant";
         let project_chat = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. });
         let report = message.project_request.as_deref().filter(|_| project_chat && message.role == "assistant");
-        let missing_prompt = report.filter(|_| first_request);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let project_prompt = project_chat && handoff;
@@ -153,10 +153,8 @@ impl Style {
             if trailing {
                 item = item.items_end();
             }
-            if let Some(request) = missing_prompt {
-                item = item.child(tot_activity(s, format!("received/{entry}"), "Message from", &c))
-                    .child(col().w_full().items_end().child(user_text_bubble(s, request,
-                        BubbleKeys { ident: &entry, entry: &entry }, false, bubble_width, &c, None)));
+            if first_request && report.is_some() {
+                item = item.child(tot_activity(s, format!("received/{entry}"), "Message from", &c));
             }
             if project_prompt {
                 item = item.child(col().key(format!("received/{entry}")).w_full().items_center()
@@ -172,7 +170,7 @@ impl Style {
                     });
                     item = item.child(addressed_label(s, &to, format!("{entry}/recipient"), &c));
                 }
-                if !body.is_empty() {
+                if !from_main && !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
                     let bubble = user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff && in_worker, bubble_width, &c,
                         message.question_answers.as_deref().filter(|answers| !answers.is_empty()));

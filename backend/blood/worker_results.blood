@@ -39,7 +39,11 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     let pending = schedule_review(host,tx,session)?
     if pending == "started" { return true }
     capture_local_worker_reports(host,tx,session,pending,now)?
-    let idle = main_chat_idle(host,tx,session)?
+    let readiness = main_chat_readiness(host,tx,session)?
+    // A lost Main turn can leave an accepted handoff behind. Only deliver
+    // that run's own report here. All other automation keeps its idle gate.
+    if readiness is .Failed(run) && run!="" && deliver_project_reports(host,tx,session,pending,now,run)? { return true }
+    let idle = readiness is .Idle
     if idle && (deliver_project_reports(host,tx,session,pending,now)? ||
        deliver_durable_notifications(host,tx,session,now)? || deliver_request_review(host,tx,session,now,now_ms)?) { return true }
     if deliver_ordered_work(host,tx,session,now,idle)? { return true }
