@@ -583,13 +583,20 @@ pub struct AttentionSnapshot {
 
 #[derive(PartialEq, Eq, Deserialize)]
 pub struct WorkPlan {
+    #[serde(default, rename = "canArchive")]
+    pub can_archive: bool,
     pub revision: String,
     pub items: Vec<PlanStep>,
 }
 
 impl WorkPlan {
-    pub fn has_open_steps(&self) -> bool {
-        self.items.iter().any(|i| !matches!(i.state.as_str(), "done" | "cancelled"))
+    pub fn needs_attention(&self) -> bool {
+        // Waiting dependents can offer pause/cancel even when their prerequisite is historical.
+        self.items.iter().any(|step| match step.state.as_str() {
+            "running" | "ready" | "approval" | "paused" => true,
+            "review" | "blocked" | "incomplete" => !step.actions.is_empty(),
+            _ => false,
+        })
     }
 }
 

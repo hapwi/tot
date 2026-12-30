@@ -63,10 +63,13 @@ priv const TASK_SCOPE: str = r#", included AS (
         SELECT w.* FROM owned w
         WHERE coalesce((SELECT value->>'$' FROM settings WHERE key='work-kind:'||w.id),'') NOT GLOB '*control'
     ), plan AS (
-        SELECT j.value FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items') j
+        SELECT j.value FROM (
+            SELECT 0 source,key,value FROM json_each((SELECT value FROM settings WHERE key='ordered-history:'||?1))
+            UNION ALL SELECT 1,key,value FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items')
+        ) j
         WHERE CASE WHEN ?1 GLOB 'ordered:*' THEN 'ordered:'||(j.value->>'id')=?1
             ELSE j.value->>'workId'!='' AND j.value->>'workId' IN (SELECT id FROM included) END
-        ORDER BY j.key
+        ORDER BY j.source,j.key
     )
     SELECT json_array(?1,json((SELECT json_group_array(json_array(w.id,w.request,
         json((SELECT json_group_array(json(identity)) FROM

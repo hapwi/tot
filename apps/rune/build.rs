@@ -77,7 +77,7 @@ fn build_blood_orb() {
         .args(["build", "paint", "--release", "--emit", "staticlib", "-o"])
         .arg(out.join("libtot_paint.a"))
         .status()
-        .expect("Blood compiler for the Tot Dev orb");
+        .expect("Blood compiler for the desktop orb");
     assert!(status.success(), "Blood orb build failed");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=tot_paint");

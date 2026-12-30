@@ -64,6 +64,11 @@ const PHONE_INSET: f32 = 6.;
 const PANEL_RADIUS: f32 = 12.;
 /// Space under the last message, on top of the transcript's 18pt row gap.
 const TRANSCRIPT_TRAILING: f32 = 18.;
+const MAIN_ORB_SIZE: f32 = 48.;
+const MAIN_NAME_HEIGHT: f32 = 28.;
+const MAIN_IDENTITY_TOP: f32 = 8.;
+const MAIN_IDENTITY_GAP: f32 = 5.;
+pub(super) const MAIN_IDENTITY_HEIGHT: f32 = MAIN_IDENTITY_TOP + MAIN_ORB_SIZE + MAIN_IDENTITY_GAP + MAIN_NAME_HEIGHT;
 const TRANSCRIPT_BOTTOM_FADE: f32 = 32.;
 const ACTIVITY_CARD_HEIGHT: f32 = 28.;
 const ACTIVITY_CARD_INSET: f32 = 4.;
@@ -1664,8 +1669,22 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .gap(6.)
         .child(usage_row)
         .children(desktop.then(|| el().grow(1.)))
-        .children(update)
-        .child(
+        .children(update);
+    #[cfg(feature = "blood-orb")]
+    let footer_bar = footer_bar.children(desktop.then(|| {
+        let active = s.orb.blood_mode();
+        let action = if active { "Turn off Blood mode" } else { "Turn on Blood mode" };
+        let red = rune::color::hex("#ed1515").unwrap();
+        let drop = utility("blood-mode", action, c).size(hit, hit).px(0.).justify_center().radius(9.)
+            .cursor(Cursor::Pointer).help(action).press_on_return()
+            .on_press_tx(|s: &mut State, tx| {
+                s.orb.toggle_blood_mode();
+                tx.request_poll();
+            })
+            .child(glyph(&icons::BLOOD_DROP, 18., red));
+        if active { rail_selected(drop, c) } else { drop }
+    }));
+    let footer_bar = footer_bar.child(
             gear.size(hit, hit)
                 .px(0.)
                 .justify_center()
@@ -2093,6 +2112,10 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
             .child(col().w_full().max_w(640.).gap(18.).items_center().child(body))), c)
 }
 
+fn flight_title(s: &State) -> &'static str {
+    if s.attention.show_saved_plan { "Saved work plan" } else { "In flight" }
+}
+
 fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let unfinished = s.attention.items(&s.catalog);
     let mut needs_you = 0usize;
@@ -2144,7 +2167,7 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let header = row().key("flight-heading").w_full().min_h(56.)
         .px(side + 12.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(label("In flight", TITLE, c.text))
+        .child(label(flight_title(s), TITLE, c.text))
         .child(el().grow(1.))
         .child(summary)
         .child(
@@ -2190,7 +2213,19 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         list = list.child(section);
     }
     let mut groups = usize::from(main_working);
-    if let Some(plan) = s.attention.plan(&s.catalog).filter(|p| !p.items.is_empty()) {
+    if let Some(plan) = s.attention.plan(&s.catalog) {
+        if s.attention.show_saved_plan && !plan.needs_attention() {
+            let reason = if let Some(step) = plan.items.iter().find(|step|
+                matches!(step.state.as_str(), "review" | "blocked" | "held" | "incomplete" | "stopped" | "shipment"))
+            {
+                format!("This plan is inactive. Ask Tot to review “{}” before continuing.", step.title)
+            } else if plan.items.iter().any(|step| step.state == "waiting") {
+                "This plan is inactive. Ask Tot to check the prerequisites before continuing.".into()
+            } else {
+                "No steps are running. Tot keeps any steps still needed for task history or controls.".into()
+            };
+            list = list.child(label(&reason, META, c.secondary).key("saved-plan-status").w_full().wrap());
+        }
         list = list.child(attention::plan(s, plan, c));
         groups += 1;
     }
@@ -2336,7 +2371,9 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     } else if groups == 0 && !has_decisions && unfinished.is_some()
         && s.attention.read_error.is_none() && s.attention.action_error.is_none()
     {
-        let title = if !s.catalog_loaded { "Checking activity…" } else { "No work in flight" };
+        let title = if !s.catalog_loaded { "Checking activity…" }
+            else if s.attention.show_saved_plan { "No saved work plan" }
+            else { "No work in flight" };
         list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title));
     }
 
@@ -2398,6 +2435,7 @@ fn settings_page(
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
     s.show_flight_inspector = false;
+    s.attention.show_saved_plan = false;
     let target = if activity::composer_activity(s).has_workers() || main_flight_wait_label(s).is_some() {
         "composer-activity"
     } else { "message" };
@@ -2410,7 +2448,7 @@ fn flight_inspector(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], nar
     let w = (size.0 - left - right - margin * 2.).clamp(0., 640.);
     let h = (size.1 - top - bottom - margin * 2.).clamp(0., 560.);
     let dialog = floating_surface(
-        col().key("flight-inspector").role("dialog").label("In flight")
+        col().key("flight-inspector").role("dialog").label(flight_title(s))
             .size(w, h).modal_tx(true, close_flight_inspector)
             .child(flight_content(s, c, narrow || w < 520.)),
         c, 14.,
@@ -3295,7 +3333,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     let worker_title = worker.map(Worker::task_title);
     let title = match &s.page {
-        Page::Main => crate::main_chat_name(),
+        Page::Main => match s.surfaces.host_prefs.nickname.trim() {
+            "" | "Tot" => crate::main_chat_name(),
+            nickname => nickname,
+        },
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
         Page::ProjectThread { project, thread } => s.project_thread(project, thread)
@@ -3613,17 +3654,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let wake = s.wake.clone();
     let sliding_split = work_lingering && bench.split() && !bench.dragging;
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
+    // Keep the first message clear at rest. The inset scrolls away beneath the fixed identity.
+    let main_identity = s.page == Page::Main && !mini;
+    let identity_height = if main_identity { MAIN_IDENTITY_HEIGHT } else { 0. };
     let mut transcript = col()
         .key("transcript")
         .w_full()
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .pt(20.)
+        .pt(20. + identity_height)
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 8., 0., bottom_fade)
+        // Fade the content alone. Tinting the panel underneath can introduce horizontal bands.
+        .clip_fade_linear(0., if main_identity { identity_height + 40. } else { 8. }, 0., bottom_fade)
         .scroll(ScrollSpec { stick_bottom: true })
         .on_scroll_offset_with_anchor("transcript-rows", "entry/", move |pos, row| {
             let end = pos.max[1];
@@ -4042,7 +4087,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    if !opening && rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
+    if s.page != Page::Main && !opening && rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()
                 .w(column)
@@ -4067,6 +4112,24 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.)
         .child(transcript);
+    if main_identity {
+        stage = stage.child(
+            col().key("main-chat-identity").pin(Some(0.), Some(0.), Some(0.), None)
+                .items_center().pt(MAIN_IDENTITY_TOP).gap(MAIN_IDENTITY_GAP)
+                .child(mark(s, None, MAIN_ORB_SIZE, &c).key("main-chat-orb").a11y_hidden())
+                .child(row().key("main-chat-profile").max_w(column).h(MAIN_NAME_HEIGHT).px(14.)
+                    .items_center().radius(14.).fill(c.pill).hover_fill(c.edge)
+                    .border_gradient(1., c.edge_top, c.edge).shadow(1., 2., c.shadow.alpha(0.3))
+                    .role("button").label(format!("Assistant settings for {title}"))
+                    .help("Open assistant settings").cursor(Cursor::Pointer).focusable(true).press_on_return()
+                    .on_press(|s: &mut State| {
+                        s.open_surface(DesktopSurface::Settings);
+                        s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::General);
+                    })
+                    .child(label(title, TextStyle::new(15., 600.), c.text)
+                        .key("main-chat-name").shrink().min_w(0.).max_lines(1))),
+        );
+    }
     if !opening && s.away_from_latest && rendered_entries > 0 {
         // Like a messaging app: when replies arrived below while you read back, say so.
         let fresh = matches!(s.unread_visit,
@@ -4075,11 +4138,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             row().pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
                 .justify_center()
                 .child(jump_button("jump-latest", s.embedded, mini, fresh, &c)
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press_tx(move |s: &mut State, tx| {
                             // Land on the first new message when it's below; otherwise the end.
                             if matches!(s.unread_visit, Some(crate::UnreadVisit::Placed { live: true, .. }))
                                 && s.unread_divider_below() {
-                                tx.scroll_key_to("unread-divider", 16.);
+                                tx.scroll_key_to("unread-divider", identity_height + 16.);
                             } else {
                                 s.away_from_latest = false;
                                 tx.scroll_to_bottom("transcript");
@@ -4473,12 +4536,16 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
     if snoozed > 0 {
         return Some(format!("{snoozed} {} snoozed", if snoozed == 1 { "worker" } else { "workers" }));
     }
-    (pending || s.decisions.live_decision_count() > 0 ||
-        s.attention.plan(&s.catalog).is_some_and(|p| p.has_open_steps()) ||
-        s.attention.items(&s.catalog).is_some_and(|items| !items.is_empty()) ||
-        s.catalog.personas.iter().any(|persona| persona.status().is_some()) ||
-        s.catalog.project_bots.iter().any(|project| activity::project_bot_status(s, project).is_some()))
-        .then(|| "Work in flight".into())
+    // Saved plans and task history belong in the inspector. Only live
+    // activity may advertise work above the composer.
+    let bots = s.catalog.project_bots.iter().filter_map(|p| activity::project_bot_status(s, p));
+    let personas = s.catalog.personas.iter().filter_map(Persona::status);
+    let mut waiting = pending || s.decisions.live_decision_count() > 0;
+    for status in bots.chain(personas) {
+        if matches!(status, "Working" | "Starting") { return Some("Work in flight".into()); }
+        waiting = true;
+    }
+    waiting.then(|| "Needs attention".into())
 }
 
 /// Text with a soft light sweep across it while work runs, like a live status line.
@@ -4607,12 +4674,13 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
         .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
-    card = card.child(if activity.has_workers() {
-        el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
+    let running = activity.has_workers() || workers == "Work in flight";
+    let indicator = if running {
+        shimmer_text(s, "project-workers-indicator", &workers, META, c, c.secondary)
     } else {
-        el().size(6., 6.).radius(3.).fill(c.muted).a11y_hidden()
-    });
-    card = card.child(label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.).a11y_hidden());
+        label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.)
+    };
+    card = card.child(indicator.a11y_hidden());
     match (can_open, &s.page) {
         (true, Page::Main | Page::Project(_) | Page::ProjectThread { .. }) => {
             let project = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. });

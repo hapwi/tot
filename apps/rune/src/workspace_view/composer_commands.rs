@@ -393,6 +393,7 @@ mod tests {
     #[test]
     fn main_replies_keep_distinct_names_icons_and_historical_recipient() {
         let mut rt = runtime();
+        rt.state.surfaces.host_prefs.nickname = "Nova".into();
         rt.state.messages = serde_json::from_value(json!([
             {"id":"user-msg","role":"user","text":"Review it.\n\n<tot-act-as>{\"invoke\":\"old-persona\",\"name\":\"Retired reviewer\"}</tot-act-as>"},
             {"id":"ordinary","role":"assistant","text":"Tot reply"},
@@ -401,13 +402,24 @@ mod tests {
         ])).unwrap();
         rt.invalidate();
         settle(&mut rt);
-        for key in ["entry/ordinary/sender", "entry/bot-reply/avatar", "entry/persona-reply/avatar", "entry/user-msg/recipient"] {
+        let [x, y, w, h] = find(&rt, "main-chat-orb").unwrap();
+        let [left, top, width, _] = find(&rt, "main-chat-profile").unwrap();
+        assert_eq!((w, h), (48., 48.));
+        assert!(top >= y + h && (left + width / 2. - x - w / 2.).abs() <= 1.);
+        crate::tests::capture_surface(&mut rt, "main-chat-identity", 1220, 850);
+        assert!(find(&rt, "entry/ordinary/sender").is_none());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("main-chat-name")
+            && e.text.as_deref() == Some("Nova")));
+        for key in ["main-chat-identity", "entry/bot-reply/avatar", "entry/persona-reply/avatar", "entry/user-msg/recipient"] {
             assert!(find(&rt, key).is_some(), "missing {key}");
         }
         let labels: Vec<_> = rt.elements().into_iter().filter_map(|e| e.label.or(e.text)).collect();
-        assert!(labels.iter().any(|value| value == "Tot · Project"));
-        assert!(labels.iter().any(|value| value == "Editor · Persona"));
+        assert!(labels.iter().any(|value| value == "Message from Tot · Project"));
+        assert!(labels.iter().any(|value| value == "Message from Editor · Persona"));
         assert!(labels.iter().any(|value| value == "To Retired reviewer"));
+        press(&mut rt, "main-chat-profile");
+        settle(&mut rt);
+        assert!(find(&rt, "settings-nickname").is_some());
         assert!(!labels.iter().any(|value| value.contains("[[act-as:") || value.contains("<tot-act-as>")));
     }
 
