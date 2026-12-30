@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed a desktop update failure that could roll back the update while restoring persona chats on hosts with a large settings history.
 - Tot starts faster, uses less memory on startup, and loads long chat history, persona catalogs, and host identity much more quickly. Desktop orb and Blood mode animations also render with less CPU work.
 - Browse personas beside your conversation on desktop, with recent messages, timestamps and unread indicators.
 - Project bots, workers and personas can ask a project lead or persona for advice or a draft. Select a bot’s name to open its conversation. In persona chats, incoming requests appear on the right and the persona’s replies on the left.
