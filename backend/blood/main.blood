@@ -912,6 +912,7 @@ pub fn main() -> u8 {
                 initialize(db)?
                 // Reset per-process caches together before admitting any readers.
                 transaction(db,true,|mut tx: Tx| -> () {
+                    recover_persona_mains(tx)?
                     reset_launch_table(tx.db,"tot_limits","env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT")?
                     reset_launch_table(tx.db,"tot_limit_lock","id INTEGER PRIMARY KEY")?
                     reset_launch_table(tx.db,"tot_github_repositories","root TEXT PRIMARY KEY,data TEXT,at INTEGER")?
