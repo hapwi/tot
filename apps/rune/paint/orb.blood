@@ -29,3 +29,51 @@ fn lens(u: f32, v: f32, z: f32, phase: f32) -> (f32,f32,f32) {
     let focus = 1.0-smooth(6.0*std.f32.abs(v-0.29+wave*0.14-bend*0.18))
     (0.13*bend*z,0.11*wave*z,z*(31.0*wave+24.0*bend+85.0*focus))
 }
+
+// The chat marble has a glass shell over two curling ribbons of light.
+// Rune supplies the current glass, mist and accent colours in that order.
+@export("tot_marble")
+pub fn chat_marble(f: Frame, palette: [f32], mut rgba: [u8]) -> u32 {
+    let size = f.width.to_u64()
+    if size==0 || size>512 || f.height!=f.width || palette.len()!=9 || rgba.len()!=size*size*4 { return 0 }
+    let radius = size.to_f32()*0.49
+    let (s,c) = std.f32.sin_cos(f.spin*0.55+0.52)
+    let phase = f.swirl+f.rise
+    for y in 0u64..size {
+        let ny = (y.to_f32()+0.5-size.to_f32()*0.5)/radius
+        for x in 0u64..size {
+            let nx = (x.to_f32()+0.5-size.to_f32()*0.5)/radius
+            let at = (y*size+x)*4
+            let depth = 1.0-sq(nx)-sq(ny)
+            let coverage = unit(0.5+depth*radius*0.5)
+            if coverage==0.0 {
+                for i in 0u64..4 { rgba[at+i] = 0 }
+                continue
+            }
+            let z = std.f32.sqrt(std.f32.max(depth,0.0))
+            let u = nx*c-ny*s
+            let v = nx*s+ny*c
+            let wave = std.f32.sin(3.5*v+phase+1.4*z)
+            let curl = u+0.31*wave+0.18*std.f32.sin(4.0*u-2.7*v-phase)
+            let fold = v+0.36*std.f32.sin(4.1*u+phase*0.8+z*2.3)
+            let mist = smooth(1.0-1.45*sq(curl+0.13))*(0.42+0.48*z-0.22*ny)
+            let thread = smooth(1.0-125.0*sq(fold+0.27*curl-0.24))*z
+            let caustic = smooth(1.0-54.0*sq(curl-0.23))*smooth(1.0-sq(fold))
+            let ribbon = smooth(1.0-8.0*sq(curl-0.18))*(0.34+0.66*z)
+            let rim = sq(1.0-z)
+            let bounce = smooth(1.0-29.0*sq(z-0.40))*smooth(ny+0.42*nx)
+            let band = ny+0.54-0.64*sq(nx+0.13)
+            let reflection = smooth(1.0-19.0*sq(band)-4.8*sq(nx+0.38))
+            let shine = 0.42*reflection+0.38*rim+0.22*bounce+0.18*caustic
+            let glint = smooth(1.0-155.0*sq(band)-13.0*sq(nx+0.42))
+            let light = unit(shine+0.42*glint+0.08*thread)
+            for i in 0u64..3 {
+                let base = palette[i]+(palette[i+3]-palette[i])*mist
+                let lit = base+(palette[i+6]-base)*(0.58*ribbon+0.36*bounce+0.19*thread+0.24*caustic)
+                rgba[at+i] = channel(255.0*(lit+(1.0-lit)*light))
+            }
+            rgba[at+3] = channel(255.0*coverage)
+        }
+    }
+    1
+}
