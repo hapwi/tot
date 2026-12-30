@@ -578,6 +578,51 @@ pub struct AttentionSnapshot {
     pub environment_id: Option<String>,
     pub project_ids: Vec<String>,
     pub items: Vec<UnfinishedWork>,
+    pub work_plan: Option<WorkPlan>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+pub struct WorkPlan {
+    pub revision: String,
+    pub items: Vec<PlanStep>,
+}
+
+impl WorkPlan {
+    pub fn has_open_steps(&self) -> bool {
+        self.items.iter().any(|i| !matches!(i.state.as_str(), "done" | "cancelled"))
+    }
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+    pub attempt: usize,
+    pub dependencies: Vec<String>,
+    pub waiting_for: Vec<String>,
+    pub workers: Vec<StepWorker>,
+    pub actions: Vec<String>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepWorker {
+    pub project_id: String,
+    pub thread_id: String,
+    pub status: String,
+    pub verdict: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PlanDetail {
+    pub id: String,
+    pub revision: String,
+    pub request: String,
+    pub criteria: String,
+    pub projects: Vec<String>,
 }
 
 pub struct AttentionError {
@@ -588,6 +633,8 @@ pub struct AttentionError {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum AttentionReceipt {
+    PlanDetail(PlanDetail),
+    PlanUpdated { id: String },
     Dismissed { id: String },
     ProjectChat { bot_id: String, thread_id: String, draft: String },
 }
@@ -1303,7 +1350,7 @@ impl Host {
             let mut project_ids: Vec<_> = catalog.project_bots.into_iter().filter_map(|bot| bot.project_id).collect();
             project_ids.sort();
             project_ids.dedup();
-            return Ok(AttentionSnapshot { environment_id: catalog.environment_id, project_ids, items });
+            return Ok(AttentionSnapshot { environment_id: catalog.environment_id, project_ids, items, work_plan: None });
         }
         let response = self.validate_response(response).map_err(|message| AttentionError {
             message, clear_snapshot: !trusted || matches!(status, 401 | 403),

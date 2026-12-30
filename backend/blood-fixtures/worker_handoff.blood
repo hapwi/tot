@@ -68,6 +68,7 @@ priv fn run() needs { std.sys.Host }
                     end += 1
                     while !ask.is_char_boundary(end) { end += 1 }
                 }
+                let status = "completed"
                 let reply = std.json.encode("Codex finished: ${ask[0..end]}")
                 // Script model choices separately from the human's message.
                 // A lead receives the exact same user text as the main chat.
@@ -82,6 +83,7 @@ priv fn run() needs { std.sys.Host }
                                 steer(log,thread,turn,change)?
                             }
                         }
+                        if attr(step,"status")=="failed" { status="failed" }
                         reply = std.json.encode(attr(step,"reply"))
                         ask = if step.get_view("call").is_some() { "TOOL::${step.get("call")?}" } else { "" }
                         break
@@ -152,7 +154,6 @@ priv fn run() needs { std.sys.Host }
                     let question = r#"{"id":"c","header":"H","question":"Which?","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}"#
                     send("{\"id\":\"ask-1\",\"method\":\"item/tool/requestUserInput\",\"params\":{$base,\"itemId\":\"q\",\"questions\":[$question]}}")?
                 }
-                let status = "completed"
                 if ask.contains("HOLD") {
                     if ask.contains("WRITE") { std.sys.write_text("${attr(params,"cwd")}/progress.txt","half done\n")? }
                     send("{\"method\":\"item/completed\",\"params\":{$base,\"item\":{\"id\":\"p-$turn\",\"type\":\"agentMessage\",\"text\":\"PROGRESS-$turn\",\"phase\":\"commentary\"}}}")?

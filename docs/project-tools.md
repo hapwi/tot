@@ -13,6 +13,18 @@ Each conversation has its own history, model and draft. Choose it in project act
 - Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
 - Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
+## Follow work across bots
+
+> Have the API and app teams check their parts independently. After both finish, use their results to verify the integration. Ask before starting the last step.
+
+Open **In flight → Work plan** on desktop or iPhone. Expand a step to see its dependencies, worker threads, attempt number and any assessment. Choose **Details** on a full-control device to read the request and finish criteria. Each action needs confirmation and applies to the revision you inspected. A newer message or changed result invalidates the old confirmation.
+
+- **Pause** holds a queued step. **Resume** restores its prior approval requirements. **Continue** answers an explicit go-ahead. **Cancel step** leaves explicit dependents waiting. Active bots keep their own stop and input controls.
+- **Retry step** is available for a settled handoff with no worker or one failed or blocked assignment. Tot passes the prior attempt to the next worker. Inspect partial edits first. Multi-worker results require individual review so successful assignments stay put.
+- **Accept result** records your review of a completed outcome. Open the worker first. An unresolved decision, failed worker, blocked assessment or shipment requirement prevents acceptance.
+
+Tot records assessments against the current worker report, including an exact excerpt. A result assessment is a judgment against the finish criteria. It cannot grant deployment approval. Workers receive bounded evidence from verified prerequisites and a pointer to the previous attempt on retry. Independent steps can proceed while other steps wait.
+
 ## Recover work
 
 Choose **Code checkpoints** in a project conversation or its worker controls on a full-control device with full access. Select a run and choose its before or after snapshot. Tot creates a separate Git worktree on the host without switching the bot’s checkout, starting another bot or replaying a prompt. Copy the path to inspect the files. Snapshots can include uncommitted files. Ignored files, external services and databases are outside the snapshot. A retry reuses a clean checkout at the same commit. If you changed it, Tot preserves your edits.

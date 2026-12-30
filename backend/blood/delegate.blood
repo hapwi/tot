@@ -190,6 +190,7 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     if run == "" { fail DbError { code: 19 } }
     if args.get_view("outputSchema").is_some() { request_output(tx,thread,run,std.json.encode(member(args,"outputSchema")))? }
     worker_guidance(host,tx,env,thread,message,edit)?
+    if direct && origin.starts_with("ordered-") { attach_ordered_brief(tx,plan,message)? }
     let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route',?10,
         'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch',?11,'runtimeMode',?12)"#,
         [origin,env.clone(),project,thread.clone(),run.clone(),message.clone(),plan.thread.clone(),plan.run.clone(),now,

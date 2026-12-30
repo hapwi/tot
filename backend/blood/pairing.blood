@@ -277,9 +277,9 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 80 | 81 | 103 | 105 | 114 | 129 | 134 | 141 | 166 | 167 | 168 | 182 | 183 | 190 | 191 | 192 | 193 | 196 => d.scopes.contains("read"),
                 57 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
-                    if field(doc.root(),"action") == "dismiss" {
+                    if field(doc.root(),"action") == "dismiss" || field(doc.root(),"action").starts_with("plan-") {
                         for scope in scopes(true) {
-                            if !d.scopes.contains(scope) { return .Some(denied(403,"Dismissal requires full control of Tot.")) }
+                            if !d.scopes.contains(scope) { return .Some(denied(403,"Managing work requires full control of Tot.")) }
                         }
                     }
                     d.scopes.contains("chat:write")

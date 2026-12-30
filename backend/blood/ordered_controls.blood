@@ -1,0 +1,235 @@
+namespace tot
+
+// A UI signal changes exactly one saved step. It never starts a provider
+// itself, interrupts a live bot, or grants permissions outside the saved plan.
+priv fn control_run_status(tx: Tx, session: std.json.Value, control: str) -> str
+    needs { SQLite } fails { DbError } {
+    if control=="" { return "" }
+    first(tx,r#"SELECT r.status FROM tot_background_deliveries b
+        JOIN tot_chat_delivery d ON d.message_id=b.message_id AND d.thread_id=b.chat_thread
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=d.run_id
+        WHERE b.message_id=?1 AND b.chat_thread=?2 AND b.epoch=?3 AND b.kind='request-control'
+          AND b.review_run='' AND r.payload_json->>'userMessageId'=b.message_id"#,
+        [control.clone(),attr(session,"threadId"),attr(session,"epoch")],"unknown")?
+}
+
+priv fn last_worker_report(tx: Tx, worker: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT w.message_id FROM tot_delegations d JOIN tot_worker_results w ON w.worker_run=d.run_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        WHERE d.thread_id=?1->>'threadId' AND coalesce(c.run_id,d.run_id)=?1->>'runId'"#,worker,"")?
+}
+
+// Only a settled, unambiguous attempt can be retried. Preserve partial
+// successes in multi-worker assignments and send them for individual review.
+priv fn retry_record(host: Tx, tx: Tx, session: std.json.Value, control: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if !control.starts_with("ordered-") || ordered_item_stopped(host,control)? || task_live(host,control)? ||
+       task_dismissed(host,control)? || marked(host,"task-closed:$control")? { return "" }
+    let status = control_run_status(tx,session,control)?
+    if status!="completed" && status!="failed" { return "" }
+    let count = scalar(tx,r#"SELECT count(*) FROM tot_chat_delivery d JOIN tot_delegations a
+        ON a.parent_run=d.run_id AND a.parent_thread=d.thread_id WHERE d.message_id=?"#,control,"")?
+    let workers = setting(host,"workers:$control","[]")?
+    if count=="0" && workers=="[]" {
+        if scalar(tx,r#"SELECT 1 FROM tot_chat_delivery d JOIN tot_worker_checkouts a
+            ON a.parent_run=d.run_id WHERE d.message_id=? LIMIT 1"#,control,"")?=="1" { return "" }
+        return first(host,"SELECT json_object('workId',?,'status',?,'dispatched',json('false'))",[control.clone(),status],"")?
+    }
+    if count!="1" || scalar(host,"SELECT json_array_length(?)",workers,"")?!="1" { return "" }
+    let worker = scalar(host,"SELECT ?->0",workers,"")?
+    let report = last_worker_report(tx,worker)?
+    let event = ordered_result_event(host,tx,session,control,worker,report)?
+    if event=="" { return "" }
+    let run = scalar(tx,"SELECT ?->>'runId'",event,"")?
+    let decision = setting(host,"ordered-assessment:$run","{}")?
+    first(host,r#"SELECT json_object('workId',?1,'dispatched',json('true'),'runId',?2->>'runId',
+        'threadId',?2->>'threadId','projectId',?2->>'projectId','status',?2->>'status','report',?3,
+        'reason',coalesce(?4->>'reason',substr(?2->>'$.update.text',1,400)))
+        WHERE ?2->>'status'='failed' OR (?4->>'verdict'='blocked' AND ?4->>'workId'=?1 AND ?4->>'report'=?3)"#,
+        [control.clone(),event,report,decision],"")?
+}
+
+priv fn prior_attempt_current(host: Tx, tx: Tx, session: std.json.Value, item: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    // Once a new worker owns the step, its own result is authoritative.
+    let prior = scalar(host,"SELECT coalesce(?1->>'previousAttempt','') WHERE ?1->>'workId' IS NULL",item,"")?
+    if prior=="" { return true }
+    let old = scalar(host,"SELECT ?->>'workId'",prior,"")?
+    old!="" && retry_record(host,tx,session,old)?==prior
+}
+
+priv fn step_workers(host: Tx, work: str, env: str) -> str needs { SQLite } fails { DbError } {
+    if work=="" { return "[]" }
+    first(host,r#"SELECT json_group_array(json_object('threadId',w.value->>'threadId',
+        'runId',w.value->>'runId','projectId',w.value->>'projectId','status',w.value->>'status',
+        'verdict',a.value->>'verdict','reason',substr(a.value->>'reason',1,240)) ORDER BY w.key)
+        FROM json_each(?1) w LEFT JOIN settings a ON a.key='ordered-assessment:'||(w.value->>'runId')
+        AND a.value->>'workId'=?3 WHERE w.value->>'environmentId'=?2
+          AND w.value->>'threadId'!='' AND w.value->>'runId'!='' AND w.value->>'projectId'!='' AND w.value->>'status'!=''"#,
+        [setting(host,"workers:$work","[]")?,env.clone(),work.clone()],"[]")?
+}
+
+// Read from the same snapshot as In flight. Keep prompts and the original
+// user message off the activity feed. Fetch the exact text on demand.
+fn ordered_overview(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let plan = setting(host,"ordered-work","")?
+    if env=="" || plan=="" || plan=="null" { return "null" }
+    let raw_session = chat_owner(host,tx)?
+    if raw_session=="" { return "null" }
+    let session = std.json.decode<std.json.Value>(raw_session)?
+    if env!=attr(session,"environmentId") || !ordered_source_valid(host,tx,session,plan)? { return "null" }
+    let changing = attr(session,"activeInputId").starts_with("ordered-")
+    let graph = scalar(host,"SELECT coalesce(json_type(?,'$.items[0].dependsOn'),'')",plan,"")?=="array"
+    let checked = "[]"
+    let previous = ""
+    let items: Vec<str> = []
+    let rows = statement(host,"SELECT value FROM json_each(?,'$.items') ORDER BY key",[plan.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let raw = column(rows,0)?
+        let item = std.json.decode<std.json.Value>(raw)?
+        let id = attr(item,"id")
+        let work = attr(item,"workId")
+        let gate = attr(item,"gate")
+        let control = attr(member(item,"delivery"),"controlWorkId")
+        let dependencies = if graph { scalar(host,"SELECT ?->'dependsOn'",raw,"[]")? }
+            else if previous=="" { "[]" } else { "[${std.json.encode(previous)}]" }
+        let blocked = first(host,r#"SELECT json_group_array(value) FROM json_each(?1)
+            WHERE value NOT IN (SELECT value FROM json_each(?2))"#,[dependencies.clone(),checked.clone()],"[]")?
+        let workers = step_workers(host,work,env)?
+        let current = control_run_status(tx,session,control)?
+        let next = if blocked=="[]" { ordered_state(host,tx,env,raw,graph)? } else { "" }
+        let status = "ready"
+        let actions = "[]"
+        if gate=="cancelled" { status="cancelled" }
+        else if next=="done" {
+            checked = first(host,"SELECT json_insert(?,'$[#]',?)",[checked,id.clone()],"")?
+            status="done"
+        } else if gate=="stopped" || (work!="" && ordered_item_stopped(host,work)?) { status="stopped" }
+        else if gate=="deferred" { status="paused" }
+        else if blocked!="[]" { status="waiting" }
+        else if gate=="check" { status="approval" }
+        else if work!="" {
+            if task_live(host,work)? { status="running" }
+            else if scalar(host,"SELECT 1 FROM json_each(?) WHERE value->>'status'='failed' OR value->>'verdict'='blocked' LIMIT 1",workers,"")?=="1" { status="blocked" }
+            else if attr(item,"completion")=="shipment" { status="shipment" }
+            else { status="review" }
+        } else if control!="" {
+            status = if current=="completed" || current=="failed" { "incomplete" }
+                else if current=="interrupted" || current=="cancelled" { "stopped" } else { "running" }
+        } else if next=="" || !prior_attempt_current(host,tx,session,raw)? { status="held" }
+        if !changing && work=="" && (control=="" || current=="completed" || current=="failed") &&
+           !marked(host,"task-closed:ordered:$id")? && !task_dismissed(host,"ordered:$id")? {
+            if status=="paused" { actions=r#"["plan-resume","plan-cancel"]"# }
+            else if status=="approval" { actions=r#"["plan-continue","plan-pause","plan-cancel"]"# }
+            else if status=="ready" || status=="waiting" { actions=r#"["plan-pause","plan-cancel"]"# }
+        }
+        if !changing && (status=="blocked" || status=="incomplete") &&
+           (work=="" || work==control) && retry_record(host,tx,session,control)?!="" {
+            actions=r#"["plan-retry"]"#
+        }
+        if status=="review" && !changing && work!="" && work==control && current=="completed" &&
+            human_reviewable(host,tx,session,raw)? { actions=r#"["plan-accept"]"# }
+        if gate!="cancelled" { previous=id.clone() }
+        items.push(first(host,r#"SELECT json_object('id',?1->>'id','title',?1->>'title','state',?2,
+            'revision',?1->>'revision','attempt',coalesce(?1->>'attempt',1),'dependencies',json(?3),
+            'waitingFor',json(?4),'workers',json(?5),'actions',json(?6),'lastAction',?1->>'$.lastSignal.action')"#,
+            [raw,status,dependencies,blocked,workers,actions],"")?)
+    }
+    let list = "[${std.text.join(items,",")}]"
+    let revision = digest(first(host,"SELECT json_array(?,?,?,?)",[env.clone(),plan.clone(),list.clone(),user_cursor(host)?],"")?)
+    first(host,"SELECT json_object('revision',?1,'version',?2->>'version','items',json(?3))",[revision,plan,list],"null")?
+}
+
+priv fn human_reviewable(host: Tx, tx: Tx, session: std.json.Value, item: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let work = scalar(host,"SELECT ?->>'workId'",item,"")?
+    if !work.starts_with("ordered-") || held(host,work)? || task_live(host,work)? ||
+       task_dismissed(host,work)? || marked(host,"task-closed:$work")? || marked(host,"task-resumption:$work")? ||
+       first(host,r#"SELECT 1 FROM work WHERE id=?1 AND status='completed' AND ?2->>'completion'='outcome'
+         AND ?2->>'gate'='continue' AND ?2->>'$.delivery.controlWorkId'=?1 AND NOT EXISTS(
+           SELECT 1 FROM settings WHERE key IN ('provider-outcome:'||?1,'task-lifecycle:'||?1)
+             AND value->>'status' IN ('blocked','failed','cancelled','interrupted','rolled_back'))"#,[work.clone(),item.clone()],"")?!="1" { return false }
+    let workers = setting(host,"workers:$work","[]")?
+    if workers=="[]" { return false }
+    let rows = statement(host,"SELECT value FROM json_each(?)",[workers])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let worker = column(rows,0)?
+        let run = scalar(host,"SELECT ?->>'runId'",worker,"")?
+        if scalar(host,"SELECT ?->>'status'",worker,"")?!="completed" ||
+           scalar(host,"SELECT value->>'verdict' FROM settings WHERE key=?","ordered-assessment:$run","")?=="blocked" ||
+           ordered_result_event(host,tx,session,work,worker,last_worker_report(tx,worker)?)?=="" { return false }
+    }
+    true
+}
+
+priv fn accept_ordered_result(host: Tx, tx: Tx, item: str, now: str) needs { SQLite } fails { DbError } {
+    let work = scalar(host,"SELECT ?->>'workId'",item,"")?
+    let rows = statement(host,"SELECT value FROM json_each(?)",[setting(host,"workers:$work","[]")?])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let worker = column(rows,0)?
+        let run = scalar(host,"SELECT ?->>'runId'",worker,"")?
+        let receipt = first(host,r#"SELECT json_object('recorded',json('true'),'workId',?1,'runId',?2,
+            'basis',?3,'report',?4,'verdict','verified','reason','Accepted by the user in In flight.',
+            'evidence','User review','recordedAt',?5)"#,[work.clone(),run.clone(),assessment_basis(host,item)?,last_worker_report(tx,worker)?,now.clone()],"")?
+        if !marked(host,"ordered-assessment:$run")? { save_setting(host,"ordered-assessment:$run",receipt)? }
+    }
+}
+
+fn ordered_signal(host: Tx, tx: Tx, env: str, action: str, id: str, revision: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let owner = chat_owner(host,tx)?
+    if owner=="" || env=="" { return denied(409,"Reconnect to this workspace.") }
+    let session = std.json.decode<std.json.Value>(owner)?
+    if env!=attr(session,"environmentId") { return denied(409,"The workspace changed.") }
+    let key = "ordered-signal:${routine_digest([env.clone(),attr(session,"id"),attr(session,"epoch"),action.clone(),id.clone(),revision.clone()])}"
+    let prior = setting(host,key,"")?
+    if prior!="" { return http.Response.json(200,std.json.decode<std.json.Value>(prior)?) }
+    let view = ordered_overview(host,tx,env)?
+    let pos = first(host,r#"SELECT i.key FROM json_each(?1,'$.items') i WHERE ?1->>'revision'=?2 AND i.value->>'id'=?3
+        AND (?4='plan-inspect' OR ?4 IN (SELECT value FROM json_each(i.value,'$.actions')))"#,
+        [view,revision.clone(),id.clone(),action.clone()],"")?
+    if pos=="" { return denied(409,"This step changed. Check the current plan before trying again.") }
+    let plan = setting(host,"ordered-work","{}")?
+    let item = scalar(host,"SELECT ?->'$.items[$pos]'",plan,"")?
+    if action=="plan-inspect" {
+        let detail = first(host,r#"SELECT json_object('kind','plan-detail','id',?1->>'id','revision',?2,'request',?1->>'request',
+            'criteria',?1->>'finishCriteria','projects',json((SELECT json_group_array(p.value->>'title')
+                FROM json_each(?3,'$.projects') p WHERE p.value->>'title'!='' AND p.value->>'id' IN (SELECT value FROM json_each(?1,'$.projectIds')))))"#,
+            [item,revision.clone(),setting(host,"discovery","{}")?],"")?
+        return http.Response.json(200,std.json.decode<std.json.Value>(detail)?)
+    }
+    let now = worker_now(host)?
+    let before = scalar(host,"SELECT ?->>'gate'",item,"")?
+    let gate = if action=="plan-pause" { "deferred" } else if action=="plan-cancel" { "cancelled" }
+        else if action=="plan-resume" { scalar(host,"SELECT coalesce(?->>'resumeGate','continue')",item,"continue")? }
+        else { "continue" }
+    let updated = item.clone()
+    if action=="plan-accept" {
+        if !human_reviewable(host,tx,session,item)? { return denied(409,"The worker result changed.") }
+        accept_ordered_result(host,tx,item,now)?
+    } else {
+        updated = first(host,r#"SELECT json_set(?1,'$.gate',?2,'$.revision',(?1->>'revision')+1,'$.delivery',NULL)"#,
+            [item.clone(),gate],"")?
+        if action=="plan-pause" {
+            updated = first(host,"SELECT json_set(?,'$.resumeGate',?)",[updated,before],"")?
+        }
+        if action=="plan-retry" {
+            let control = scalar(host,"SELECT ?->>'$.delivery.controlWorkId'",item,"")?
+            let prior_attempt = retry_record(host,tx,session,control)?
+            if prior_attempt=="" { return denied(409,"This assignment cannot be restarted safely.") }
+            updated = first(host,r#"SELECT json_set(?1,'$.workId',NULL,'$.previousAttempt',json(?2),'$.attempt',coalesce(?1->>'attempt',1)+1)"#,
+                [updated,prior_attempt],"")?
+        }
+    }
+    let receipt = first(host,r#"SELECT json_object('kind','plan-updated','id',?1,'action',?2,'recordedAt',?3,
+        'revision',?4,'previousVersion',?5->>'version','stepRevision',?6->>'revision')"#,
+        [id.clone(),action.clone(),now.clone(),revision.clone(),plan.clone(),updated.clone()],"")?
+    let revised = first(host,r#"SELECT json_set(?1,'$.version',(?1->>'version')+1,'$.updatedAt',?2,
+        '$.items['||?3||']',json_set(?4,'$.lastSignal',json(?5)))"#,[plan,now,pos,updated,receipt.clone()],"")?
+    save_setting(host,"ordered-work",revised)?
+    save_setting(host,key,receipt)?
+    http.Response.json(200,std.json.decode<std.json.Value>(receipt)?)
+}

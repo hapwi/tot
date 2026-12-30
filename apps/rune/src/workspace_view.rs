@@ -2189,6 +2189,10 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         list = list.child(section);
     }
     let mut groups = usize::from(main_working);
+    if let Some(plan) = s.attention.plan(&s.catalog).filter(|p| !p.items.is_empty()) {
+        list = list.child(attention::plan(s, plan, c));
+        groups += 1;
+    }
     if let Some(work) = unfinished.filter(|items| !items.is_empty()) {
         list = list.child(attention::section(s, work, c));
         groups += 1;
@@ -4652,6 +4656,7 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
         return Some(format!("{snoozed} {} snoozed", if snoozed == 1 { "worker" } else { "workers" }));
     }
     (pending || s.decisions.live_decision_count() > 0 ||
+        s.attention.plan(&s.catalog).is_some_and(|p| p.has_open_steps()) ||
         s.attention.items(&s.catalog).is_some_and(|items| !items.is_empty()) ||
         s.catalog.personas.iter().any(|persona| persona.status().is_some()) ||
         s.catalog.project_bots.iter().any(|project| activity::project_bot_status(s, project).is_some()))

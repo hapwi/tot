@@ -108,6 +108,8 @@ final class TotStore {
     private var activityMainCurrent = false
     private var activityWorkers: [ActivityWorker]?
     private var unfinishedWork: [FlightWork]?
+    private var activityPlan: PhoneWorkPlan?
+    private var activityPlanEnvironment: String?
     private var personaWorking = false
     private var personaWaiting = false
     private var personaRevision: String?
@@ -710,9 +712,17 @@ final class TotStore {
         let target: Target?
     }
 
+    var phoneWorkPlan: PhoneWorkPlan? {
+        guard phase == "Connected", !restoredSnapshot, activityCatalogCurrent,
+              let environment = personaEnvironment, activityPlanEnvironment == environment else { return nil }
+        return activityPlan
+    }
+
     var phoneUnfinishedWork: [FlightWork]? {
         guard phase == "Connected", !restoredSnapshot, activityCatalogCurrent else { return nil }
-        return unfinishedWork
+        guard let plan = phoneWorkPlan else { return unfinishedWork }
+        let shown = Set(plan.items.map { "ordered:" + $0.id })
+        return unfinishedWork?.filter { !shown.contains($0.id) }
     }
 
     func flightProjectName(_ id: String?) -> String? {
@@ -720,11 +730,11 @@ final class TotStore {
     }
 
     var phoneFlightIsEmpty: Bool {
-        composerActivity().count == 0 && !hasOtherFlightItems
+        composerActivity().count == 0 && !hasOtherFlightItems && phoneWorkPlan?.items.isEmpty != false
     }
 
     private var hasOtherFlightItems: Bool {
-        if phoneUnfinishedWork?.isEmpty == false || !phoneFlightWorkers.isEmpty { return true }
+        if phoneWorkPlan?.hasOpenSteps == true || phoneUnfinishedWork?.isEmpty == false || !phoneFlightWorkers.isEmpty { return true }
         guard personaEnvironment != nil else { return false }
         return !phoneFlightProjects.isEmpty || personaActivity.contains { $0.visibleThreads.contains(where: \.isInFlight) }
     }
@@ -1723,6 +1733,8 @@ final class TotStore {
             let activityWorkers: [ActivityWorker]?
             let activityWorkersCurrent: Bool?
             let unfinishedWork: [FlightWork]?
+            let workPlan: PhoneWorkPlan?
+            let environmentId: String?
         }
         let stream = streamID
         let catalog: Catalog? = try? await api.get("/api/act-as?inFlight=1")
@@ -1731,6 +1743,8 @@ final class TotStore {
         activityCatalogCurrent = true
         if catalog.activityWorkersCurrent != false { activityWorkers = catalog.activityWorkers }
         unfinishedWork = catalog.unfinishedWork ?? []
+        activityPlan = catalog.workPlan
+        activityPlanEnvironment = catalog.environmentId
         let recipients = catalog.personas + (catalog.projectBots ?? [])
         allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
             uniquingKeysWith: { _, new in new })
@@ -1776,6 +1790,8 @@ final class TotStore {
         activityCatalogCurrent = false; activityMainCurrent = false
         activityWorkers = nil
         unfinishedWork = nil
+        activityPlan = nil
+        activityPlanEnvironment = nil
         loadedPersonas = false
         personaRevision = nil
         activePersonas = []

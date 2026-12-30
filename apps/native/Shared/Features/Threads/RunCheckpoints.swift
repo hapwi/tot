@@ -18,6 +18,7 @@ struct RunCheckpoints: View {
     let host: String
     let thread: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(TotStore.self) private var store
     @State private var busy = false
     @State private var failure: String?
     @State private var page: Page?

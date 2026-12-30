@@ -148,6 +148,8 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
     if flight {
         let items = flight_items(host,tx,env,flight_routes(host,snapshot.entries)?,false)?
         page = first(host,"SELECT json_set(?,'$.unfinishedWork',json(?))",[page,items],"")?
+        let plan = ordered_overview(host,tx,env)?
+        if plan!="null" { page = first(host,"SELECT json_set(?,'$.workPlan',json(?))",[page,plan],"")? }
     }
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
 }

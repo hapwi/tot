@@ -42,8 +42,8 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     capture_local_worker_reports(host,tx,session,pending,now)?
     let idle = main_chat_idle(host,tx,session)?
     if idle && (deliver_project_reports(host,tx,session,pending,now)? ||
-       deliver_durable_notifications(host,tx,session,now)? || deliver_request_review(host,tx,session,now,now_ms)? ||
-       deliver_ordered_work(host,tx,session,now)?) { return true }
+       deliver_durable_notifications(host,tx,session,now)? || deliver_request_review(host,tx,session,now,now_ms)?) { return true }
+    if deliver_ordered_work(host,tx,session,now,idle)? { return true }
     run_routines(host,tx,session,idle,now_ms)?
 }
 
@@ -143,13 +143,16 @@ fn worker_event_row(host: Tx, tx: Tx, session: std.json.Value, rows: u64, bindin
             text = "The worker finished. The result still needs verification.\n\n$text"
         }
     }
-    first(host,r#"SELECT json_object('key','worker:'||(?1->>'runId'),
+    let event = first(host,r#"SELECT json_object('key','worker:'||(?1->>'runId'),
       'environmentId',?1->>'environmentId','threadId',?1->>'threadId','runId',?1->>'runId',
       'projectId',?1->>'projectId','workId',?1->>'originId','parentThreadId',?1->>'parentThreadId',
       'parentRunId',?1->>'parentRunId','status',?2,'observedAt',?3,'title',?4,
       'update',json_object('kind',?2,'text',substr(?5,1,8000),
         'truncated',json(CASE WHEN length(?5)>8000 THEN 'true' ELSE 'false' END)))"#,
         [binding.clone(),status.clone(),column(rows,2)?,column(rows,3)?,text],"")?
+    let step = ordered_criterion(host,origin)?
+    if step=="null" { return event }
+    first(host,"SELECT json_set(?,'$.planStep',json(?))",[event,step],"")?
 }
 
 fn chat_automation_paused(host: Tx, sid: str) -> bool needs { SQLite } fails { DbError } {
