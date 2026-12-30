@@ -68,7 +68,6 @@ enum WorkerTranscript {
 
     struct Consultation: Codable, Equatable, Sendable {
         let name: String
-        let request: String
         let reply: String?
         let status: String
     }

@@ -7805,11 +7805,12 @@ fn peer_project_exchanges_show_both_directions_in_the_callers_thread() {
     let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
     settle(&mut rt);
     assert!(find(&rt,"messaged/consult").is_some());
-    press(&mut rt,"received/consult");
-    settle(&mut rt);
-    for text in ["Field Notes", "Draft a release note.", "The inbox now shows recent messages."] {
-        assert!(rt.elements().iter().any(|e|e.text.as_deref() == Some(text)), "{text}");
+    assert!(find(&rt,"received/consult").is_some());
+    for text in ["Messaged", "Message from"] {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)));
     }
+    assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(),
+        Some("Draft a release note." | "The inbox now shows recent messages." | "Open persona"))));
 }
 
 #[test]

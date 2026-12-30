@@ -65,7 +65,6 @@ pub(crate) struct DeploymentActivity {
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectHandoff {
-    pub from: Option<String>,
     pub status: Option<String>,
     pub id: String,
     pub name: String,

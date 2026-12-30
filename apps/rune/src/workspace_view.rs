@@ -308,7 +308,8 @@ fn project_exchanges(s: &State, incoming: bool, message: &crate::transcript::Mes
         }
         project_mark(s, &bot.id, &bot.name, size, c)
     };
-    let direction = if incoming { "Message from" } else { "Messaged" };
+    let direction = if incoming && exchanges[0].reply.is_none() && s.page != Page::Main { "No reply from" }
+        else if incoming { "Message from" } else { "Messaged" };
     let key = format!("{}/{id}", if incoming { "received" } else { "messaged" });
     let mut summary = row().child(label(direction, META, c.secondary));
     for bot in exchanges.iter().take(3) {
@@ -317,21 +318,20 @@ fn project_exchanges(s: &State, incoming: bool, message: &crate::transcript::Mes
     let title = if exchanges.len() == 1 { exchanges[0].name.clone() }
         else if exchanges.iter().any(|bot| bot.thread_id.starts_with("tot-persona:")) { format!("{} bots", exchanges.len()) }
         else { format!("{} projects", exchanges.len()) };
-    let mut body = col().key(format!("exchanges/{key}")).w_full().items_center().gap(4.)
-        .child(handoff_toggle(s, key.clone(), summary.label(format!("{direction} {title}"))
-            .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1)), c));
+    let summary = summary.label(format!("{direction} {title}"))
+        .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
+    let mut body = col().key(format!("exchanges/{key}")).w_full().items_center().gap(4.);
+    if s.page != Page::Main {
+        return body.child(summary.key(key).items_center().gap(6.).min_h(24.));
+    }
+    body = body.child(handoff_toggle(s, key.clone(), summary, c));
     if !s.expanded_messages.contains(&key) { return body; }
     let mut list = col().w_full().max_w(490.).padding(5.).gap(2.);
     for bot in exchanges {
         let detail = format!("{key}/{}", bot.id);
         let single = exchanges.len() == 1;
         let open = single || s.expanded_messages.contains(&detail);
-        let state = match (bot.reply.is_some(), bot.from.is_some(), bot.status.as_deref()) {
-            (true, true, _) => "Replied",
-            (true, false, _) => "Reported back to Tot",
-            (_, _, Some("failed" | "interrupted" | "cancelled" | "completed")) => "No reply",
-            _ => "Sent",
-        };
+        let state = if bot.reply.is_some() { "Reported back to Tot" } else { "Sent" };
         let heading = row().w_full().label(format!("{} · {state}", bot.name))
             .child(avatar(bot, 18.))
             .child(label(&bot.name, LABEL, c.text).min_w(0.).grow(1.).max_lines(1))
@@ -342,9 +342,8 @@ fn project_exchanges(s: &State, incoming: bool, message: &crate::transcript::Mes
         if !open { continue; }
         let mut conversation = col().w_full().px(10.).py(8.).gap(6.).radius(7.).fill(c.hover);
         if let Some(request) = &bot.request {
-            let sender = if let Some(name) = &bot.from { label(name, META, c.secondary) }
-                else { row().items_center().gap(6.).child(mark(s, None, 16., c)).child(label(crate::main_chat_name(), META, c.secondary)) };
-            conversation = conversation.child(sender)
+            conversation = conversation.child(row().items_center().gap(6.)
+                .child(mark(s, None, 16., c)).child(label(crate::main_chat_name(), META, c.secondary)))
                 .child(label(request, NAV, c.text).w_full().wrap_anywhere());
         }
         if let Some(reply) = &bot.reply {
@@ -3985,7 +3984,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if !main && message.role == "assistant" && let Some(bot) = message.project_handoffs.first()
             && let Some(id) = &message.id {
             transcript = transcript.child(project_exchanges(s, false, message, id, &c).w(column));
-            if bot.reply.is_some() {
+            if bot.reply.is_some() || matches!(bot.status.as_deref(), Some("failed" | "interrupted" | "cancelled" | "completed")) {
                 transcript = transcript.child(project_exchanges(s, true, message, id, &c).w(column));
             }
             previous_speaker = None;
