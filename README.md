@@ -30,11 +30,15 @@ Tot coordinates the fix across three repositories. Codex updates the retry logic
 
 ![In flight shows the API fix, dashboard update and SDK regression test running in parallel](docs/images/tot-threads.png)
 
-## Two attempts. One receipt.
+## See the fix in action
 
-Ask Tot to replay the timeout. Inspect the diff beside the conversation, check the dashboard in the built-in browser and see which tests passed. When you’re satisfied, ask Tot to open the three pull requests.
+Tot runs the same timeout test again. This time, the API reuses the original event ID, so the SDK recognizes the retry and skips the duplicate. The dashboard shows both delivery attempts, and the customer gets one receipt.
 
-Your projects and conversation history stay on your computer. You choose the model and can switch providers without starting a new chat. Your chosen provider processes the prompts and context you send it.
+Review the code and test results alongside your conversation. The changes stay local until you ask Tot to open a pull request in each repository.
+
+## Switch models without losing the conversation
+
+Tot keeps your project history and conversations on your computer. You can switch between Codex and Claude Code mid-project and pick up where you left off. Each provider processes the prompts and context you send it.
 
 ---
 
