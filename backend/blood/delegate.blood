@@ -479,7 +479,7 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
                 GitHubError { error, .. } => error, _ => ?
             }
         }
-        else if current && workspace_operation(req_tool) {
+        else if current && workspace_operation(req_tool,plan.thread) {
             workspace_call(Tx { db },plan,started,params)?
         }
         else { dispatch_tool(db,plan,started,params)? }
@@ -510,7 +510,7 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
     else if req_tool.starts_with("tot_forge_") && result=="" {
         "Check the registered origin, live assignment and arguments. Publishing requires an authorised full-access worker. Issue writes require the user's exact instruction."
     }
-    else if workspace_operation(req_tool) && result=="" {
+    else if workspace_operation(req_tool,plan.thread) && result=="" {
         "This action is unavailable. Check the thread, current user instruction and access."
     }
     else if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }

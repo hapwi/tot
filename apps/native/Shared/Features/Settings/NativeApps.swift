@@ -373,9 +373,12 @@ private struct DirectConnections: View {
                         openURL(url)
                     }
                 }
-            }.disabled(busy)
+            }.disabled(busy || connection.configurationEnabled == false || connection.local == true)
+            if connection.local == true {
+                Text("Connect local commands on the host desktop.").font(.caption).foregroundStyle(.secondary)
+            }
             Button("Remove", role: .destructive) { removing = connection }.disabled(busy)
-            ForEach(sessions) { session in
+            ForEach(sessions.filter { connection.allows($0) || connection.grants.contains($0.key) }) { session in
                 let granted = connection.grants.contains(session.key)
                 PhoneToggle(isOn: Binding(get: { granted }, set: { allowed in
                     act { try await $0.post("/api/app-connections/grant", ["id": connection.id, "environmentId": session.environmentId,
@@ -384,7 +387,11 @@ private struct DirectConnections: View {
                 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(session.title)
-                        if !session.reason.isEmpty { Text(session.reason).font(.caption).foregroundStyle(.secondary) }
+                        if !connection.allows(session) {
+                            Text("Disabled for this project. You can revoke the saved grant.").font(.caption).foregroundStyle(.secondary)
+                        } else if !session.reason.isEmpty {
+                            Text(session.reason).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }.disabled(busy || (!granted && (!session.supported || connection.status != "connected")))
             }
@@ -485,6 +492,13 @@ private struct AppConnection: Decodable, Identifiable, Sendable {
     let detail: String
     let toolCount: Int
     let grants: [String]
+    let allowedThreadIds: [String]?
+    let configurationEnabled: Bool?
+    let local: Bool?
+
+    func allows(_ session: AppSession) -> Bool {
+        allowedThreadIds?.contains(session.threadId) ?? true
+    }
 }
 
 private struct AppPreset: Decodable, Identifiable, Sendable {

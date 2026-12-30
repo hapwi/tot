@@ -22,6 +22,7 @@ priv fn workspace_cancel(tx: Tx, c: WorkspaceCall) -> str
         return first(tx,"SELECT ?1->'result' WHERE ?1->>'identity'=?2 AND ?1->>'session'=?3->>'id' AND ?1->>'epoch'=?3->>'epoch'",
             [prior,identity,c.session.clone()],"That request ID belongs to a different cancellation.")?
     }
+    if reason=="" { reason="The delegated task was cancelled." }
     let ids: Vec<str> = [root.clone()]
     let cursor = 0u64
     while cursor<ids.len() {
@@ -47,7 +48,7 @@ priv fn workspace_cancel(tx: Tx, c: WorkspaceCall) -> str
         let runs = scalar(tx,r#"SELECT json_group_array(json_object('id',run_id,'status',status))
             FROM orchestration_v2_projection_runs WHERE thread_id=? AND status IN ('queued','starting','running','preparing','waiting')"#,thread,"[]")?
         let active = std.json.decode<std.json.Value>(runs)?
-        if cancel_followups(tx,thread,false,if reason=="" { "The delegated task was cancelled." } else { reason.clone() })? { changed=true }
+        if cancel_followups(tx,thread,false,reason)? { changed=true }
         run_sql(tx,"DELETE FROM tot_pull_subscriptions WHERE environment_id=? AND thread_id=? AND chat_thread=?3->>'threadId' AND epoch=CAST(?3->>'epoch' AS TEXT)",
             [c.env.clone(),thread.clone(),c.session.clone()])?
         for j in 0..active.len() {

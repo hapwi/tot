@@ -58,9 +58,10 @@ priv fn schema_problem(spec: std.json.Value, value: std.json.Value, path: str, d
         }
         for i in 0..keys.len() {
             let key = keys[i]
-            let sub = properties.get(key) ?? extra.clone()
-            if sub.is_null() { continue }
-            let issue = schema_problem(sub,values[i],"$path.$key",depth+1,mut budget)
+            let issue = match try properties.get(key) {
+                .Ok(sub) => schema_problem(sub,values[i],"$path.$key",depth+1,mut budget),
+                .Err(_) => if extra.is_null() { "" } else { schema_problem(extra,values[i],"$path.$key",depth+1,mut budget) }
+            }
             if issue!="" { return issue }
         }
     } else if value.is_array() {

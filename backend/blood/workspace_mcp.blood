@@ -1,0 +1,91 @@
+namespace tot
+
+priv fn mcp_scope(tx: Tx, c: WorkspaceCall, target: McpTarget) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let requested = attr(c.args,"environmentId")
+    if requested!="" && requested!=c.env { return false }
+    if target.project=="" { return true }
+    if !authorized(tx,target.project)? || main_project_root(tx,tx,target.project)?=="" { return false }
+    c.role=="m" || scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",c.plan.thread,"")?==target.project
+}
+
+priv fn mcp_prompt(target: McpTarget, next: std.json.Value) -> str {
+    let scope = if target.project=="" { "this host" } else { "project ${target.project}" }
+    let name = target.name
+    if next.is_null() { return "Remove the MCP server or override “$name” from $scope? Its own connection and grants will be removed." }
+    if next.len()==1 && member(next,"enabled").is_bool() {
+        let action = if flag(next,"enabled") { "Enable" } else { "Disable" }
+        return "$action the inherited MCP server “$name” in $scope? This replaces any project-specific definition."
+    }
+    let local = attr(next,"command")!=""
+    let destination = if local {
+        let args = if member(next,"args").is_null() { "" } else { " ${std.json.encode(member(next,"args"))}" }
+        "${std.json.encode(member(next,"command"))}$args"
+    } else { attr(next,"url") }
+    let options: Vec<str> = []
+    for field_name in ["env","headers"] {
+        if member(next,field_name) is .Object { keys,values } {
+            for i in 0..keys.len() {
+                let source = if values[i].is_str() && (values[i].as_str() ?? "").contains(r#"${"#) {
+                    std.json.encode(values[i])
+                } else if values[i].is_object() { "private value" } else { "literal" }
+                options.push("${keys[i]} ($source)")
+            }
+        }
+    }
+    if next.get_view("oauth").is_some() { options.push("OAuth client ${attr(member(next,"oauth"),"clientId")}") }
+    if flag(next,"eager") { options.push("start on every granted turn") }
+    let fields = if options.len()==0 { "" } else { "${std.text.join(options,", ")}\n" }
+    let privacy = if std.json.encode(next).contains("\"secretRef\"") {
+        "This saves the selected private values in this host's app settings until replaced or removed.\n"
+    } else { "" }
+    "Save “$name” for $scope? $destination\n$fields${privacy}Any previous connection and grants will be reset. Connect and choose conversations in Apps to use it."
+}
+
+priv fn mcp_commit(tx: Tx, rows: str, save: McpSave) needs { SQLite } fails { DbError } {
+    for i in 0..save.consume.len() {
+        if first(tx,"DELETE FROM tot_private WHERE id=? AND thread=? AND run=? AND status='saved' AND file=? RETURNING id",
+            [save.consume[i].clone(),save.thread.clone(),save.run.clone(),save.files[i].clone()],"")?=="" {
+            fail DbError { code:19 }
+        }
+    }
+    save_setting(tx,APP_CONNECTIONS_KEY,rows)?
+}
+
+priv fn workspace_mcp(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let target = McpTarget { env:c.env.clone(),project:attr(c.args,"projectId"),name:attr(c.args,"name") }
+    if !mcp_scope(tx,c,target)? { return "Select this host or an authorized project." }
+    let rows = app_saved_raw(tx)?
+    if c.tool=="tot_mcp_servers_read" { return mcp_summary(rows,c.env,target.project)? }
+    if c.plan.mode!="full-access" || chat_access_mode(tx)?!="full-access" { return "" }
+    if !mcp_name(target.name) { return "Use a lowercase server name starting with a letter, with up to 48 letters, digits, underscores or hyphens." }
+    let request = attr(c.args,"clientRequestId")
+    let key = "mcp-save:${routine_digest([c.env.clone(),c.plan.thread.clone(),c.plan.run.clone(),if request=="" { c.call.clone() } else { request }])}"
+    let fingerprint = digest(std.json.encode(c.args))
+    let prior = setting(tx,key,"")?
+    if prior!="" {
+        if prior!=std.json.encode(fingerprint) { return "That request ID was already used for different settings." }
+        return mcp_summary(rows,c.env,target.project)?
+    }
+    let next = member(c.args,"server")
+    let save = McpSave { thread:c.plan.thread.clone(),run:c.plan.run.clone() }
+    let proposed = match mcp_change(tx,mut save,target,rows,next)? {
+        .Err(error) => return error,
+        .Ok(updated) => updated
+    }
+    if proposed==rows { return mcp_summary(rows,c.env,target.project)? }
+    let prompt = mcp_prompt(target,next)
+    if units(prompt)>4000 { return "Shorten the arguments or settings so the entire operation can be confirmed." }
+    if !confirm_action(tx,c.plan,c.started,c.call,prompt)? { return "MCP settings were not changed." }
+    let saved = transaction(tx.db,true,|mut t: Tx| -> bool {
+        if !workspace_live(t,c)? || !mcp_scope(t,c,target)? || chat_access_mode(t)?!="full-access" ||
+           app_saved_raw(t)?!=rows || setting(t,key,"")?!="" { return false }
+        mcp_commit(t,proposed,save)?
+        save_setting(t,key,std.json.encode(fingerprint))?
+        true
+    })?
+    if !saved { return "The app connections or permissions changed. Read the settings again." }
+    for file in save.files { let _ = try std.sys.Fs.remove(file) }
+    mcp_summary(proposed,c.env,target.project)?
+}

@@ -12,6 +12,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     let streak = ToolStreak {}
     let apps = AppSessions {}
     defer close_apps(move apps)
+    start_eager_apps(mut apps,Tx { db },plan,started)
     let steer_id = ""
     let steer_effect = ""
     let steer_message = ""

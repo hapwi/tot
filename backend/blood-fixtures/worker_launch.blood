@@ -2,6 +2,9 @@ namespace worker_fixture
 
 // Native workspace tools by caller.
 fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
+    if (role=="l") && full {
+        for tool in ["tot_request_secret"] { expected.push(tool.clone()) }
+    }
     if role=="m" {
         for tool in ["tot_run_scheduled_task_now"] { expected.push(tool.clone()) }
     }
@@ -14,10 +17,12 @@ fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
     if role=="m" || role=="l" || role=="w" {
         for tool in ["tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
         "tot_submit_output","tot_worktree_status","tot_worktree_list","tot_attachment_prepare_upload",
-        "tot_attachment_discard","tot_thread_send_attachments","tot_html_preview","tot_html_render"] { expected.push(tool.clone()) }
+        "tot_attachment_discard","tot_thread_send_attachments","tot_html_preview","tot_html_render",
+        "tot_mcp_servers_read"] { expected.push(tool.clone()) }
     }
     if (role=="m" || role=="l" || role=="w") && full {
-        for tool in ["tot_device_list","tot_device_open","tot_device_screenshot","tot_device_close"] { expected.push(tool.clone()) }
+        for tool in ["tot_device_list","tot_device_open","tot_device_screenshot","tot_device_close",
+        "tot_mcp_server_update"] { expected.push(tool.clone()) }
     }
     if (role=="w") && full {
         for tool in ["tot_worktree_handoff"] { expected.push(tool.clone()) }

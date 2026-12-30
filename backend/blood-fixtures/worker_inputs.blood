@@ -169,6 +169,8 @@ fn classify(mut p: Peer, s: std.json.Value, t: std.json.Value, resume: bool) -> 
         if project_access {
             assert attr(s,"sandbox") == "read-only" && attr(t.get("sandboxPolicy")?,"type") == "readOnly"
             assert (t.get("sandboxPolicy")?.get("networkAccess") ?? .Bool(false)) == .Bool(mode=="full-access")
+            // The lead's own shell is read-only even with a full project grant.
+            p.full = mode=="full-access"
             if mode!="approval-required" { approval="never"; reviewer="user" }
         } else {
             assert attr(s,"sandbox") == sandbox && attr(t.get("sandboxPolicy")?,"type") == policy

@@ -289,6 +289,9 @@ fn opencode_mcp_poll(
     mut mcp: OpenCodeMcpServer
 ) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { CodexError } {
     if !mcp.active { return }
+    if !mcp.apps.prepared && started is .Some(live) {
+        start_eager_apps(mut mcp.apps,Tx { db },plan,live)
+    }
     let .Some(listen_fd) = mcp.listener else { return }
     let handled: u64 = 0
     while handled < 8 {

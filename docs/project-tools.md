@@ -13,6 +13,18 @@ Each conversation has its own history, model and draft. Choose it in project act
 - Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
 - Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
+## Manage MCP servers
+
+> Show the servers configured on this host. Disable the docs server for this project.
+
+Ask Tot to add, replace or remove a server by name. A project can use its own definition or switch a host server on or off. A project definition takes precedence, even when disabled. Remove the project override to inherit the host setting again. Server changes require full access and your approval.
+
+For a local server, give the executable and its arguments separately. You can ask Tot to start it on each granted turn if it needs to listen for events. For an HTTPS server, give the public endpoint and any required headers. If the service requires a registered OAuth client, supply its client ID and use the private card for its secret.
+
+Keep credentials out of chat, arguments and URLs. Use a host environment variable or answer a private request. Approving a save stores the selected private values in the host’s private app settings until replaced or removed. Tot masks them on read. A private request can be used once in the same turn.
+
+Open **Settings → Apps** to connect and grant access to specific conversations. Connect local commands on the host desktop. Replacing a definition resets the connection and its grants. A project switch keeps existing grants so you can revoke them while the server is disabled.
+
 ## Show a private visual
 
 Ask for a chart, diagram or mockup in chat. Tot can check it at widths from 240 to 1,600 pixels, show missing images and console errors, and then add it to the conversation. On desktop, choose **Interact** to use the controls or **Expand** to open a larger view. On iPhone the visual opens inline.

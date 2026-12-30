@@ -1,0 +1,168 @@
+namespace tot
+
+priv struct McpTarget { env: str, project: str, name: str }
+
+priv fn mcp_config(tx: Tx, mut save: McpSave, next: std.json.Value, previous: std.json.Value) -> Result<std.json.Value,str>
+    needs { SQLite, std.sys.Env, std.sys.Fs } fails { DbError } {
+    let command = attr(next,"command")
+    let url = attr(next,"url")
+    let local = command!=""
+    if local==(url!="") { return .Err("Choose one MCP transport, either command or url.") }
+    let config = with_member(next,"enabled",.Bool(member(next,"enabled").as_bool() ?? true))
+    let same = false
+    if local {
+        if next.get_view("headers").is_some() || next.get_view("oauth").is_some() {
+            return .Err("Headers and OAuth require an HTTPS server.")
+        }
+        if !thread_label(command,4096) || command!=command.trim() ||
+           command.len()+std.json.encode(member(next,"args")).len()>16384 {
+            return .Err("Use a single executable and put its arguments in args.")
+        }
+        let args = member(next,"args")
+        for i in 0..args.len() {
+            let value = (args.at(i) ?? .Null).as_str() ?? ""
+            if value.len()>4096 || value.contains("\n") || value.contains("\r") { return .Err("Use one argument per entry.") }
+        }
+        if args.is_null() { config=with_member(config,"args",std.json.decode<std.json.Value>("[]") ?? .Null) }
+        same=command==attr(previous,"command") && member(config,"args")==member(previous,"args")
+    } else {
+        if next.get_view("args").is_some() || next.get_view("env").is_some() || next.get_view("eager").is_some() {
+            return .Err("Only command servers accept args, env and eager.")
+        }
+        if url.contains("?") { return .Err("Remove URL parameters and pass credentials through headers or OAuth.") }
+        let normalized = match app_https_url(url) {
+            .Ok(u) => u,
+            .Err(error) => return .Err(error)
+        }
+        config=with_member(config,"url",.Str(normalized.clone()))
+        same=normalized==attr(previous,"url")
+    }
+    let old = if same { previous.clone() } else { std.json.Value.Null }
+    let key = if local { "env" } else { "headers" }
+    let oauth = member(next,"oauth")
+    if member(next,key) is .Object { keys,values } {
+        let vars = std.json.object()
+        let seen: Set<str> = []
+        for i in 0..keys.len() {
+            let name = keys[i]
+            if local && !mcp_variable(name) { return .Err("Use an allowed environment variable name.") }
+            if !local && (!mcp_header_name(name,!oauth.is_null()) || !seen.insert(std.text.lower(name))) {
+                return .Err("Use unique HTTP headers. Transport headers and OAuth authorization are managed by Tot.")
+            }
+            match mcp_save_value(tx,mut save,values[i],member(member(old,key),name),name,!local)? {
+                .Ok(value) => vars.push(name,value),
+                .Err(error) => return .Err(error)
+            }
+        }
+        config=with_member(config,key,std.json.ObjectBuilder.finish(move vars))
+    }
+    if !oauth.is_null() {
+        let client = attr(oauth,"clientId")
+        if client.trim()!=client || !thread_label(client,2048) { return .Err("Use a valid OAuth client ID.") }
+        if oauth.get_view("clientSecret").is_some() {
+            let prior = member(old,"oauth")
+            let stored = if attr(prior,"clientId")==client { member(prior,"clientSecret") } else { std.json.Value.Null }
+            match mcp_save_value(tx,mut save,member(oauth,"clientSecret"),stored,"clientSecret",false)? {
+                .Ok(value) => { config=with_member(config,"oauth",with_member(oauth,"clientSecret",value)) },
+                .Err(error) => return .Err(error)
+            }
+        }
+    }
+    if std.json.encode(config).len()>65536 { return .Err("This server configuration exceeds 64 KiB.") }
+    .Ok(config)
+}
+
+priv fn mcp_record(tx: Tx, rows: str, target: McpTarget, project: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT value FROM json_each(?1) WHERE
+        (value->>'mcpEnvironment'=?2 AND value->>'mcpProject'=?3 AND value->>'mcpName'=?4)
+        OR (?3='' AND value->>'mcpName' IS NULL AND 'app-'||(value->>'id')=?4)"#,
+        [rows.clone(),target.env.clone(),project.clone(),target.name.clone()],"")?
+}
+
+priv fn mcp_summary(rows: str, env: str, project: str) -> str fails { std.json.Bad } {
+    let list = std.json.decode<std.json.Value>(rows)?
+    let servers = std.json.object()
+    for i in 0..list.len() {
+        let row = list.at(i) ?? .Null
+        let name = attr(row,"mcpName")
+        if name!="" && attr(row,"mcpEnvironment")!=env { continue }
+        if name=="" { name="app-${attr(row,"id")}" }
+        let scope = attr(row,"mcpProject")
+        if scope==project {
+            let settings = member(row,"mcpSettings")
+            if settings.is_null() {
+                // Apps can also hold imported connections whose private
+                // arguments have never been shared with the agent.
+                let source = std.json.object()
+                source.push("name",.Str(attr(row,"name")))
+                source.push("transport",.Str(if flag(row,"local") { "stdio" } else { "https" }))
+                source.push("status",.Str(attr(row,"status")))
+                servers.push(name,with_member(with_member(.Null,"enabled",.Bool(true)),
+                    "connection",std.json.ObjectBuilder.finish(move source)))
+            } else { servers.push(name,mcp_public_config(settings)) }
+        } else if scope=="" && member(member(row,"mcpSwitches"),project).as_bool() is .Some(enabled) {
+            servers.push(name,with_member(.Null,"enabled",.Bool(enabled)))
+        }
+    }
+    let values = std.json.ObjectBuilder.finish(move servers)
+    std.json.encode(with_member(.Null,"servers",values))
+}
+
+priv fn mcp_connection(tx: Tx, target: McpTarget, config: std.json.Value, old: std.json.Value) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    let name = target.name
+    let project = target.project
+    let title = if project=="" { "" } else {
+        scalar(tx,"SELECT title FROM projection_projects WHERE project_id=?",project,project)?
+    }
+    let display = if project=="" { name.clone() } else { "$name · ${clip(title,40)}" }
+    let local = attr(config,"command")!=""
+    let detail = if local { "Connect on the host desktop to validate this command." } else { "Connect to validate this HTTPS server." }
+    let switches = if project=="" { member(old,"mcpSwitches") } else { std.json.Value.Null }
+    // A new identity prevents late replies and old dynamic tools from
+    // crossing a replacement, even if the server advertises identical names.
+    first(tx,r#"SELECT json_object('id',?1,'generation',?2,'name',?3,'url',?4,'local',json(?5),
+        'status','disconnected','detail',?6,'tools',json('[]'),'grants',json('[]'),
+        'mcpName',?7,'mcpProject',?8,'mcpEnvironment',?9,'mcpSettings',json(?10),'mcpSwitches',json(?11))"#,
+        [std.Uuid.v4()?.text(),std.Uuid.v4()?.text(),display,attr(config,"url"),"$local",detail,name.clone(),project.clone(),
+         target.env.clone(),std.json.encode(config),std.json.encode(switches)],"")?
+}
+
+// Compute a complete replacement in memory. Until it commits, both the
+// current configuration and every one-use private request remain valid.
+priv fn mcp_change(tx: Tx, mut save: McpSave, target: McpTarget, rows: str, next: std.json.Value) -> Result<str,str>
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let previous = mcp_record(tx,rows,target,target.project)?
+    let old = if previous=="" { std.json.Value.Null } else { std.json.decode<std.json.Value>(previous)? }
+    let project = target.project
+    let inherited = if project=="" { "" } else { mcp_record(tx,rows,target,"")? }
+    let remove = next.is_null()
+    let toggle = !remove && next.len()==1 && member(next,"enabled").is_bool()
+    if toggle && inherited=="" { return .Err("A project switch needs an existing host server of the same name.") }
+    let result = rows.clone()
+    if previous!="" {
+        result=first(tx,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'id'!=?",[result,attr(old,"id")],"[]")?
+    }
+    if inherited!="" {
+        let parent = std.json.decode<std.json.Value>(inherited)?
+        let switches = member(parent,"mcpSwitches")
+        let updated = if toggle { with_member(switches,project,member(next,"enabled")) } else { without_member(switches,project) }
+        if updated.len()>512 { return .Err("Remove an unused project switch first.") }
+        result=first(tx,r#"SELECT json_group_array(json(CASE WHEN value->>'id'=?2 THEN
+            json_set(value,'$.mcpSwitches',json(?3),'$.mcpEnvironment',?4,'$.mcpName',?5,'$.mcpProject','')
+            ELSE value END)) FROM json_each(?1)"#,
+            [result,attr(parent,"id"),std.json.encode(updated),target.env.clone(),target.name.clone()],"[]")?
+    }
+    if !remove && !toggle {
+        if (std.num.parse_u64(scalar(tx,"SELECT json_array_length(?)",result,"0")?) ?? 0)>=APP_MAX_CONNECTIONS {
+            return .Err("Remove an unused connection first.")
+        }
+        let config = match mcp_config(tx,mut save,next,member(old,"mcpSettings"))? {
+            .Ok(value) => value,
+            .Err(message) => return .Err(message)
+        }
+        let record = mcp_connection(tx,target,config,old)?
+        result=first(tx,"SELECT json_insert(?,'$[#]',json(?))",[result,record],"")?
+    }
+    .Ok(result)
+}

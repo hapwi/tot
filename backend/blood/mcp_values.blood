@@ -1,0 +1,129 @@
+namespace tot
+
+priv fn mcp_name(value: str) -> bool {
+    if value=="" || value.len()>48 || value=="tot" || value=="tot-apps" || value=="tot_apps" { return false }
+    if value.byte(0)<'a' || value.byte(0)>'z' { return false }
+    for b in std.bytes.of_str(value) {
+        if !(b>='a' && b<='z' || b>='0' && b<='9' || b=='_' || b=='-') { return false }
+    }
+    true
+}
+
+priv fn mcp_header_name(name: str, oauth: bool) -> bool {
+    if name=="" || name.len()>128 { return false }
+    for b in std.bytes.of_str(name) {
+        if !(b>='a' && b<='z' || b>='A' && b<='Z' || b>='0' && b<='9' || b=='_' || b=='-') { return false }
+    }
+    let lower = std.text.lower(name)
+    if lower.starts_with("proxy-") || lower.starts_with("mcp-") || lower.starts_with("sec-") || lower.starts_with("x-forwarded-") { return false }
+    match lower {
+        "host" | "accept-encoding" | "cookie" | "set-cookie" | "accept" | "content-length" | "content-type" | "transfer-encoding" |
+        "upgrade" | "connection" | "origin" | "te" | "trailer" | "forwarded" | "expect" => false,
+        "authorization" => !oauth,
+        _ => true
+    }
+}
+
+priv fn mcp_variable(name: str) -> bool {
+    let upper = std.text.upper(name)
+    valid_env_var_name(name) && !upper.starts_with("TOT_") && !upper.starts_with("DYLD_") &&
+        !upper.starts_with("LD_") && upper!="BASH_ENV" && upper!="ENV"
+}
+
+// Interpolate only explicit host variable references. A secret supplied
+// through a private card is literal, even when it contains a dollar sign.
+priv fn mcp_expand(text: str, resolve: bool) -> Option<str> needs { std.sys.Env } {
+    let rest = text.clone()
+    let result = ""
+    while rest.contains(r#"${"#) {
+        let pos = rest.find(r#"${"#) ?? return .None
+        let tail = rest[pos+2..rest.len()]
+        let end = tail.find("}") ?? return .None
+        let name = tail[0..end].clone()
+        if !mcp_variable(name) { return .None }
+        let value = if resolve { std.sys.Env.var(name) ?? return .None } else { "" }
+        if value.len()>16384 || result.len()+pos+value.len()>16384 { return .None }
+        result="$result${rest[0..pos]}$value"
+        rest=tail[end+1..tail.len()].clone()
+    }
+    if result.len()+rest.len()>16384 { return .None }
+    .Some("$result$rest")
+}
+
+priv fn mcp_resolve(value: std.json.Value, header: bool) -> Option<str> needs { std.sys.Env } {
+    let text = if value.is_str() { mcp_expand(value.as_str() ?? "",true) ?? return .None }
+        else { member(value,"private").as_str() ?? return .None }
+    if text.contains("\0") || text.len()>16384 { return .None }
+    if header {
+        if text.trim()!=text || text=="" { return .None }
+        for b in std.bytes.of_str(text) { if b<32 || b==127 { return .None } }
+    }
+    .Some(text)
+}
+
+priv fn mcp_secret_key(name: str) -> bool {
+    let lower = std.text.lower(name)
+    lower=="authorization" || lower.contains("secret") || lower.contains("token") || lower.contains("password") ||
+        lower.contains("passwd") || lower.contains("api_key") || lower.contains("api-key") || lower.contains("apikey") ||
+        lower.ends_with("private_key") || lower.ends_with("credential")
+}
+
+priv struct McpSave {
+    thread: str, run: str, consume: Vec<str> = [], files: Vec<str> = []
+}
+
+priv fn mcp_save_value(tx: Tx, mut save: McpSave, input: std.json.Value, old: std.json.Value,
+        field_name: str, header: bool) -> Result<std.json.Value,str>
+    needs { SQLite, std.sys.Env, std.sys.Fs } fails { DbError } {
+    if flag(input,"stored") {
+        if attr(old,"private")!="" { return .Ok(old.clone()) }
+        if old.is_str() && mcp_secret_key(field_name) && (old.as_str() ?? "")!="" { return .Ok(old.clone()) }
+        return .Err("No secret is stored for this key and destination.")
+    }
+    if input.as_str() is .Some(text) {
+        if mcp_expand(text,false).is_none() || (header && (text.contains("\r") || text.contains("\n"))) {
+            return .Err("Check the variable reference or header value.")
+        }
+        if mcp_secret_key(field_name) && !text.contains(r#"${"#) {
+            return .Err("Use a private request or a host variable for credential fields.")
+        }
+        return .Ok(input.clone())
+    }
+    let ref_id = attr(input,"secretRef")
+    if ref_id=="" || save.consume.contains(ref_id) { return .Err("Use a separate saved private request for each secret.") }
+    let file = first(tx,r#"SELECT file FROM tot_private WHERE id=? AND thread=? AND run=? AND status='saved'
+        AND at>CAST(unixepoch('now','subsec')*1000 AS INTEGER)-86400000"#,
+        [ref_id.clone(),save.thread.clone(),save.run.clone()],"")?
+    let missing = "Use a saved private request from this conversation and turn."
+    if file=="" { return .Err(missing) }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(file,16384) else { return .Err(missing) }
+    let .Ok(secret) = try bytes.to_str() else { return .Err(missing) }
+    let value = with_member(.Null,"private",.Str("${attr(input,"prefix")}$secret"))
+    if secret=="" || mcp_resolve(value,header).is_none() { return .Err("This private value cannot be used for the specified field.") }
+    save.consume.push(ref_id)
+    save.files.push(file)
+    .Ok(value)
+}
+
+priv fn mcp_public_value(key: str, value: std.json.Value) -> std.json.Value {
+    if value.is_object() || mcp_secret_key(key) {
+        return with_member(.Null,"stored",.Bool(attr(value,"private")!="" || (value.as_str() ?? "")!=""))
+    }
+    value.clone()
+}
+
+priv fn mcp_public_config(config: std.json.Value) -> std.json.Value {
+    let output = config.clone()
+    for field_name in ["env","headers"] {
+        if member(config,field_name) is .Object { keys,values } {
+            let map = std.json.object()
+            for i in 0..keys.len() { map.push(keys[i],mcp_public_value(keys[i],values[i])) }
+            output=with_member(output,field_name,std.json.ObjectBuilder.finish(move map))
+        }
+    }
+    let oauth = member(config,"oauth")
+    if oauth.get_view("clientSecret").is_some() {
+        output=with_member(output,"oauth",with_member(oauth,"clientSecret",mcp_public_value("clientSecret",member(oauth,"clientSecret"))))
+    }
+    output
+}

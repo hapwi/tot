@@ -1,0 +1,65 @@
+namespace tot
+
+priv fn mcp_command(tx: Tx, rec: str, home: str) -> Result<std.sys.Command,str>
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let .Ok(row) = try std.json.decode<std.json.Value>(rec) else { return .Err("Invalid server definition.") }
+    let config = member(row,"mcpSettings")
+    let exe = resolve_codex_binary(attr(config,"command"),"",home)
+    if exe=="" { return .Err("Check that the executable is installed on the host.") }
+    let cmd = std.sys.command(exe)
+    let project = attr(row,"mcpProject")
+    if project!="" {
+        let root = main_project_root(tx,tx,project) ?? ""
+        if root=="" || !authorized(tx,project)? || !is_folder(root) { return .Err("The project is no longer available.") }
+        cmd.cwd=root
+    } else if home.starts_with("/") && is_folder(home) { cmd.cwd=home.clone() }
+    let args = member(config,"args")
+    for i in 0..args.len() { std.sys.arg(mut cmd,(args.at(i) ?? .Null).as_str() ?? "") }
+    let vars = member(config,"env")
+    let env: Vec<str> = []
+    for key in ["HOME","PATH","LANG","TMPDIR"] {
+        if vars.get_view(key).is_none() && std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    if vars is .Object { keys,values } {
+        for i in 0..keys.len() {
+            let .Some(value) = mcp_resolve(values[i],false) else { return .Err("Check the server's host environment variables.") }
+            if !mcp_variable(keys[i]) { return .Err("Invalid server environment variable.") }
+            env.push("${keys[i]}=$value")
+        }
+    }
+    cmd.env=.Some(env)
+    .Ok(cmd)
+}
+
+priv fn mcp_headers(rec: str, token: str) -> Option<Vec<(str,str)>> needs { std.sys.Env } {
+    let result: Vec<(str,str)> = []
+    if !rec.contains("\"mcpSettings\"") { return .Some(result) }
+    let .Ok(row) = try std.json.decode<std.json.Value>(rec) else { return .None }
+    let config = member(row,"mcpSettings")
+    if member(config,"headers") is .Object { keys,values } {
+        let oauth = token!="" || !member(config,"oauth").is_null()
+        let bytes = 0u64
+        for i in 0..keys.len() {
+            if !mcp_header_name(keys[i],oauth) { return .None }
+            let value = mcp_resolve(values[i],true) ?? return .None
+            bytes+=keys[i].len()+value.len()
+            if bytes>32768 { return .None }
+            result.push((keys[i].clone(),value))
+        }
+    }
+    .Some(result)
+}
+
+// Registered OAuth clients use the same discovery, PKCE, callback and
+// refresh flow as desktop connections. Resolve host variables only at use.
+priv fn mcp_client_secret(rec: str) -> Option<str> needs { std.sys.Env } {
+    let .Ok(row) = try std.json.decode<std.json.Value>(rec) else { return .None }
+    let oauth = member(member(row,"mcpSettings"),"oauth")
+    if oauth.is_null() { return .Some(attr(member(row,"client"),"client_secret")) }
+    if attr(oauth,"clientId")!=attr(member(row,"client"),"client_id") { return .None }
+    let secret = member(oauth,"clientSecret")
+    if secret.is_null() { return .Some("") }
+    let value = mcp_resolve(secret,false) ?? return .None
+    if value=="" || value.len()>4096 { return .None }
+    .Some(value)
+}

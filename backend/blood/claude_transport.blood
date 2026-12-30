@@ -664,6 +664,7 @@ fn claude_stream(
     let streak = ToolStreak {}
     let apps = AppSessions {}
     defer close_apps(move apps)
+    start_eager_apps(mut apps,Tx { db },plan,started)
     let pending_tools: Map<str, ClaudePendingTool> = Map.new()
     let tx = Tx { db }
     loop {
