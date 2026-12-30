@@ -3576,10 +3576,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         has_tools = true;
         tools = tools.child(button);
     }
-    if let Some(button) = recovery::trigger(s, &c) {
-        has_tools = true;
-        tools = tools.child(button);
-    }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
         let mut face = row().min_w(30.).h(28.).px(6.).gap(4.).center().radius(7.)
@@ -4211,10 +4207,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    // A worker transcript has no input field. Anchor the checkpoint picker at the bottom.
-    if in_worker && s.recovery.open {
-        body = body.child(el().key("composer").w(column).h(1.));
-    }
     if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
         if s.can_chat {
             let sending = s.outbox.is_sending(&s.page);

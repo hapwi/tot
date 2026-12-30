@@ -1096,7 +1096,7 @@ fn offered_desktop() -> self_update::ClientUpdatePhase {
 }
 
 #[test]
-fn an_update_run_moves_nothing_from_start_to_dismissal() {
+fn an_update_run_keeps_controls_stable_until_computers_finish() {
     use fleet::StepStatus::{self, *};
     use rune::{Key, KeyEvent, Mods};
     let running = |detail: &str, progress| Running { detail: detail.into(), progress, request_id: None, ambiguous_start: false };
@@ -1107,9 +1107,9 @@ fn an_update_run_moves_nothing_from_start_to_dismissal() {
         settle(&mut rt);
         // The page's one App action gives way to Check for updates in the same place.
         let except = ["client-updates-download", "“Download update”", "“Update available”", "“Version 1.15.0 is available.”", "“3 computers can update.”"];
-        let idle = page_places(&rt, &except);
-        let controls: Places = idle.iter().filter(|(key, _)| !key.starts_with('“')).cloned().collect();
-        for key in ["updates-activity-view", "updates-channel-stable", "updates-start-host", "updates-start-host-prepare", "update-peer-h2",
+        let idle: Places = page_places(&rt, &except).into_iter()
+            .filter(|(key, _)| !key.ends_with("-installed-version") && !key.starts_with('“')).collect();
+        for key in ["updates-channel-stable", "updates-start-host", "update-peer-h2",
             "updates-all", "updates-recovery-toggle"] {
             assert!(idle.iter().any(|(name, _)| name == key), "{size:?}: no {key}");
         }
@@ -1128,7 +1128,7 @@ fn an_update_run_moves_nothing_from_start_to_dismissal() {
         rt.frame(1. / 60.);
         assert!(rt.state.surfaces.fleet.run.is_some(), "{size:?}");
         settle(&mut rt);
-        assert_eq!(rt.presented_focus_key(), Some("updates-activity-view"), "{size:?}: the keyboard goes to the run's row");
+        assert_eq!(rt.presented_focus_key(), Some("updates-activity-title"), "{size:?}: the keyboard goes to the run's heading");
         rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 0.));
         settle(&mut rt);
         assert_still(&idle, &rt, &format!("started at {size:?}"));
@@ -1139,7 +1139,7 @@ fn an_update_run_moves_nothing_from_start_to_dismissal() {
             ("starting", Starting, Waiting, Waiting, None, "0 of 3 updated"),
             ("downloading", running("Downloading", Some(42)), Waiting, Waiting, request("downloading", Some(42)), "0 of 3 updated"),
             ("installing", running("Installing and restarting", None), Waiting, Waiting, request("installing", None), "0 of 3 updated"),
-            ("held", running("Installing and restarting", None), Waiting, Waiting, request("installing", None), "Waiting for your decision"),
+            ("held", running("Installing and restarting", None), Waiting, Waiting, request("installing", None), "0 of 3 updated"),
             ("host-done", Done, running("Downloading", Some(80)), Waiting, None, "1 of 3 updated"),
             ("failed", Done, Failed(LONG_ERROR.into()), Waiting, None, "1 of 3 updated, 1 failed"),
             ("done", Done, Done, Done, None, "3 of 3 updated"),
@@ -1163,7 +1163,7 @@ fn an_update_run_moves_nothing_from_start_to_dismissal() {
                 s.client_download_after_check = None;
                 s.client_update_phase = offered_desktop();
                 // Linked hosts can't be read while this one restarts.
-                s.fleet.peers_error = (name == "installing").then(|| LONG_ERROR.into());
+                s.fleet.host_read_error = (name == "installing").then(|| "503".into());
                 if name == "done" {
                     let view = s.fleet.peers[0].status.as_mut().unwrap();
                     view.backend_version = "1.15.0".into();
@@ -1173,11 +1173,18 @@ fn an_update_run_moves_nothing_from_start_to_dismissal() {
             // Controls and rows hold still on every frame; a changed label settles inside its button.
             for _ in 0..3 {
                 rt.frame(1. / 60.);
-                assert_still(&controls, &rt, &at);
+                if !matches!(name, "host-done" | "failed" | "done") { assert_still(&idle, &rt, &at); }
             }
             settle(&mut rt);
-            assert_still(&idle, &rt, &at);
             assert_apart(&rt, &at);
+            if name == "done" {
+                assert!(!shown(&rt, "updates-activity") && !shown(&rt, "updates-start-host"));
+                assert!(shown_text(&rt, "Up to date"));
+                continue;
+            }
+            if name == "installing" {
+                assert!(shown_text(&rt, "Reconnecting") && !shown_text(&rt, "Needs attention"));
+            }
             if name == "downloading" {
                 let (bar, card) = (element(&rt, "update-host-progress").rect, element(&rt, "updates-host-card").rect);
                 assert!(bar[0] >= card[0] + 15. && bar[0] + bar[2] <= card[0] + card[2] - 15. && bar[1] + bar[3] <= card[1] + card[3],
@@ -1188,41 +1195,21 @@ fn an_update_run_moves_nothing_from_start_to_dismissal() {
             assert_eq!((shown.role, shown.text.as_deref(), shown.text_cut), ("status", Some(status), false), "{at}");
             camera.shoot(&mut rt, &format!("{}-updates-{name}", size.0));
 
-            // The steps are one press away, in full, and leaving them is as easy.
             if name == "held" {
                 assert!(shown_text(&rt, "Pending question") && element(&rt, "host-update-review-decision").focusable, "{at}");
-                crate::tests::press(&mut rt, "updates-activity-view");
+                rt.update(|_, tx| tx.focus("host-update-review-decision", true));
+                settle(&mut rt);
+                rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+                settle(&mut rt);
                 let asked = rt.state.surfaces.review_update_decision.take();
                 assert!(asked.is_some_and(|decision| decision.request_id == "q"), "{at}");
-                continue;
             }
-            rt.update(|_, tx| tx.focus("updates-activity-view", true));
-            settle(&mut rt);
-            rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
-            settle(&mut rt);
-            assert_eq!(rt.presented_focus_key(), Some("updates-activity-title"), "{at}");
-            let heading = element(&rt, "updates-fleet-dismiss");
-            assert_eq!(heading.visible, heading.rect, "{at}: the run is on screen");
-            assert_eq!(heading.focusable, matches!(name, "failed" | "done"), "{at}");
-            assert_apart(&rt, &format!("{at}, steps"));
             if name == "failed" {
                 assert!(rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some(LONG_ERROR) && !e.text_cut), "{at}");
-                assert!(element(&rt, "updates-fleet-retry").focusable, "{at}");
+                assert!(element(&rt, "updates-fleet-retry").focusable && element(&rt, "updates-fleet-dismiss").focusable);
             }
-            camera.shoot(&mut rt, &format!("{}-updates-{name}-steps", size.0));
-            rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 0.));
-            settle(&mut rt);
-            assert_still(&idle, &rt, &format!("{at}, back"));
         }
-
-        rt.update(|_, tx| tx.focus("updates-fleet-dismiss", true));
-        settle(&mut rt);
-        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
-        settle(&mut rt);
-        assert!(rt.state.surfaces.fleet.run.is_none() && !shown(&rt, "updates-activity"), "{size:?}");
-        assert_eq!(rt.presented_focus_key(), Some("updates-activity-view"), "{size:?}: dismissing returns the keyboard");
-        let row = element(&rt, "updates-activity-row");
-        assert!(row.visible == row.rect && shown_text(&rt, "No update running"), "{size:?}");
+        assert!(!shown(&rt, "updates-activity-view"));
         let _ = std::fs::remove_dir_all(&rt.state.surfaces.client_update_env.work_dir);
     }); });
 }
@@ -1238,10 +1225,11 @@ fn host_progress_outside_a_run_moves_nothing() {
         });
         settle(&mut rt);
         assert_eq!(shown(&rt, "client-updates-card"), !delegated);
-        // A download swaps the host's own two buttons for the ones that act on it.
-        let idle: Places = page_places(&rt, &["updates-start-host", "updates-start-host-prepare"]).into_iter()
+        assert_eq!(element(&rt, "updates-start-host").label.as_deref(), Some("Update"));
+        assert!(!shown(&rt, "updates-start-host-prepare"));
+        let idle: Places = page_places(&rt, &["updates-start-host", "updates-start-host-installed-version"]).into_iter()
             .filter(|(key, _)| !key.starts_with('“')).collect();
-        assert!(["updates-activity-view", "update-peer-h2", "updates-recovery-toggle"].iter().all(|key| idle.iter().any(|(name, _)| name == key)), "{size:?}");
+        assert!(["update-peer-h2", "updates-recovery-toggle"].iter().all(|key| idle.iter().any(|(name, _)| name == key)), "{size:?}");
         for (phase, detail, progress) in [("staging", Some("authorizing"), None), ("staging", Some("downloading"), Some(42)), ("prepared", None, None),
             ("queued", None, None), ("downloading", None, Some(42)), ("installing", None, None)] {
             rt.update(|s, _| s.surfaces.updates_data.as_mut().unwrap().host_update.as_mut().unwrap().request = Some(from_value(json!({
@@ -1254,7 +1242,10 @@ fn host_progress_outside_a_run_moves_nothing() {
             settle(&mut rt);
             assert_still(&idle, &rt, &at);
             assert_apart(&rt, &at);
-            assert_ne!(element(&rt, "updates-activity-status").text.as_deref(), Some("No update running"), "{at}");
+            if phase == "prepared" {
+                assert_eq!(element(&rt, "updates-start-host").label.as_deref(), Some("Install"));
+            }
+            assert!(!shown(&rt, "updates-activity"), "{at}");
         }
 
         // A single computer can update without a fleet run. An error belongs to the same
@@ -1270,14 +1261,8 @@ fn host_progress_outside_a_run_moves_nothing() {
             settle(&mut rt);
             assert_still(&idle, &rt, &at);
             assert_apart(&rt, &at);
-            assert!(element(&rt, "updates-activity-view").focusable, "{at}");
-            rt.update(|_, tx| tx.focus("updates-activity-view", true));
-            settle(&mut rt);
-            rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
-            settle(&mut rt);
-            assert_eq!(rt.presented_focus_key(), Some("updates-activity-title"), "{at}");
             assert!(rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some(LONG_ERROR)
-                && !e.text_cut && e.visible == e.rect), "{at}");
+                && !e.text_cut), "{at}");
             rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 0.));
             settle(&mut rt);
         }
@@ -1292,7 +1277,7 @@ fn standalone_desktop_progress_and_retry_leave_the_page_in_place() {
         let mut rt = open(size, true, FULL_CONTROL_SCOPES);
         rt.update(|s, _| { offer_updates(&mut s.surfaces); finish_loads(&mut s.surfaces); });
         settle(&mut rt);
-        let before = ["client-updates-card", "updates-activity-row", "updates-host-card", "update-peer-h2", "updates-recovery-toggle"]
+        let before = ["client-updates-card", "updates-host-card", "update-peer-h2", "updates-recovery-toggle"]
             .map(|key| (key.to_owned(), element(&rt, key).rect)).to_vec();
         for (phase, expected) in [
             (ClientUpdatePhase::Downloading { offer: offer.clone(), progress: 42, stage: DownloadStage::Downloading }, "Update in progress"),
@@ -1302,8 +1287,7 @@ fn standalone_desktop_progress_and_retry_leave_the_page_in_place() {
             rt.update(|s, _| s.surfaces.client_update_phase = phase);
             settle(&mut rt);
             assert_still(&before, &rt, &format!("{expected} at {size:?}"));
-            assert_eq!(element(&rt, "updates-activity-status").text.as_deref(), Some(expected));
-            assert!(element(&rt, "updates-activity-view").focusable);
+            assert!(!shown(&rt, "updates-activity-view"));
         }
         assert!(element(&rt, "client-updates-retry-download").focusable);
         assert!(rt.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some(LONG_ERROR) && !e.text_cut));
@@ -1420,4 +1404,45 @@ fn a_project_identity_conflict_moves_nothing_and_returns_the_keyboard() {
             assert_still(&idle, &rt, &format!("{at}, answered"));
         }
     }); });
+}
+
+#[test]
+fn connected_computer_update_states() {
+    let mut rt = open((1140., 780.), true, FULL_CONTROL_SCOPES);
+    let mut camera = Camera::new(1140, 780);
+    rt.update(|s, _| {
+        let s = &mut s.surfaces;
+        offer_updates(s);
+        finish_loads(s);
+        s.client_update_env.app_version = "2.30.3".into();
+        s.client_update_phase = self_update::ClientUpdatePhase::Current { checked_at_ms: 0 };
+        s.fleet.peers.clear();
+        s.fleet.coordinates_local_host_override = Some(false);
+    });
+    for phase in ["available", "downloading", "prepared", "installing", "reconnecting", "completed"] {
+        rt.update(|s, _| {
+            let s = &mut s.surfaces;
+            let done = phase == "completed";
+            let mut view = json!({
+                "instanceId":"studio", "hostName":"hapomarchy", "backendVersion":"2.30.2", "appVersion":"2.30.2",
+                "channel":"latest", "installedChannel":"latest", "available":true, "staging":true, "latestChecked":true,
+                "sequence":if done {2280} else {2279}, "sourceCommit": if done {format!("c3eaae9{}", "a".repeat(33))} else {format!("ebd5b11{}", "a".repeat(33))}
+            });
+            if !done { view["latestOffer"] = json!({"version":"2.30.2", "sourceCommit":format!("c3eaae9{}", "a".repeat(33)), "sequence":2280}); }
+            if phase != "available" {
+                view["request"] = json!({"id":"r", "version":"2.30.2", "sourceCommit":format!("c3eaae9{}", "a".repeat(33)), "snapshotSequence":2280,
+                    "phase": match phase { "downloading" => "staging", "reconnecting" => "installing", other => other }});
+                if phase == "downloading" {
+                    view["request"]["detail"] = json!("downloading");
+                    view["request"]["progress"] = json!(64);
+                }
+            }
+            s.updates_data.as_mut().unwrap().host_update = read(view);
+            s.fleet.host_read_error = (phase == "reconnecting").then(|| "503".to_owned());
+        });
+        settle(&mut rt);
+        assert!(!shown(&rt, "updates-activity-view") && !shown(&rt, "updates-activity"));
+        assert_apart(&rt, phase);
+        camera.shoot(&mut rt, phase);
+    }
 }

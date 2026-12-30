@@ -5,11 +5,13 @@
 - Archive an idle plan from its expanded view. Completed and superseded requests no longer keep old plans above the composer.
 - Find a saved work plan from desktop search even when nothing is running. Tot automatically archives verified and cancelled steps on startup and as work finishes, keeping any steps needed for unfinished work, holds or approvals.
 - Desktop chat hides inactive work plans and refreshes the indicator while the panel is closed. Running work gets a subtle text shimmer in place of the status dot.
+- Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
+- The work area closes automatically when you close its last tab, including the last browser page.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
 - Edit and resend a copy of your instructions on desktop or iPhone without losing a draft.
-- Recover code from before or after a project or worker run in a separate checkout, leaving the bot’s folder and later edits intact.
+- Removed the code checkpoint picker from project and worker conversations on desktop and iPhone. You can ask Tot to review or undo changes in chat.
 - Check work and pending plan decisions, message Tot or a project, and start a saved routine from iPhone Shortcuts. Open reviews, terminals, routines and current work from the new Home Screen widget.
 - Respond to a running terminal from desktop or iPhone, including prompts and interrupts. Input follows the selected process and turns off while output is frozen.
 - Draft comments on either side of a pull request diff and post them together after checking the revision. A new push keeps your notes and blocks posting to outdated lines.

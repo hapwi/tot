@@ -51,7 +51,6 @@ struct WorkerThreadView: View {
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
     var onLatestRow: ((String?) -> Void)? = nil
     var onEditPrompt: ((String, [Photo]) -> Void)? = nil
-    @State private var showCheckpoints = false
     @State private var newReplies = UnreadReplyBoundary()
     private struct QueueState: Decodable, Sendable {
         struct Entry: Decodable, Identifiable, Sendable {
@@ -253,11 +252,6 @@ struct WorkerThreadView: View {
             if let ids { newReplies.observe(ids) }
         }
         .onChange(of: findRequest) { showingFind = true }
-        .sheet(isPresented: $showCheckpoints) {
-            if let host = store.connection?.instanceId {
-                RunCheckpoints(host: host, thread: worker.threadId)
-            }
-        }
         .sheet(isPresented: $showingFind) {
             ThreadMessageSearch(source: { .thread(rows) }, cursor: {
                 guard let before, before > 0 else { return nil }
@@ -520,14 +514,9 @@ struct WorkerThreadView: View {
             state.supportsExactControl == true &&
                 (state.status == "paused" || state.status == "running" || state.canSettle == true) ? state : nil
         }
-        let canRecover = store.connection?.fullControl == true && agent?.ownedByTot == true &&
-            worker.environmentId == store.personaEnvironment
-        if controls != nil || !issues.isEmpty || canRecover {
+        if controls != nil || !issues.isEmpty {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if canRecover {
-                        Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
-                    }
                     if let controls {
                         Group {
                             if controls.status == "paused" {
@@ -1266,7 +1255,6 @@ struct PhoneChannelView: View {
     let openTeam: (TotStore.PhoneChannel) -> Void
     @AppStorage private var text: String
     @State private var showKnowledge = false
-    @State private var showCheckpoints = false
     @State private var showContext = false
     @State private var findRequest = 0
     @State private var sentThreadId: String?
@@ -1367,9 +1355,6 @@ struct PhoneChannelView: View {
                         if reference != nil {
                             Button("Find in conversation", systemImage: "magnifyingglass") { findRequest += 1 }
                             Button("Context", systemImage: "chart.pie") { showContext = true }
-                            if canManageKnowledge {
-                                Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
-                            }
                         }
                         if canManageKnowledge {
                             Button("Project knowledge", systemImage: "book") { showKnowledge = true }
@@ -1429,9 +1414,6 @@ struct PhoneChannelView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .sheet(isPresented: $showContext) {
             if let reference { ContextReportSheet(worker: reference) }
-        }
-        .sheet(isPresented: $showCheckpoints) {
-            if let reference { RunCheckpoints(host: hostID, thread: reference.threadId) }
         }
         .sheet(isPresented: $showKnowledge) {
             if let projectID = channel.projectId {
