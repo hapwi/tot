@@ -226,7 +226,7 @@ fn task_target(host: Tx, task_id: str) -> TaskTarget needs { SQLite } fails { Db
     let stopped = scalar(host, "SELECT ?->>'stopped'", meta, "0")? == "1"
     let non_continue = scalar(host, "SELECT ?->>'non_continue'", meta, "0")? == "1"
     let has_deferred = scalar(host, "SELECT ?->>'has_deferred'", meta, "0")? == "1"
-    let bad_gate = scalar(host, "SELECT ?->>'bad_gate'", meta, "0")? == "1"
+    let bad_gate = scalar(host, "SELECT ?->>'bad_gate'", meta, "0")? == "1" || archived_gate(host,task_id)?
     let lifecycle_status = scalar(host, "SELECT coalesce(value->>'status','') FROM settings WHERE key=?",
         "task-lifecycle:$task_id", "")?
     let finished = task_accepted(host, task_id)? ||
@@ -234,7 +234,7 @@ fn task_target(host: Tx, task_id: str) -> TaskTarget needs { SQLite } fails { Db
     TaskTarget {
         valid: true,
         basis: digest(raw),
-        held: stopped || non_continue,
+        held: stopped || non_continue || bad_gate,
         resumable: !stopped && has_deferred && !bad_gate,
         finished
     }

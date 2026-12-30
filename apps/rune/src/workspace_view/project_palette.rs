@@ -27,6 +27,7 @@ enum Destination {
     Tool(String, String, ProjectSubView),
     Settings,
     Review,
+    SavedPlan,
     Tab(u64),
     AgentTerminals,
     ProjectChanges,
@@ -76,6 +77,7 @@ fn results(s: &State) -> Vec<ResultRow> {
     if !threads && (tools || !input.is_empty()) {
         for (key, title, destination) in [
             ("main", "Main chat", Destination::Chat(Page::Main)),
+            ("saved-plan", "Saved work plan", Destination::SavedPlan),
             ("review", "Review queue", Destination::Review),
             ("settings", "Settings", Destination::Settings),
         ] {
@@ -206,6 +208,14 @@ fn activate(s: &mut State, tx: &mut Tx, destination: Destination) {
             if s.can_chat && !s.page.is_worker() { tx.focus_when_shown("message", false); }
         }
         Destination::Review => s.open_review(),
+        Destination::SavedPlan => {
+            s.open(Page::Main);
+            s.show_flight_inspector = true;
+            crate::in_flight::refresh_on_open(s);
+            s.attention.show_saved_plan = true;
+            s.attention.plan_expanded = true;
+            tx.focus_when_shown("close-flight-inspector", tx.by_keys());
+        }
         Destination::AgentTerminals => s.toggle_agent_terminals(),
         Destination::ProjectChanges => s.open_project_changes(),
         Destination::Tab(id) => {

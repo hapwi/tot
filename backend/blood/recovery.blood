@@ -34,7 +34,7 @@ fn owner_id(tx: Tx, id: str) -> str needs { SQLite } fails { DbError, std.json.B
 fn held(tx: Tx, id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     if marked(tx, "stop:$id")? { return true }
     let root = owner_id(tx, id)?
-    if marked(tx, "stop:$root")? { return true }
+    if marked(tx, "stop:$root")? || archived_gate(tx,root)? { return true }
     let active_change = if marked(tx, "task-change:$id")? {
         if task_change_current(tx, id, root)? == "" { return true }
         true

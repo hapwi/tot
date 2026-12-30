@@ -1439,3 +1439,14 @@ fn worker_issue_links_follow_the_selected_thread() {
         assert!(find(&rt, key).is_none());
     }
 }
+
+#[test]
+fn saved_tasks_do_not_advertise_live_composer_activity() {
+    let mut s = unfinished_fixture();
+    s.page = Page::Main;
+    s.show_flight_inspector = false;
+    s.catalog.project_bots[0].workers.clear();
+    assert_eq!(super::main_flight_wait_label(&s), None);
+    s.catalog.project_bots[0].working = true;
+    assert_eq!(super::main_flight_wait_label(&s).as_deref(), Some("Work in flight"));
+}
