@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
+- The work area closes automatically when you close its last tab, including the last browser page.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
