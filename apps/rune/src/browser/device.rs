@@ -158,6 +158,11 @@ impl Browser {
     pub fn poll_device_browser(&mut self, window_visible: bool) -> bool {
         let mut changed = false;
         let now = Instant::now();
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if self.chromium_pointer.is_some_and(|(id, _, end)| now >= end || self.tab().is_none_or(|t| t.id != id || !t.bot_controlled())) {
+            self.chromium_pointer = None;
+            changed = true;
+        }
         // A Chromium dialog can suspend the renderer before an action replies.
         // Revoke that action immediately so it cannot resume after takeover.
         for i in (0..self.device.pending.len()).rev() {
@@ -210,10 +215,15 @@ impl Browser {
 
     pub(crate) fn device_wake(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.device.pending.iter().map(|p| {
+        let next = self.device.pending.iter().map(|p| {
             let next = p.wait.as_ref().and_then(|w| w.next).unwrap_or(p.deadline);
             next.min(p.deadline).saturating_duration_since(now)
-        }).chain(self.device.recording.as_ref().map(|r| r.wake(now))).min()
+        }).chain(self.device.recording.as_ref().map(|r| r.wake(now))).min();
+        // One deadline for the last visible point. Background actions never
+        // start a cursor timer or clear a later action's pointer.
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        let next = next.into_iter().chain(self.chromium_pointer.map(|(_, _, end)| end.saturating_duration_since(now))).min();
+        next
     }
 
     pub(super) fn device_command(&mut self, session: &Session, message: &Value, window_visible: bool) -> bool {
@@ -325,7 +335,7 @@ impl Browser {
             let tabs: Vec<_> = self.tabs.iter().enumerate().filter(|(_, tab)| tab.shareable())
                 .map(|(i, tab)| json!({
                     "localTabId": tab.local_id.to_string(), "url": page_url(tab),
-                    "selected": self.active == i, "binding": tab.binding.as_ref().map(|b| &b.key),
+                    "selected": window_visible && self.route_visible && self.active == i, "binding": tab.binding.as_ref().map(|b| &b.key),
                 })).collect();
             return (json!({ "tabs": tabs, "ownedTabCleanup": true }), false);
         }
@@ -524,7 +534,7 @@ impl Browser {
                     tab.loading = true;
                     tab.title.clear();
                     tab.error = None;
-                    if self.active == index { self.sync_address(); }
+                    if self.active == index && self.address_edit.is_none() { self.sync_address(); }
                     self.send(Cmd::DeviceNavigate { id, url: Some(url), guard });
                 }
                 (None, Some(Value::Bool(true))) if !args.contains_key("url") => {

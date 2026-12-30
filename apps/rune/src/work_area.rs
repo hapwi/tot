@@ -365,6 +365,10 @@ pub struct WorkAreaState {
     host: Host,
     wake: Option<rune::Waker>,
     pub tabs: Vec<WorkTab>,
+    // Only an explicit drag overrides the shared creation order. Browser and
+    // tool IDs use the same sequence, and new tabs always append.
+    pub(crate) strip_order: std::collections::HashMap<u64, usize>,
+    pub(crate) strip_drop: Option<(u64, bool)>,
     closed: std::collections::VecDeque<(std::time::Instant, reopen::Location)>,
     pub(crate) recent_context: std::collections::VecDeque<Box<crate::work_area_context::ContextTab>>,
     pub(crate) inset_pulls: Option<WorkTab>,
@@ -615,7 +619,7 @@ impl MiniChat {
     }
 }
 
-/// A stop on the shared strip, in creation order. The browser slot is private routing state.
+/// A stop on the shared strip. The browser slot is private routing state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
     Tab(usize),
@@ -632,7 +636,7 @@ pub(crate) fn stops(wa: &WorkAreaState, browser: &crate::browser::Browser) -> Ve
             out.push((tab.id, Stop::Tab(i)));
         }
     }
-    out.sort_unstable_by_key(|(id, _)| *id);
+    out.sort_unstable_by_key(|(id, _)| (wa.strip_order.get(id).copied().unwrap_or(usize::MAX), *id));
     out.into_iter().map(|(_, stop)| stop).collect()
 }
 
@@ -655,14 +659,34 @@ pub fn cycle(wa: &mut WorkAreaState, browser: &mut crate::browser::Browser, forw
         (Some(h), true) => (h + 1) % all.len(),
         (Some(h), false) => (h + all.len() - 1) % all.len(),
     };
-    match all[next] {
+    select_stop(wa, browser, all[next]);
+    true
+}
+
+fn select_stop(wa: &mut WorkAreaState, browser: &mut crate::browser::Browser, stop: Stop) {
+    match stop {
         Stop::Tab(i) => wa.select_tab(i),
         Stop::Page(i, p) => {
             browser.select(p);
             wa.select_tab(i);
         }
     }
-    true
+}
+
+pub(crate) fn strip_digit(ev: &KeyEvent) -> Option<usize> {
+    match ev.key {
+        Key::Command(c @ '1'..='9') if !ev.mods.shift && !ev.mods.alt => Some((c as u8 - b'1') as usize),
+        _ => None,
+    }
+}
+
+pub(crate) fn page_cycle(ev: &KeyEvent) -> Option<bool> {
+    if !ev.mods.ctrl || ev.mods.shift || ev.mods.alt || ev.mods.logo { return None; }
+    match ev.key {
+        Key::PageUp => Some(false),
+        Key::PageDown => Some(true),
+        _ => None,
+    }
 }
 
 /// The selected stop's rendered key, used to reveal it in a crowded tab strip.
@@ -679,6 +703,18 @@ pub fn active_strip_key(wa: &WorkAreaState, browser: &crate::browser::Browser) -
 /// ⌘M / Ctrl+M toggles the mini chat, ⌘⇧B / Ctrl+Shift+B expands or restores the split,
 /// Ctrl+Tab cycles the whole strip, and ⌘W under a picker closes the browser beneath it.
 pub fn on_key(wa: &mut WorkAreaState, browser: &mut crate::browser::Browser, ev: &KeyEvent) -> bool {
+    if wa.picker.is_none() {
+        if let Some(forward) = page_cycle(ev) {
+            return cycle(wa, browser, forward);
+        }
+        if let Some(index) = strip_digit(ev) {
+            let all = stops(wa, browser);
+            if let Some(&stop) = if index == 8 { all.last() } else { all.get(index) } {
+                select_stop(wa, browser, stop);
+            }
+            return !all.is_empty();
+        }
+    }
     if ev.is_command('t') && ev.mods.shift && !ev.mods.alt {
         wa.reopen_closed(browser.reopen_after(wa.last_closed()));
         return true;
@@ -731,6 +767,8 @@ impl WorkAreaState {
             host,
             wake: None,
             tabs: vec![],
+            strip_order: Default::default(),
+            strip_drop: None,
             closed: Default::default(),
             recent_context: Default::default(),
             inset_pulls: None,

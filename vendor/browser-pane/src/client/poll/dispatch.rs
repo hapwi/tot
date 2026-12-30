@@ -186,7 +186,7 @@ impl BrowserHost {
                 for snap in tabs {
                     self.upsert_tab(snap);
                 }
-                if self.focused_tab.is_none() {
+                if self.auto_focus && self.focused_tab.is_none() {
                     self.focused_tab = self.tabs.last().map(|t| t.id);
                 }
                 changed = true;
@@ -219,7 +219,7 @@ impl BrowserHost {
                     self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab_id);
                     self.extensions.filter_gate.cancel_tab(tab_id);
                     if self.focused_tab == Some(tab_id) {
-                        self.focused_tab = self.tabs.last().map(|t| t.id);
+                        self.focused_tab = self.tabs.last().filter(|_| self.auto_focus).map(|t| t.id);
                     }
                     changed = true;
                     matches!(

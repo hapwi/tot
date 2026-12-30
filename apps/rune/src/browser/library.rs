@@ -5,6 +5,30 @@ const RECENT_LIMIT: usize = 8;
 const FAVORITE_LIMIT: usize = 64;
 pub(super) const SITE_LIMIT: usize = 64;
 
+/// Only offer ordinary web locations for automatic suggestions and reopening.
+/// Query names are decoded before checking them. Opaque fragments, redirects
+/// and sign-in responses may carry credentials even on otherwise public sites.
+pub(super) fn revisitable(input: &str) -> bool {
+    if input.len() > 8192 { return false; }
+    let Ok(url) = reqwest::Url::parse(input) else { return false; };
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some()
+        || url.host_str().is_none_or(|host| host.trim_end_matches('.') == "accounts.google.com")
+        || url.path().to_ascii_lowercase().split('/').any(|part| matches!(part,
+            "office.html" | "login" | "signin" | "sign-in" | "oauth" | "oauth2" | "authorize" | "callback" | "auth"))
+    {
+        return false;
+    }
+    if let Some(fragment) = url.fragment().filter(|s| !s.is_empty()) {
+        // Code locations are common in project work. Never remember arbitrary hashes.
+        let line = |s: &str| s.strip_prefix('L').is_some_and(|n| n.parse::<u32>().is_ok());
+        if !fragment.split_once('-').map_or_else(|| line(fragment), |(a, b)| line(a) && line(b)) {
+            return false;
+        }
+    }
+    url.query_pairs().all(|(key, _)| matches!(key.as_ref(),
+        "q" | "query" | "search" | "page" | "start" | "offset" | "limit" | "sort" | "order" | "hl" | "lang"))
+}
+
 pub(super) fn site_host(input: &str) -> Option<String> {
     let url = reqwest::Url::parse(input).ok()?;
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {

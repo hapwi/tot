@@ -88,7 +88,7 @@ pub(super) async fn upload(tab: &Tab, url: &str, ctx: ToolContext, mut args: Val
         return Ok(json!({"cancelled":true}));
     };
     let current = || *tab.url.lock().unwrap() == url && super::super::bot_input(tab.id)
-        && tab.guard.lock().unwrap().as_ref().is_some_and(DeviceCommandGuard::live);
+        && tab.guard.lock().unwrap().as_deref().is_some_and(DeviceCommandGuard::live);
     if !current() { bail!("The page or browser control changed"); }
     let files = tokio::task::spawn_blocking(move || read_chosen(&requested, &chosen)).await??;
     if !current() { bail!("The page or browser control changed"); }

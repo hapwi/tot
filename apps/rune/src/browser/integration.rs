@@ -37,6 +37,14 @@ fn tick(rt: &mut Surface) {
 
 fn wait(rt: &mut Surface, what: &str, condition: impl Fn(&Surface) -> bool) {
     let start = Instant::now();
+    // An empty profile downloads and verifies the engine before its first page.
+    let timeout = if rt.state.opened.is_empty() {
+        90
+    } else if matches!(what, "review" | "installed action" | "NotAllowedError") {
+        45
+    } else {
+        12
+    };
     loop {
         tick(rt);
         let b = &rt.state;
@@ -50,12 +58,7 @@ fn wait(rt: &mut Surface, what: &str, condition: impl Fn(&Surface) -> bool) {
             break;
         }
         assert!(
-            start.elapsed()
-                < Duration::from_secs(if matches!(what, "review" | "installed action" | "NotAllowedError") {
-                    45
-                } else {
-                    12
-                }),
+            start.elapsed() < Duration::from_secs(timeout),
             "{what}: {:?} {:?} {:?}",
             b.tab().map(|t| (&t.title, t.loading, &t.error)),
             b.notice,
@@ -296,6 +299,7 @@ fn sites() -> String {
                 let mut extra = String::new();
                 let body = match path {
                     "/" => format!(r#"<title>Ready</title>
+                        <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOw7fxFEmIY1TCqYfhqAABuM8AQ8lXkcgAAAABJRU5ErkJggg==">
                         <a href="/start" style="display:block;height:55px">Sign in</a>
                         <button style="width:240px;height:55px" onclick="window.open('/start','provider')">Open sign-in</button>
                         <p>Apricot apricot apricot</p>
@@ -364,11 +368,23 @@ fn sites() -> String {
                         <button id="change" onclick="document.body.style.background='purple';setTimeout(()=>document.querySelector('p').textContent='Updated page',200)">Change</button>
                         <button id="ask" onclick="document.title=prompt('Fixture detail','secret')??'Dismissed'">Ask</button>
                         <p>Initial page</p>"#.into(),
+                    "/editor" => {
+                        extra = "Set-Cookie: fixture=ok; HttpOnly; Path=/; SameSite=Lax\r\n".into();
+                        r#"<title>Editor</title>
+                            <input id="draft" style="width:300px;height:56px" oninput="document.title=this.value">
+                            <script>window.blurs = 0; window.onblur = () => window.blurs++;</script>"#.into()
+                    }
+                    // Only a tab in the same local browser session sees results.
+                    "/search?q=first" | "/search?q=second" if session => format!(
+                        r#"<title>Results</title><h1>Result for {}</h1>
+                           <input id="task" oninput="document.title=this.value">"#,
+                        path.strip_prefix("/search?q=").unwrap()),
                     "/agent" => r#"<title>Agent fixture</title>
                         <button id="background" onclick="document.title='Worked in background'">Background</button>
                         <button id="question" onclick="document.title=confirm('Fixture detail')?'Approved':'Declined'">Ask</button>
                         <button id="finish" onclick="document.title='Finished'">Finish</button>
                         <button id="key" onclick="checkKey()">Passkey</button>
+                        <input id="task" oninput="document.title=this.value">
                         <script>
                         async function checkKey() {
                           try {
@@ -405,7 +421,12 @@ fn ready(rt: &mut Surface, title: &str) {
 fn point(rt: &mut Surface, x: f32, y: f32) {
     // CEF can publish the title before the first frame of the new document.
     let start = Instant::now();
-    wait(rt, "layout", |_| start.elapsed() > Duration::from_millis(220));
+    wait(rt, "layout", |rt| {
+        let Some([_, _, w, h]) = rect(rt, "browser-viewport") else { return false; };
+        start.elapsed() > Duration::from_millis(220)
+            && rt.state.engine.as_ref().and_then(|e| e.chromium_surface(rt.state.tab()?.id))
+                .and_then(|s| s.latest()).is_some_and(|f| f.size == [w.round() as u32, h.round() as u32])
+    });
     let [left, top, ..] = rect(rt, "browser-viewport").unwrap();
     press(rt, left + x, top + y);
 }
@@ -548,6 +569,25 @@ fn browser_controls_workflow() {
     rt.use_clipboard(&clipboard);
     ready(&mut rt, "Ready");
     settle(&mut rt);
+    wait(&mut rt, "site icon", |rt| rt.state.tab().unwrap().favicon.is_some());
+    let viewport = rect(&rt, "browser-viewport").unwrap();
+    click(&mut rt, ADDRESS_KEY);
+    rt.paste("127.0.");
+    wait(&mut rt, "address suggestion", |rt| rect(rt, "browser-suggestion-0").is_some());
+    assert_eq!(rect(&rt, "browser-viewport"), Some(viewport));
+    capture(&mut rt, "suggestions");
+    rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+    tick(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("browser-viewport"));
+    assert_eq!(rt.state.address.text, format!("{site}/"));
+    let [x, y, ..] = viewport;
+    let mods = rune::Mods { cmd: true, ctrl: cfg!(target_os = "linux"), ..Default::default() };
+    rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x + 60., y + 30.).mods(mods).notch(true));
+    tick(&mut rt);
+    assert_eq!(rt.state.tab().unwrap().zoom, controls::DEFAULT_ZOOM + 1);
+    rt.magnify_event(rune::MagnifyEvent::new(-0.2).at(x + 60., y + 30.));
+    tick(&mut rt);
+    assert_eq!(rt.state.tab().unwrap().zoom, controls::DEFAULT_ZOOM);
     right_click(&mut rt, 55., 24.);
     capture(&mut rt, "link");
     click(&mut rt, "browser-context-open-link");
@@ -577,6 +617,156 @@ fn browser_controls_workflow() {
     ready(&mut rt, "Ready");
     click(&mut rt, "browser-forward");
     ready(&mut rt, "Provider");
+    let [x, y, ..] = rect(&rt, "browser-viewport").unwrap();
+    rt.button_down(x + 40., y + 30., rune::PointerButton::Back);
+    rt.button_up(x + 40., y + 30., rune::PointerButton::Back);
+    ready(&mut rt, "Ready");
+    rt.button_down(x + 40., y + 30., rune::PointerButton::Forward);
+    rt.button_up(x + 40., y + 30., rune::PointerButton::Forward);
+    ready(&mut rt, "Provider");
+    #[cfg(target_os = "linux")]
+    {
+        let mods = rune::Mods { alt: true, ..Default::default() };
+        rt.key(KeyEvent { key: Key::Left, mods });
+        ready(&mut rt, "Ready");
+        rt.key(KeyEvent { key: Key::Right, mods });
+        ready(&mut rt, "Provider");
+    }
+    rt.state.send(Cmd::Shutdown);
+}
+
+#[test]
+#[ignore = "real Tot Browse action while the chat composer owns focus"]
+fn browser_hidden_tabs_workflow() {
+    use serde_json::{Value, json};
+    let root = crate::development_directory().expect("provide a fresh TOT_RUNE_DEV_DIR");
+    assert!(root.read_dir().unwrap().next().is_none());
+    let mut rt = crate::work_area_tests::app(1400.);
+    rt.state.browser.engine = Some(crate::browser_engine::chromium::Engine::test_surface());
+    rt.state.browser.apply_blocker(None);
+    rt.poll = Some(crate::poll);
+    rt.update(|_, tx| tx.focus("message", false));
+    rt.frame(0.);
+    rt.paste("draft");
+    let (session, outgoing) = device_channel::Session::fixture();
+    let site = sites();
+    rt.state.browser.device_command(&session, &json!({
+        "type":"open", "threadId":"thread", "tabId":"work", "url":format!("{site}/agent")
+    }), true);
+    let attached: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+    let tick = |rt: &mut Runtime<crate::State>, deadline: Instant| {
+        rt.frame(1. / 60.);
+        rt.state.browser.present_drawn_frame(1.);
+        assert!(!rt.state.work_area && !rt.state.browser.route_visible && rt.state.browser.shown.get().is_none());
+        assert_eq!(rt.presented_focus_key(), Some("message"));
+        assert!(Instant::now() < deadline, "hidden tab timed out");
+        std::thread::sleep(Duration::from_millis(8));
+    };
+    let cold = Instant::now() + Duration::from_secs(90);
+    while !rt.state.browser.tab().is_some_and(|t| t.title == "Agent fixture" && t.committed && !t.loading) {
+        tick(&mut rt, cold);
+    }
+    rt.state.browser.device_command(&session, &json!({
+        "type":"manage-tabs", "operation":"list", "requestId":"list"
+    }), true);
+    let list: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+    assert_eq!(list["result"]["tabs"][0]["selected"], false);
+    rt.state.browser.device_command(&session, &json!({
+        "type":"manage-tabs", "operation":"action", "action":"type", "requestId":"type",
+        "binding":{"threadId":"thread","tabId":"work"}, "localTabId":attached["localTabId"],
+        "input":{"selector":"#task","text":"background","clear":true}
+    }), true);
+    rt.paste(" intact");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let reply: Value = loop {
+        tick(&mut rt, deadline);
+        if let Ok(raw) = outgoing.try_recv() { break serde_json::from_str(&raw).unwrap(); }
+    };
+    assert_eq!(reply["result"]["status"], "acted", "{reply}");
+    while rt.state.browser.tab().unwrap().title != "background" { tick(&mut rt, deadline); }
+    rt.state.browser.device_command(&session, &json!({"type":"close","threadId":"thread","tabId":"work"}), true);
+    tick(&mut rt, deadline);
+    assert!(rt.state.browser.tabs.is_empty());
+    assert_eq!(rt.state.editor.text, "draft intact");
+    rt.state.browser.send(Cmd::Shutdown);
+}
+
+#[test]
+#[ignore = "real concurrent Tot Browse input with a focused foreground editor"]
+fn browser_background_tabs_workflow() {
+    use serde_json::{Value, json};
+    let site = sites();
+    let mut rt = surface(&format!("{site}/editor"));
+    ready(&mut rt, "Editor");
+    point(&mut rt, 50., 30.);
+    let type_key = |rt: &mut Surface, text: &str| {
+        rt.key(KeyEvent { key: Key::Text(text.into()), mods: Default::default() });
+    };
+    type_key(&mut rt, "a");
+    ready(&mut rt, "a");
+    assert_eq!(evaluate(&mut rt, "window.blurs=0; document.hasFocus()"), true);
+    let foreground = rt.state.tab().unwrap().id;
+    let (session, outgoing) = device_channel::Session::fixture();
+    let mut bindings = vec![];
+    for name in ["first", "second"] {
+        let key = json!({"threadId":name, "tabId":"work"});
+        rt.state.device_command(&session, &json!({
+            "type":"open", "threadId":name, "tabId":"work", "url":format!("{site}/search?q={name}")
+        }), true);
+        let attached: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(attached["type"], "attached");
+        bindings.push((key, attached["localTabId"].clone()));
+    }
+    wait(&mut rt, "both local searches", |rt| rt.state.tabs.len() == 3 &&
+        rt.state.tabs[1..].iter().all(|t| t.title == "Results" && t.committed && !t.loading));
+    for action in ["snapshot", "type"] {
+        for (key, id) in &bindings {
+            let input = if action == "snapshot" { json!({}) }
+                else { json!({"selector":"#task","text":key["threadId"],"clear":true}) };
+            rt.state.device_command(&session, &json!({
+                "type":"manage-tabs", "operation":"action", "action":action, "input":input,
+                "requestId":key["threadId"], "binding":key, "localTabId":id
+            }), true);
+        }
+        if action == "type" { type_key(&mut rt, "b"); }
+        let mut replies = HashSet::new();
+        let start = Instant::now();
+        while replies.len() < 2 {
+            tick(&mut rt);
+            assert_eq!(rt.state.tab().unwrap().id, foreground);
+            assert_eq!(rt.presented_focus_key(), Some("browser-viewport"));
+            assert!(!rt.state.take_device_reveal());
+            for raw in outgoing.try_iter() {
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(reply["result"]["status"], "acted", "{reply}");
+                assert!(reply["result"]["data"]["browserError"].is_null(), "{reply}");
+                let name = reply["requestId"].as_str().unwrap();
+                if action == "snapshot" {
+                    let data = &reply["result"]["data"];
+                    assert_eq!(data["automation"], "tot-browse");
+                    assert!(data["accessibilityTree"].as_str().unwrap().contains(&format!("Result for {name}")));
+                }
+                replies.insert(name.to_owned());
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "missing {action} replies");
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        eprintln!("Two concurrent {action} replies in {:?}", start.elapsed());
+    }
+    wait(&mut rt, "separate input targets", |rt| rt.state.tabs[1].title == "first" && rt.state.tabs[2].title == "second");
+    assert_eq!(evaluate(&mut rt, "[document.hasFocus(),document.activeElement.value,window.blurs]"), json!([true,"ab",0]));
+    assert!(rt.state.library.recent.iter().all(|p| !p.url.contains("/search?")));
+    click(&mut rt, ADDRESS_KEY);
+    rt.paste("still typing");
+    tick(&mut rt);
+    for (key, _) in bindings {
+        rt.state.device_command(&session, &json!({"type":"close","threadId":key["threadId"],"tabId":"work"}), true);
+    }
+    tick(&mut rt);
+    assert_eq!(rt.state.tabs.len(), 1);
+    assert!(!rt.state.has_closed_page());
+    assert_eq!(rt.presented_focus_key(), Some(ADDRESS_KEY));
+    assert_eq!(rt.state.address.text, "still typing");
     rt.state.send(Cmd::Shutdown);
 }
 

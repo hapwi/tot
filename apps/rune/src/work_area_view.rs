@@ -279,27 +279,28 @@ fn strip_tab<S: 'static>(
     key: String,
     title: &str,
     glyph: &'static Icon,
-    project: Option<&browser::LivePage>,
+    identity: Option<El>,
     selected: bool,
     busy: bool,
     agent: bool,
     max_w: f32,
     height: f32,
     c: &ThemeColors,
-    select: impl Fn(&mut S) + 'static,
-    close: impl Fn(&mut S) + 'static,
+    select: impl Fn(&mut S, &mut rune::Tx) + 'static,
+    close: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
     let fg = if selected { c.text } else { c.secondary };
     let accessible = if agent { format!("{title}, agent controlled") } else { title.to_owned() };
     let marker = if agent {
         icon(&AGENT_TAB, 16.).key(format!("{key}-agent")).color(browser::agent_blue(c))
-    } else if let Some(page) = project {
-        crate::workspace_view::identity_mark(&page.title, page.image.as_ref(), None, 15., c)
+    } else if let Some(identity) = identity {
+        identity
     } else {
         icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted })
     };
     let close = std::rc::Rc::new(close);
     let close_from_key = close.clone();
+    let middle_close = close.clone();
     let pill = row()
         .key(&key)
         .min_w(0.)
@@ -318,12 +319,13 @@ fn strip_tab<S: 'static>(
         .focusable(true)
         .no_window_drag()
         .focus_ring(1., 0., c.secondary)
-        .on_press(select)
-        .on_key(move |s: &mut S, ev, _| {
+        .on_press_tx(select)
+        .on_middle_press(move |s: &mut S, tx| middle_close(s, tx))
+        .on_key(move |s: &mut S, ev, tx| {
             if ev.key != rune::Key::Delete {
                 return false;
             }
-            close_from_key(s);
+            close_from_key(s, tx);
             true
         })
         .child(el().size(16., 16.).center().child(marker))
@@ -337,7 +339,8 @@ fn strip_tab<S: 'static>(
                 .label("Close tab")
                 .cursor(Cursor::Pointer)
                 .hover_fill(c.well_hover)
-                .on_press(move |s: &mut S| close(s))
+                .preserve_focus_on_press(true)
+                .on_press_tx(move |s: &mut S, tx| close(s, tx))
                 .child(icon(&icons::CLEAR, 10.).color(c.muted)),
         );
     if selected {
@@ -404,7 +407,10 @@ struct TabPlacement {
     chrome: bool,
 }
 
-/// One chronological strip for both pages and tools, with a dedicated trailing browser add button.
+#[derive(Clone, Copy)]
+struct DraggedTab(u64);
+
+/// One shared strip for both pages and tools, with a dedicated trailing browser add button.
 fn top_tab_bar<S: 'static>(
     wa: &WorkAreaState,
     b: &browser::Browser,
@@ -424,40 +430,91 @@ fn top_tab_bar<S: 'static>(
     let live = live_pages(wa, project_marks);
     let tab_count = stops.len();
     let tab_w = strip_tab_max_w(tab_count, narrow);
+    let ids: std::rc::Rc<[u64]> = stops.iter().map(|stop| match *stop {
+        super::work_area::Stop::Page(_, p) => b.tabs[p].id,
+        super::work_area::Stop::Tab(i) => wa.tabs[i].id,
+    }).collect();
+    let movable = |pill: El, id: u64, title: &str| {
+        let ids = ids.clone();
+        let pill = pill.drag_payload(DraggedTab(id)).drag_preview_label(title)
+            .accepts_payload(move |_: &S, payload| payload.downcast_ref::<DraggedTab>().is_some_and(|tab| tab.0 != id))
+            .on_payload_hover(move |s: &mut S, hover, tx| {
+                let drop = hover.point().map(|point| (id, point.x >= point.w / 2.));
+                let wa = get_mut(s);
+                if wa.strip_drop == drop { tx.live_only(); } else { wa.strip_drop = drop; }
+            })
+            .on_payload_drop_as(move |s: &mut S, source: &DraggedTab, point, tx| {
+                let mut order = ids.to_vec();
+                let Some(from) = order.iter().position(|&item| item == source.0) else { return; };
+                order.remove(from);
+                let Some(to) = order.iter().position(|&item| item == id) else { return; };
+                order.insert(to + usize::from(point.x >= point.w / 2.), source.0);
+                let ranks: std::collections::HashMap<_, _> = order.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+                // Keep the active document and its engine binding while making
+                // next-page selection on close follow the new visual order.
+                let browser = get_browser_mut(s);
+                if let Some(active) = browser.tabs.get(browser.active).map(|tab| tab.id) {
+                    browser.tabs.sort_by_key(|tab| ranks.get(&tab.id).copied().unwrap_or(usize::MAX));
+                    browser.active = browser.tabs.iter().position(|tab| tab.id == active).unwrap();
+                }
+                get_mut(s).strip_order = ranks;
+                tx.instant();
+            })
+            .on_payload_drag_end(move |s: &mut S, _, _| get_mut(s).strip_drop = None);
+        if let Some((_, after)) = wa.strip_drop.filter(|(target, _)| *target == id) {
+            let (left, right) = if after { (None, Some(0.)) } else { (Some(0.), None) };
+            pill.child(el().pin(left, Some(2.), right, Some(2.)).w(2.).radius(1.).fill(c.action).inert())
+        } else { pill }
+    };
     for stop in stops {
         match stop {
             super::work_area::Stop::Page(i, p) => {
                 let (pages, active) = b.pages();
                 if let Some(page) = pages.get(p) {
-                    strip = strip.child(strip_tab(
+                    let id = page.id;
+                    let identity = live.iter().find(|item| item.project.is_some() && page.url.strip_prefix(item.url.trim_end_matches('/'))
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with(['/', '?', '#'])))
+                        .map(|item| crate::workspace_view::identity_mark(&item.title, item.image.as_ref(), None, 15., c))
+                        .or_else(|| page.favicon.as_ref().filter(|_| !page.loading).map(|pixels| {
+                            el().size(15., 15.).pixels_fit(pixels, rune::SurfaceFit::Fit)
+                        }));
+                    let pill = strip_tab(
                         format!("work-area-page-{}", page.id),
                         &if b.recording_tab(page.id) { format!("● Recording · {}", page.label()) }
                         else if b.office_tab == Some(page.id) { page.title.rsplit_once(" · ").map(|(name,_)| name.to_owned()).unwrap_or_else(|| "Document".into()) } else { page.label() },
                         &browser::GLOBE,
-                        live.iter().find(|item| item.project.is_some() && page.url.strip_prefix(item.url.trim_end_matches('/'))
-                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['/', '?', '#']))),
+                        identity,
                         wa.active == Some(i) && wa.picker.is_none() && p == active,
                         page.loading && !page.blank(),
                         page.bot_controlled(),
                         tab_w,
                         pill_height,
                         c,
-                        move |s: &mut S| {
-                            get_browser_mut(s).select(p);
+                        move |s: &mut S, tx| {
+                            let browser = get_browser_mut(s);
+                            let Some(index) = browser.tabs.iter().position(|t| t.id == id) else { return; };
+                            browser.select(index);
+                            browser.focus_selected_page(tx);
                             get_mut(s).show_browser();
                         },
-                        move |s: &mut S| {
+                        move |s: &mut S, tx| {
+                            let visible = get_mut(s).is_browser_visible();
                             let browser = get_browser_mut(s);
-                            browser.close_tab(p);
+                            let Some(index) = browser.tabs.iter().position(|t| t.id == id) else { return; };
+                            let selected = visible && browser.active == index;
+                            browser.close_tab(index);
                             if browser.pages().0.is_empty() {
                                 browser::take_emptied();
                                 let wa = get_mut(s);
                                 if let Some(slot) = wa.browser_slot() {
                                     wa.close_tab(slot);
                                 }
+                            } else if selected {
+                                browser.focus_selected_page(tx);
                             }
                         },
-                    ));
+                    );
+                    strip = strip.child(movable(pill, page.id, &page.label()));
                 }
             }
             super::work_area::Stop::Tab(i) => {
@@ -470,12 +527,13 @@ fn top_tab_bar<S: 'static>(
                     WorkTabKind::Simulator(_) => &ICON_PHONE,
                     WorkTabKind::Browser => continue,
                 };
-                strip = strip.child(strip_tab(
+                let pill = strip_tab(
                     format!("work-area-tab-{}", tab.id), &tab.title(), glyph, None,
                     wa.active == Some(i) && wa.picker.is_none(), false, false, tab_w, pill_height, c,
-                    move |s: &mut S| get_mut(s).select_tab(i),
-                    move |s: &mut S| get_mut(s).close_tab(i),
-                ));
+                    move |s: &mut S, _| get_mut(s).select_tab(i),
+                    move |s: &mut S, _| get_mut(s).close_tab(i),
+                );
+                strip = strip.child(movable(pill, tab.id, &tab.title()));
             }
         }
     }

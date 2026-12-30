@@ -11,6 +11,9 @@
 - Desktop chat hides inactive work plans and refreshes the indicator while the panel is closed. Running work gets a subtle text shimmer in place of the status dot.
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
 - The work area closes automatically when you close its last tab, including the last browser page.
+- Tot can search and work in multiple background tabs while you type in chat, edit an address or use another page. Pages used only by agents stay out of Recent and the list of closed tabs.
+- The Work browser suggests matching favorites and recent pages as you type. Use the arrow keys to choose a result, Alt+Enter to open it in another tab, and Escape to restore the address.
+- Recognize sites by their icons, drag Work tabs into order, middle-click to close, and switch with Ctrl+1 through Ctrl+9 (⌘ on Mac). Use mouse back and forward buttons, pinch to zoom, and reopen searches even after closing the last tab.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.

@@ -2353,6 +2353,12 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         workspace_view::chat_find::open(s, tx);
         return true;
     }
+    // Closing the last page collapses the Work area. Reopen still works from chat.
+    if !s.embedded && !s.work_area && ev.is_command('t') && ev.mods.shift && !ev.mods.alt
+        && (s.browser.has_closed_page() || s.work_area_state.last_closed().is_some())
+    {
+        s.open_work_area();
+    }
     if s.work_area && !(ev.is_command('m') && s.narrow.get())
         && work_area::on_key(&mut s.work_area_state, &mut s.browser, ev)
     {
@@ -2360,8 +2366,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
         } else if ev.is_command('m') {
             tx.focus_when_shown(if s.work_area_state.mini_chat.open { "message" } else { "work-area-mini-chat-toggle" }, false);
-        } else if (ev.key == Key::Tab || ev.is_command('t')) && let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
+        } else if (ev.key == Key::Tab || ev.is_command('t') || work_area::strip_digit(ev).is_some() || work_area::page_cycle(ev).is_some())
+            && let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
             tx.scroll_into_view_in("work-area-strip", key);
+            if s.work_area_state.is_browser_visible() { s.browser.focus_selected_page(tx); }
         }
         return true;
     }
@@ -2943,6 +2951,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 if let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
                     tx.scroll_into_view_in("work-area-strip", key);
                 }
+                if s.work_area_state.is_browser_visible() { s.browser.focus_selected_page(tx); }
             }
     }
     #[cfg(not(target_os = "ios"))]
