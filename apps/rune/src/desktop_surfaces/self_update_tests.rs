@@ -3680,6 +3680,76 @@ fn fleet_latest_settings_review_includes_same_version_host_and_linked_snapshot()
 }
 
 #[test]
+fn host_update_button_prepares_then_commits_and_verifies_latest_without_a_dialog() {
+    let scratch = ScratchDir::new("host-update-button");
+    let view = |phase: &str| {
+        let done = phase == "completed";
+        let mut data = json!({
+            "instanceId":"studio", "backendVersion":"2.30.2", "appVersion":"2.30.2",
+            "channel":"latest", "installedChannel":"latest", "available":true, "staging":true,
+            "latestChecked": !done, "sequence": if done { 2111 } else { 2100 },
+            "sourceCommit": "a".repeat(40), "backendSourceCommit": "a".repeat(40)
+        });
+        if !done {
+            data["latestOffer"] = json!({"version":"2.30.2", "sourceCommit":"a".repeat(40), "sequence":2111});
+        }
+        if !phase.is_empty() {
+            data["request"] = json!({"id":"receipt", "phase":phase, "version":"2.30.2",
+                "sourceCommit":"a".repeat(40), "snapshotSequence":2111});
+        }
+        data
+    };
+    let committed = std::sync::atomic::AtomicBool::new(false);
+    let (origin, requests) = spawn_fleet_http_server(move |req| {
+        let headers = vec![("x-tot-instance".into(), "studio".into())];
+        if req.path == "/api/host-app-update-stage" {
+            let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+            if body["action"] == "commit" {
+                assert_eq!(body["requestId"], "receipt");
+                committed.store(true, Ordering::SeqCst);
+                return (502, "Bad Gateway", headers, b"{}".to_vec());
+            }
+            assert_eq!(body["action"], "prepare");
+        } else if req.path != "/api/host-app-update" {
+            return (200, "OK", headers, b"[]".to_vec());
+        }
+        let phase = if committed.load(Ordering::SeqCst) { "completed" } else { "prepared" };
+        (200, "OK", headers, view(phase).to_string().into_bytes())
+    });
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        DesktopClient::new(&origin, "studio", "", None, None).unwrap(),
+        AppearanceStore::new(None), fleet_test_env(scratch.path().join("work"), "2.30.2"),
+    );
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(serde_json::from_value(view("")).unwrap()), ..Default::default()
+    });
+    let mut rt = Runtime::new(HarnessState { surfaces }, |s: &HarnessState, cx| {
+        super::settings_system::settings_updates_body(
+            &s.surfaces, |state: &mut HarnessState| &mut state.surfaces,
+            &s.surfaces.colors(cx.system_dark()), rune::col().w_full().gap(8.),
+        )
+    }, (920., 900.), Env::new(false, 1.));
+    let mut clock = 0.;
+    let key = "updates-start-host";
+    rt.frame(1. / 60.);
+    click_key(&mut rt, key);
+    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| !s.preparation_request_pending());
+    assert!(rt.state.surfaces.fleet.confirm.is_none() && rt.state.surfaces.fleet.run.is_none());
+    rt.update(|_, _| {});
+    for _ in 0..15 { rt.frame(1. / 60.); }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && e.label.as_deref() == Some("Install")), "{:?} {:?}", rt.state.surfaces.updates_data.as_ref().unwrap().host_update, rt.state.surfaces.fleet.feedback);
+    click_key(&mut rt, key);
+    assert!(rt.state.surfaces.fleet.confirm.is_none() && rt.state.surfaces.fleet.run.is_some());
+    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| s.fleet.run.as_ref().is_some_and(|run| run.all_done()));
+    rt.update(|_, _| {});
+    for _ in 0..15 { rt.frame(1. / 60.); }
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Up to date")));
+    assert!(!has_key(&rt, key) && !has_key(&rt, "updates-activity"));
+    assert_eq!(requests.lock().unwrap().iter().filter(|r| r.method == "POST").count(), 2);
+}
+
+#[test]
 fn fleet_preparation_settings_keep_progress_and_cancel_visible_at_two_widths() {
     for width in [380., 920.] {
         let scratch = ScratchDir::new("fleet-stage-controls");
