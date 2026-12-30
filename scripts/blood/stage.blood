@@ -87,6 +87,8 @@ fn check_host(with_suite: bool) needs { std.sys.Host } fails { std.sys.IoError, 
     run("env",env.view_of(),".")?
     // Exercise the same verified executable before the temporary bundle is removed.
     if with_suite {
+        // Measure before the test pool competes for CPU and memory.
+        benchmark_cold([bundle.clone()],true)?
         let targets = suite_args("host")?
         test_with_host(targets.view_of(),"$bundle/bin/tot-host")?
     }

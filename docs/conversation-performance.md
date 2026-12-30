@@ -30,3 +30,35 @@ Desktop retains at most 64 live replies and 900,000 bytes of reply IDs and text 
 The wire fixture counts uncompressed live JSON only. It excludes event framing, HTTP history reads and other traffic. Run `blood test -k 'live snapshot bounds' --show-output` in `backend/blood`.
 
 The phone fixture used optimized Swift 6.4 on an Apple M4 Mac. Each run warmed up once and projected the same 1,000 messages with 500 timestamps and 334 work groups 20 times. The projection reuses parsed timestamps and local day boundaries and avoids unnecessary pattern matching. Run `bash Tests/run-protocol-checks.sh --conversation-resume --benchmark` in `apps/native` on a Mac. This measures data preparation. It excludes SwiftUI layout, rendering and network time.
+
+## Startup and rendering budgets
+
+Source runs the host budget before the integration tests in the build job. The local suite also runs the desktop rendering budget. Run these focused checks separately from the repository root.
+
+~~~sh
+scripts/tot bench-cold --check /path/to/host
+cargo test --locked --manifest-path apps/rune/Cargo.toml --no-default-features --lib conversation_render_budget -- --nocapture --test-threads=1
+~~~
+
+Pass a development executable or a host bundle directory to the first command. To compare two versions, pass the baseline first and the candidate second. Each side gets an isolated temporary home and store. The first launch initializes the store, then the fixture seeds 5,000 messages. Eight measured rounds alternate launch order and require identical history digests. The last argument is the candidate for the limits.
+
+- Median time to listen must stay within one second. Identity, catalog and the latest 50 messages must arrive within 1.5 seconds at the median, including the time to start curl.
+- The host's median resident memory after those reads must stay within 128 MiB. This samples the host process alone and excludes child processes and the desktop client.
+- Each round allows 64 KiB for the three HTTP requests and responses, including headers. The fixture uses uncompressed loopback traffic. The separate live reply test limits incremental payload growth.
+- The desktop check uses a 1080 × 780 headless window and 512 messages. At most 40 message rows may be built on open or mounted after settling. Each of 12 alternating draft edits and reply appends may rebuild at most two messages. The test also checks that the updated text reaches the view. Timing is reported separately from the deterministic row limits.
+
+### Recorded comparison
+
+Medians from eight alternating runs per version on Linux x86-64 with an AMD Ryzen 9 5900X. The host comparison used the PR base and the updated host, both compiled with Blood 0.0.22 in development mode at optimization level 1. The desktop comparison isolated the change from eagerly building every message to constructing just the rows requested by layout. Both used the same debug Rune fixture without Chromium.
+
+| Measurement | Earlier | Updated |
+| --- | ---: | ---: |
+| Host listening | 103.59 ms | 62.41 ms |
+| Identity, catalog and first history page ready | 187.55 ms | 147.98 ms |
+| Host resident memory after opening | 100,966 KiB | 99,928 KiB |
+| HTTP request and response bytes | 49,991 | 49,991 |
+| Initial desktop frame | 189.88 ms | 127.10 ms |
+| Initial message rows constructed | 512 | 8 |
+| Median desktop update per run | 10.26 ms | 8.62 ms |
+
+The host reuses the schema of unchanged disposable tables and clears their contents at startup. Changed definitions or extra triggers force recreation. Desktop keeps the row keys, search index, reader position and mixed activity cards. The frame measurement covers the headless view and layout path. Display presentation, GPU execution, real provider time and remote network latency are outside these fixtures.
