@@ -19,49 +19,6 @@
     "persona": "tot-persona:8e3de639-55dc-48d7-949f-c1c6daa5640e",
     "personaRun": "run:thread:tot-persona%3A8e3de639-55dc-48d7-949f-c1c6daa5640e:ordinal:1"
   },
-  "group": {
-    "room": {
-      "id": "group-bcf5a022-d902-41dc-b92b-b5d205276923",
-      "name": "Kitchen",
-      "memberIds": [
-        "coach",
-        "tot"
-      ],
-      "goal": "Eat well",
-      "createdAt": "2026-12-26T21:46:59.171Z",
-      "updatedAt": "2026-12-26T21:46:59.174Z",
-      "routing": true,
-      "members": [
-        {
-          "id": "coach",
-          "name": "Coach"
-        },
-        {
-          "id": "tot",
-          "name": "Ink"
-        }
-      ],
-      "project": null,
-      "working": [],
-      "latest": {
-        "text": "Just a note.",
-        "at": "2026-12-26T21:46:59.174Z",
-        "author": "You"
-      }
-    },
-    "messages": [
-      {
-        "id": "group-upgrade-0001",
-        "author": {
-          "kind": "user",
-          "id": "owner"
-        },
-        "text": "Just a note.",
-        "createdAt": "2026-12-26T21:46:59.174Z",
-        "hop": 0
-      }
-    ]
-  },
   "routines": [
     {
       "id": "routine-87455ee5721f9d6d888e2a8f3106be2c5f6fc62b",

@@ -22,7 +22,7 @@ fn host_targets(group: str) -> Vec<str> fails { Failure } {
         }
     }
     if group=="harness" || all {
-        for name in ["eval","relay","group_text","tool_loop","worker_handoff","thread_wait","wait_batch","review_progress","pull_watch","private_requests","worker_permissions","worker_access","worker_checkout",
+        for name in ["eval","relay","tool_loop","worker_handoff","thread_wait","wait_batch","review_progress","pull_watch","private_requests","worker_permissions","worker_access","worker_checkout",
             "background_work","worker_results_coordination","background_jobs","background_runtime","task_activity","conversation_socket",
             "conversation_loopback","codex_usage","project_review","project_review_gate",
             "project_review_accept","review_integration","preview_pages_integration","github_integration",

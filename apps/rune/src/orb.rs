@@ -1215,15 +1215,15 @@ mod tests {
             });
             rt.frame(0.05);
             crate::tests::capture_surface(&mut rt, "dev-sidebar-paint", 1920, 1360);
-            crate::tests::press(&mut rt, "open-groups");
+            crate::tests::press(&mut rt, "open-personas");
             crate::tests::settle(&mut rt);
-            assert!(rt.state.show_groups);
+            assert!(rt.state.show_personas);
             assert!(crate::tests::find(&rt, "dev-button-seep").is_none());
             assert!(crate::tests::find(&rt, "dev-button-corner").is_none());
             rt.pointer_down(x + 22., y + h * 0.5);
             rt.pointer_up(x + 22., y + h * 0.5);
             crate::tests::settle(&mut rt);
-            assert!(!rt.state.show_groups && matches!(rt.state.page, crate::Page::Main));
+            assert!(!rt.state.show_personas && matches!(rt.state.page, crate::Page::Main));
             assert!(crate::tests::find(&rt, "dev-button-seep").is_some());
             rt.update(|s, _| {
                 s.orb.motion.clock += 28.;

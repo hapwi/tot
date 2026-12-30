@@ -70,7 +70,9 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
           'messageId',s.payload_json->>'messageId','createdBy',s.payload_json->>'createdBy',
           'photos',json(coalesce((SELECT previews FROM tot_photo_sets p
             WHERE p.thread_id=?1 AND p.message_id=s.payload_json->>'messageId' AND s.conversation),'[]')),
-          'senderIdentity',CASE WHEN s.type='user_message' AND s.payload_json->>'createdBy'='agent'
+          'consultation',json((SELECT card FROM tot_consultation_cards x
+              WHERE x.caller=?1 AND x.caller_run=s.run_id AND x.item=s.payload_json->>'messageId')),
+            'senderIdentity',CASE WHEN s.type='user_message' AND s.payload_json->>'createdBy'='agent'
             THEN json((SELECT identity FROM tot_worker_senders WHERE thread_id=?1
               AND parent_thread=s.payload_json->>'senderThreadId')) END,
           'creationSource',s.payload_json->>'creationSource','phase',s.payload_json->>'phase',

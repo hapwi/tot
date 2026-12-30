@@ -23,6 +23,7 @@ fn init_routines(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
 }
 
 // JSON objects keep their member order, so equal content encodes equally.
+fn flag(v: std.json.Value, key: str) -> bool { member(v,key).as_bool() == .Some(true) }
 fn member(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? std.json.Value.Null }
 fn with_member(v: std.json.Value, key: str, item: std.json.Value) -> std.json.Value {
     let out = std.json.object()

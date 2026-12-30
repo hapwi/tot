@@ -105,7 +105,7 @@ fn skills_tools(mut h: HandoffHost, second: str, copy: str) needs { std.sys.Host
         "tot_forge_unlink_pull_request","tot_forge_unlink_pull_requests","tot_forge_write_pull_request_guides",
         "tot_forge_read_pull_request_guide","tot_forge_ci_logs","tot_forge_link_pull_requests",
         "tot_forge_watch_pull_request","tot_forge_unwatch_pull_request",
-        "tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
+        "tot_consult","tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
         "tot_submit_output","tot_worktree_status","tot_worktree_list","tot_attachment_prepare_upload",
         "tot_attachment_discard","tot_thread_send_attachments","tot_html_preview","tot_html_render",
         "tot_mcp_servers_read",

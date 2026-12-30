@@ -107,9 +107,14 @@ fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str
           'text',j->>'text','phase',j->>'phase','streaming',json(coalesce(j->'streaming','false')),
           'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt'),
           json_object('clientRequestId',client,
+            'consultation',json((SELECT card FROM tot_consultation_cards x
+              WHERE x.caller=?1 AND x.caller_run=page.run_id AND x.item=page.j->>'messageId')),
+            'senderThreadId',CASE WHEN client GLOB 'consult-*' AND j->>'createdBy'='agent' THEN j->>'senderThreadId' END,
             'senderIdentity',CASE WHEN client IS NOT NULL AND EXISTS(
                 SELECT 1 FROM tot_project_receipts h WHERE h.thread_id=?1 AND h.source_id=page.client)
                 THEN json_object('kind','main','name','Tot')
+              WHEN client GLOB 'consult-*' THEN json((SELECT sender FROM tot_consultations
+                WHERE source_id=page.client AND caller=page.j->>'senderThreadId'))
               WHEN type='user_message' AND j->>'createdBy'='agent' THEN json((
                 SELECT identity FROM tot_worker_senders WHERE thread_id=?1 AND parent_thread=j->>'senderThreadId')) END,
             'projectRequest',reports.request,'projectRequestId',reports.source_id,

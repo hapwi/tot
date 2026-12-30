@@ -9,7 +9,7 @@ fn direct_tools(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
     project_tools(tx)?
 }
 
-// A persona without a project works in Tot's own chat workspace. Registered
+// Personas work in Tot's own chat workspace. Registered
 // projects never resolve there, so this stays separate from main_project_root.
 fn direct_root(host: Tx, tx: Tx, thread: str, project: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let env = connected_environment(host)?
@@ -66,23 +66,17 @@ fn direct_target(host: Tx, tx: Tx, env: str, bot: str, chosen: str) -> DirectTar
     }
     let found: Option<Persona> = if persona_exists(bot) { try read_persona(bot) } else { .None }
     let .Some(p) = found else { return no_target("Choose an existing Act As persona.") }
-    let project = if p.project == "" { "tot-chat-project:$env" } else { p.project.clone() }
-    let threads = persona_threads(host,bot)?
-    let thread = ""
-    if chosen != "" {
-        if !has_text(threads,chosen) { return no_target("That thread does not belong to this persona.") }
-        thread = chosen.clone()
-        project = stored_json(host,"act-as-thread-project:$chosen")?.as_str() ?? ""
-    } else {
-        for item in threads {
-            if marked(host,"group-member-thread:$item")? { continue }
-            // Changing a persona's project starts a new conversation there.
-            if stored_json(host,"act-as-thread-project:$item")?.as_str() == .Some(project.clone()) { thread = item.clone(); break }
-        }
+    let project = "tot-chat-project:$env"
+    // A missing binding must never select a side thread or create a replacement.
+    if chosen != "" && chosen != main { return no_target("Open the persona’s main conversation to send a message.") }
+    if main != "" && (marked(host,"group-member-thread:$main")? ||
+       stored_json(host,"act-as-thread-project:$main")?.as_str() != .Some(project.clone()) ||
+       persona_of(tx,env,main)? != bot) {
+        return no_target("This persona’s saved conversation could not be verified. No new chat was started.")
     }
     let root = direct_root(host,tx,"tot-persona:",project)?
-    if root == "" { return no_target("${p.name}'s configured project is not an authorized project on this host. Choose another project in its settings.") }
-    DirectTarget { project, root, title: p.name.clone(), thread, error: "" }
+    if root == "" { return no_target("Tot’s chat workspace is unavailable.") }
+    DirectTarget { project, root, title: p.name.clone(), thread: main, error: "" }
 }
 
 // The skill goes in full once per conversation version, then in one line.

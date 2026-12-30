@@ -302,8 +302,9 @@ fn paired_scope_and_approved_origin_are_validated() {
 fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
     for (size, embedded) in [((1180., 500.), false), ((600., 480.), false), ((390., 844.), true)] {
         let mut s = state("http://127.0.0.1:1", embedded);
+        s.catalog.personas[0].preview = Some("Your draft is ready.".into());
         s.catalog.personas.push(serde_json::from_value(json!({
-            "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true,
+            "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true, "preview": "I checked the changes and found two issues.",
             "threads": [
                 {"threadId": "persona-thread", "title": "Act As · Reviewer"},
                 {"threadId": "persona-routine", "title": "Scheduled review", "working": true},
@@ -325,6 +326,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         assert!(find(&rt, "persona/editor").is_none());
         press(&mut rt, "open-personas");
         settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Your draft is ready.")));
         let [px, py, pw, ph] = find(&rt, "persona-directory").unwrap();
         assert!(px >= 0. && px + pw <= size.0 && py + ph <= size.1, "directory outside the window: {px}, {py}, {pw}, {ph}");
         for key in ["persona/editor", "persona/reviewer"] {
@@ -348,12 +350,19 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
         assert!(find(&rt, "message").is_some());
-        let back = find(&rt, "persona-back").unwrap();
+        let split = size.0 > 1000.;
         let title = find(&rt, "conversation-title").unwrap();
-        assert!(!overlaps(back, title), "{size:?}: Back must not cover the title");
+        if split {
+            let list = find(&rt, "persona-directory").unwrap();
+            assert!(list[0] + list[2] <= title[0] && find(&rt, "persona-back").is_none());
+            assert!(find(&rt, "persona/editor").is_some());
+        } else {
+            assert!(!overlaps(find(&rt, "persona-back").unwrap(), title));
+        }
         if !embedded {
             let [_, y, _, h] = find(&rt, "conversation-header").unwrap();
             for key in ["persona-back", "conversation-persona-mark", "conversation-title", "conversation-meta"] {
+                if split && key == "persona-back" { continue; }
                 let [_, child_y, _, child_h] = find(&rt, key).unwrap();
                 assert!((child_y + child_h / 2. - y - h / 2.).abs() <= 1., "{key} off center at {}", size.0);
             }
@@ -363,7 +372,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             capture_surface(&mut rt, "Persona ongoing chat", size.0 as u32, size.1 as u32);
         }
         rt.update(|s, _| s.editor = TextEdit::new("Keep this draft."));
-        press(&mut rt, "persona-back");
+        press(&mut rt, if split { "open-personas" } else { "persona-back" });
         settle(&mut rt);
         assert!(rt.state.show_personas && find(&rt, "persona-directory").is_some());
         assert!(find(&rt, "message").is_none());
@@ -372,7 +381,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         settle(&mut rt);
         assert_eq!(rt.state.editor.text, "Keep this draft.");
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
-        press(&mut rt, "persona-back");
+        press(&mut rt, if split { "open-personas" } else { "persona-back" });
         settle(&mut rt);
         rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
         settle(&mut rt);
@@ -1740,12 +1749,10 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
         rt.on_key = Some(on_key);
         settle(&mut rt);
         assert!(find(&rt, "sidebar-tokens").is_some());
-        let chats = find(&rt, "open-groups").unwrap();
         let personas = find(&rt, "open-personas").unwrap();
-        assert!(chats[1] < personas[1] && personas[1] < find(&rt, "open-projects").unwrap()[1]);
+        assert!(personas[1] < find(&rt, "open-projects").unwrap()[1]);
         press(&mut rt, "open-projects");
         settle(&mut rt);
-        assert_eq!(find(&rt, "open-groups").unwrap(), chats);
         assert_eq!(find(&rt, "open-personas").unwrap(), personas);
         let well = find(&rt, "project-group").unwrap();
         let usage = find(&rt, "usage").expect("Usage is in the sidebar footer");
@@ -2349,7 +2356,7 @@ fn sidebar_destinations_share_the_project_name_column() {
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
     assert!(!elements.iter().any(|e| e.key.as_deref() == Some("open-review")));
-    for destination in ["Tot chat", "Personas", "Chats", "Usage"] {
+    for destination in ["Tot chat", "Personas", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }
@@ -3438,6 +3445,12 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
                 let [x, _, w, _] = text_rect(body);
                 assert!((x + w + 14. - left - width).abs() <= 1., "{id} should align with my prompts");
                 assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
+                continue;
+            }
+            if matches!(page, Page::Persona { .. }) {
+                assert!((heading.rect[0] + heading.rect[2] - left - width).abs() <= 1.);
+                let [x, _, w, _] = text_rect(body);
+                assert!((x + w + 14. - left - width).abs() <= 1.);
                 continue;
             }
             assert!((heading.rect[0] - left).abs() <= 1., "{page:?} {id} sender should be leading, got {} instead of {left}", heading.rect[0]);
@@ -7260,40 +7273,6 @@ fn refresh_gallery() {
         }));
         snap("composer-thinking", s);
     }
-    for name in ["group-room", "group-details", "group-room-narrow", "group-project-new", "group-project-pick"] {
-        let mut s = state(&endpoint, false);
-        live(&mut s);
-        s.catalog_loaded = true;
-        s.show_groups = true;
-        let mut members = vec![serde_json::json!({"id": "tot", "name": "Tot"})];
-        members.extend(s.catalog.personas.iter().take(2).map(|p| serde_json::json!({"id": p.id, "name": p.name})));
-        members.extend(s.catalog.project_bots.iter().take(1).map(|p| serde_json::json!({"id": p.id, "name": p.name})));
-        let names = members.iter().map(|m| m["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let ids = members.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let at = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap();
-        s.catalog.groups = serde_json::from_value(serde_json::json!([
-            {"id": "g-launch", "name": "Launch crew", "members": members, "working": [ids.last().unwrap()],
-             "latest": {"text": "Draft is ready", "at": at, "author": names[1]}, "updatedAt": at},
-            {"id": "g-weekend", "name": "Weekend plans", "members": members[..2], "working": [],
-             "latest": {"text": "Booked for Saturday 9am.", "at": at, "author": names[1]}, "updatedAt": at},
-        ])).unwrap();
-        {
-            let bot = |i: usize, text: &str| serde_json::json!({"id": format!("m{i}"), "author": {"kind": "bot", "id": ids[i], "name": names[i]}, "text": text, "createdAt": at});
-            crate::workspace_view::group_chat::show_for_test(&mut s, "g-launch", serde_json::json!([
-                {"id": "u1", "author": {"kind": "user"}, "text": format!("We're launching Friday. @{} can you draft the announcement? Everyone else, shout if something's missing.", names[1]), "createdAt": at},
-                bot(1, &format!("On it. Draft: \"Friday we ship. Faster picks, live scores, zero refresh.\" @{} is the live-scores part actually done?", names[names.len() - 1])),
-                bot(0, "Two things missing from the checklist: the changelog entry and a rollback note. I can add both once the draft is final."),
-                bot(0, "Also: the release notes link in the footer still points at last month."),
-            ]));
-            if name == "group-details" { s.group_chat.toggle_details_for_test(); }
-            if name.starts_with("group-project") && let Some(bot) = s.catalog.project_bots.get(1).map(|b| b.id.clone()) {
-                crate::workspace_view::group_chat::open_for_project(&mut s, &bot);
-                if name == "group-project-pick" { s.group_chat.toggle_picker_for_test(); }
-            }
-        }
-        settle(&mut s);
-        if name == "group-room-narrow" { snap_sized(name, s, (390., 760.)); } else { snap(name, s); }
-    }
     for name in ["review-list", "review-detail", "review-detail-narrow"] {
         let mut s = state(&endpoint, false);
         live(&mut s);
@@ -7313,7 +7292,7 @@ fn refresh_gallery() {
         let running = serde_json::json!({"passed": 2, "failed": 0, "pending": 2, "total": 4});
         let red = serde_json::json!({"passed": 3, "failed": 1, "pending": 0, "total": 4});
         let items = serde_json::json!([
-            item(1862, "tot", "Project group chats and playful thinking words", "needs-review", green.clone(), 3, Some("Let group chats be about a project")),
+            item(1862, "tot", "Project bot activity and status", "needs-review", green.clone(), 3, Some("Show running work on the project page")),
             item(1858, "tot", "Capture the composer status line in the gallery", "updated", running, 1, Some("Show the status line")),
             item(214, "nfl-pickem", "Lock picks at kickoff for late games", "needs-review", red, 0, Some("Picks should lock at kickoff")),
             item(37, "Daily Golf", "Bump dependencies", "needs-review", green.clone(), 0, None),
@@ -7321,7 +7300,7 @@ fn refresh_gallery() {
         ]);
         let detail = name.starts_with("review-detail").then(|| {
             let mut detail = items[0].clone();
-            detail["body"] = serde_json::json!("## What changed\n- A chat can name a project; its bot joins and everyone is told who owns it.\n- Project pages get a Chat button.\n- The chat header shows avatars and a people count.\n\n## Checks\n- node --test test/group-rooms.test.ts (4 pass)\n- cargo test group_chat whimsy (5 pass)");
+            detail["body"] = serde_json::json!("## What changed\n- Project pages show active work and pending replies.\n- The header shows the project bot and task count.\n\n## Checks\n- Project activity tests passed.");
             detail["allChecks"] = serde_json::json!([
                 {"name": "typecheck", "status": "success"}, {"name": "unit tests", "status": "success"},
                 {"name": "rune tests", "status": "success"}, {"name": "lint", "status": "success"}]);
@@ -7628,20 +7607,9 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
 #[test]
 fn the_closed_sidebar_button_never_covers_a_page_title() {
     use crate::desktop_surfaces::DesktopSurface;
-    let pages: [(&str, fn(&mut State)); 7] = [
+    let pages: [(&str, fn(&mut State)); 5] = [
         ("Tot chat", |_| {}),
         ("Personas", |s| s.open_personas()),
-        ("Chats", |s| s.open_groups()),
-        ("Chat room", |s| {
-            s.catalog.groups = serde_json::from_value(serde_json::json!([{
-                "id": "g1", "name": "Public hosting", "updatedAt": "2026-12-09T10:00:00Z", "working": [],
-                "members": [{"id": "tot", "name": "Tot"}],
-            }])).unwrap();
-            crate::workspace_view::group_chat::show_for_test(s, "g1", serde_json::json!([]));
-            s.open_groups();
-            s.group_chat.room = Some("g1".into());
-            s.group_chat.toggle_details_for_test();
-        }),
         ("Review", |s| s.open_review()),
         ("Settings", |s| s.open_surface(DesktopSurface::Settings)),
         ("Project", |s| { let id = s.catalog.project_bots[0].id.clone(); s.open(Page::Project(id)); }),
@@ -7861,6 +7829,42 @@ fn chat_find_reveals_loaded_matches_and_preserves_the_draft() {
     settle(&mut rt);
     assert!(!rt.state.chat_find.open);
     assert_eq!(rt.state.editor.text, "draft");
+}
+
+#[test]
+fn peer_project_exchanges_show_both_directions_in_the_callers_thread() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let item: transcript::ThreadItem = serde_json::from_value(json!({
+        "itemId":"consult", "type":"assistant_message", "text":"Messaged Editor",
+        "consultation":{"id":"editor","name":"Editor","threadId":"tot-persona:editor",
+            "request":"Draft a release note.","reply":"The inbox now shows recent messages.","from":"Field Notes"}
+    })).unwrap();
+    s.messages = vec![item.present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    assert!(find(&rt,"messaged/consult").is_some());
+    assert!(find(&rt,"received/consult").is_some());
+    for text in ["Messaged", "Message from"] {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)));
+    }
+    assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(),
+        Some("Draft a release note." | "The inbox now shows recent messages." | "Open persona"))));
+    press(&mut rt, "received/consult");
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Persona { id: "editor".into(), thread: None });
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = rt.state.page.clone();
+    s.catalog.project_bots[0].threads.push(serde_json::from_value(json!({"threadId":"release"})).unwrap());
+    s.messages = vec![serde_json::from_value::<transcript::ThreadItem>(json!({
+        "itemId":"question","type":"user_message","createdBy":"agent","text":"Draft a release note.",
+        "senderThreadId":"release","senderIdentity":{"kind":"projectBot","name":"Field Notes","id":"project"}
+    })).unwrap().present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    press(&mut rt, "entry/question/sender-heading");
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::ProjectThread { project: "project".into(), thread: "release".into() });
 }
 
 #[test]

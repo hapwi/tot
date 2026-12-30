@@ -385,17 +385,6 @@ priv fn refused(c: std.sys.Command, reason: str) needs { std.sys.Host } fails { 
     assert result.stderr.to_str()?.contains(reason)
 }
 
-priv fn wait_for_coach(origin: str, id: str) needs { std.sys.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
-    let until = std.sys.Clock.now()+10000000000
-    loop {
-        let current = api(origin,"groups","{\"action\":\"read\",\"id\":\"$id\"}")?.get("messages")?
-        if (current.at(current.len()-1)?.get("author")?.get("id") ?? .Null)==.Str("coach") { return }
-        assert std.sys.Clock.now()<until
-        std.sys.Clock.sleep(std.time.millis(40))
-    }
-}
-
 priv fn message(origin: str, db: str, id: str, words: str) needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let text = std.json.encode(words)
@@ -605,7 +594,7 @@ test "packaged upgrade and rollback" {
             let state = "$target/tot.db"
             let db = state.clone()
             let original = "$old/tot.sqlite"
-            let kept = "SELECT key,value FROM settings WHERE key NOT IN ('chat-t3-runtime','connection','chat-t3-auth','worker-stream-auth','upgraded-from') AND key NOT GLOB 'chat-projected:*' AND key NOT GLOB 'chat-unfinished:*' AND key NOT GLOB 'group-room*' AND key NOT GLOB 'acting-for:$env:*' ORDER BY key"
+            let kept = "SELECT key,value FROM settings WHERE key NOT IN ('chat-t3-runtime','connection','chat-t3-auth','worker-stream-auth','upgraded-from') AND key NOT GLOB 'chat-projected:*' AND key NOT GLOB 'chat-unfinished:*' AND key NOT GLOB 'acting-for:$env:*' ORDER BY key"
             for query in [kept,"SELECT key,value FROM worker_wakes ORDER BY key"] { assert sql(original,query)?==sql(state,query)? }
             assert !sql(state,"SELECT value FROM settings")?.contains("accessToken")
             for table in ["messages","work","memory_facts","memory_journal","knowledge"] {
@@ -697,17 +686,6 @@ test "packaged upgrade and rollback" {
                 assert sql(db,"SELECT run_id FROM $runs WHERE thread_id='$persona' ORDER BY ordinal LIMIT 1")?==field(made,"personaRun")?
                 let own = sql(db,"SELECT payload_json->>'$.nativeThreadRef.nativeId' FROM $threads WHERE thread_id='$persona'")?
                 assert turns(dir,own)?.len()==2
-                let group = expected.get("group")?
-                let room = group.get("room")?
-                let id = field(room,"id")?
-                let prior = group.get("messages")?
-                let view = api(origin,"groups","{\"action\":\"read\",\"id\":\"$id\"}")?
-                for k in ["id","name","goal","memberIds","members","working"] { assert view.get("room")?.get(k)?==room.get(k)? }
-                let posts = view.get("messages")?
-                assert posts.len()==prior.len()+1 && field(posts.at(prior.len())?,"text")?.contains("Send it again")
-                for i in 0..prior.len() { assert posts.at(i)?==prior.at(i)? }
-                let _ = api(origin,"groups","{\"action\":\"post\",\"id\":\"$id\",\"text\":\"@Coach still there?\",\"messageId\":\"group-upgrade-0002\"}")?
-                wait_for_coach(origin,id)?
                 let want = expected.get("routines")?
                 let have = api(origin,"routines?view=summary","")?.get("routines")?
                 assert want.len()==have.len()

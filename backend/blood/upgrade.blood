@@ -172,30 +172,52 @@ priv fn adopt_conversations(host: Tx, tx: Tx, environment: str, stopped: str) ne
     for (thread,bot) in bindings {
         let .Some(project) = stored_json(host,"act-as-thread-project:$thread")?.as_str() else { continue }
         if !thread.starts_with("tot-persona:") && bot != bot_id(host,environment,project)? { continue }
-        let sent = first(host,r#"SELECT json_group_object(value->>'messageId',substr(key,length('act-as-delivered:')+1)) FROM settings
-            WHERE key GLOB 'act-as-delivered:*' AND json_type(value)='object' AND value->>'threadId'=? AND value->>'messageId' IS NOT NULL"#,[thread.clone()],"{}")?
-        run_sql(tx,r#"INSERT OR IGNORE INTO tot_project_chat
-            SELECT coalesce((SELECT value FROM json_each(?5) WHERE key=r.payload_json->>'userMessageId'),'upgraded:'||r.run_id),
-              'upgraded',?1,?2,?3,r.thread_id,r.payload_json->>'userMessageId',r.run_id,coalesce(r.payload_json->>'requestedAt',t.created_at)
-            FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
-            WHERE r.thread_id=?4 AND t.project_id=?3 AND r.payload_json->>'userMessageId' IS NOT NULL"#,
-            [environment.clone(),bot.clone(),project.clone(),thread.clone(),sent])?
+        adopt_chat_runs(host,tx,environment,bot,project,thread)?
     }
 }
 
-// The old host was still choosing who should answer these group posts.
-priv fn close_group_routes(host: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let routes = stored_json(host,"group-room-routes")?
-    if !routes.is_array() || routes.len() == 0 { return }
-    let told: Vec<str> = Vec.new()
-    for room in group_rooms(host)? {
-        for i in 0u64..routes.len() {
-            if attr(routes.at(i) ?? std.json.Value.Null,"roomId") != room.id || has_text(told,room.id) { continue }
-            told.push(room.id.clone())
-            tell_room(host,room.id,"Tot was upgraded before the last message reached anyone. Send it again.")?
+priv fn adopt_chat_runs(host: Tx, tx: Tx, environment: str, bot: str, project: str, thread: str)
+    needs { SQLite } fails { DbError } {
+    let sent = first(host,r#"SELECT json_group_object(value->>'messageId',substr(key,length('act-as-delivered:')+1)) FROM settings
+        WHERE key GLOB 'act-as-delivered:*' AND json_type(value)='object' AND value->>'threadId'=? AND value->>'messageId' IS NOT NULL"#,[thread.clone()],"{}")?
+    run_sql(tx,r#"INSERT OR IGNORE INTO tot_project_chat
+        SELECT coalesce((SELECT value FROM json_each(?5) WHERE key=r.payload_json->>'userMessageId'),'upgraded:'||r.run_id),
+          'upgraded',?1,?2,?3,r.thread_id,r.payload_json->>'userMessageId',r.run_id,coalesce(r.payload_json->>'requestedAt',t.created_at)
+        FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE r.thread_id=?4 AND t.project_id=?3 AND r.payload_json->>'userMessageId' IS NOT NULL"#,
+        [environment.clone(),bot.clone(),project.clone(),thread.clone(),sent])?
+}
+
+// Older personal chats predate project settings. On first startup after
+// upgrade (including already upgraded stores), recover only the saved main
+// thread in this host's private chat project. Never infer a new destination.
+fn recover_persona_mains(tx: Tx) needs { SQLite } fails { DbError } {
+    if !marked(tx,"upgraded-from")? || marked(tx,"persona-mains-recovered-v1")? { return }
+    let bindings: Vec<(str,str,str,str)> = []
+    {
+        let rows = statement(tx,r#"SELECT e.id,substr(s.key,length('act-as-thread:')+1),t.project_id,t.thread_id
+            FROM settings s JOIN orchestration_v2_projection_threads t ON t.thread_id=json_extract(s.value,'$')
+            JOIN tot_environment e ON t.project_id='tot-chat-project:'||e.id
+            JOIN projection_projects p ON p.project_id=t.project_id
+            JOIN settings u ON u.key='upgraded-from' AND u.value->>'$.runtime.environmentId'=e.id
+            WHERE s.key GLOB 'act-as-thread:*' AND t.thread_id GLOB 'tot-persona:*'
+              AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND t.created_at < u.value->>'upgradedAt'
+              AND NOT EXISTS (SELECT 1 FROM settings WHERE key IN ('act-as-thread-project:'||t.thread_id,'group-member-thread:'||t.thread_id))
+              AND NOT EXISTS (SELECT 1 FROM tot_project_chat WHERE thread_id=t.thread_id)
+              AND NOT EXISTS (SELECT 1 FROM settings a WHERE a.key GLOB 'act-as-thread:*' AND a.key<>s.key AND a.value=s.value)
+              AND EXISTS (SELECT 1 FROM settings a,json_each(a.value) j WHERE a.key='act-as-threads:'||substr(s.key,length('act-as-thread:')+1)
+                AND j.value=t.thread_id)"#,[])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { bindings.push((column(rows,0)?,column(rows,1)?,column(rows,2)?,column(rows,3)?)) }
+    }
+    for (env,bot,project,thread) in bindings {
+        adopt_chat_runs(tx,tx,env,bot,project,thread)?
+        if first(tx,"SELECT 1 FROM tot_project_chat WHERE environment_id=? AND bot_id=? AND thread_id=? LIMIT 1",
+            [env.clone(),bot.clone(),thread.clone()],"")? == "1" {
+            save_setting(tx,"act-as-thread-project:$thread",std.json.encode(project))?
         }
     }
-    save_setting(host,"group-room-routes","[]")?
+    save_setting(tx,"persona-mains-recovered-v1","true")?
 }
 
 // Accepted worker bindings carry the request, thread and run. Give each worker
@@ -321,7 +343,6 @@ priv fn build_upgrade(source: str, target: str) -> UpgradeReport
         std.sys.Fs.symlink(workspace,"tot-dev.execution/workspace")?
         let stopped = stop_abandoned_runs(tx,now)?
         adopt_conversations(host,tx,environment,std.json.encode(stopped))?
-        close_group_routes(host)?
         let workers = adopt_workers(host,tx,environment,std.json.encode(stopped))?
         let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
         .Some(UpgradeReport { environment: environment.clone(), instance, stopped, workers, photos: 0u64, skipped: 0u64 })

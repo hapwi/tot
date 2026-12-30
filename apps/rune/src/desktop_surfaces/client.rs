@@ -460,12 +460,6 @@ impl DesktopClient {
         self.post_json("/api/projects/context", &request)
     }
 
-    /// One group chat action: list, read, create, update, delete, post or stop.
-    pub(crate) fn groups<T: serde::de::DeserializeOwned>(&self, body: Value) -> Result<T, String> {
-        if !self.scopes.can_chat { return Err("Group chats require access to chat.".into()); }
-        self.post_json("/api/groups", &body)
-    }
-
     /// One review queue action: list, read, approve, reject, proof or reopen.
     pub(crate) fn review<T: serde::de::DeserializeOwned>(&self, body: Value) -> Result<T, String> {
         if !self.scopes.can_read { return Err("The review queue requires read access.".into()); }

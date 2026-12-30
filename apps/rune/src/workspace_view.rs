@@ -1,7 +1,6 @@
 pub(crate) mod add_project;
 pub(crate) mod project_palette;
 pub(crate) mod project_context;
-pub(crate) mod group_chat;
 pub(crate) mod review;
 mod settled_workers;
 pub(crate) mod insights;
@@ -301,7 +300,7 @@ fn tot_activity(s: &State, key: String, direction: &str, c: &Colors) -> El {
         .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted)))
 }
 
-fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
+fn project_exchanges(s: &State, incoming: bool, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
     let exchanges = &message.project_handoffs;
     let avatar = |bot: &crate::transcript::ProjectHandoff, size| {
         if bot.thread_id.starts_with("tot-persona:") && let Some(p) = s.catalog.personas.iter().find(|p| p.id == bot.id) {
@@ -309,8 +308,8 @@ fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, 
         }
         project_mark(s, &bot.id, &bot.name, size, c)
     };
-    let incoming = message.role == "assistant";
-    let direction = if incoming { "Message from" } else { "Messaged" };
+    let direction = if incoming && exchanges[0].reply.is_none() && s.page != Page::Main { "No reply from" }
+        else if incoming { "Message from" } else { "Messaged" };
     let key = format!("{}/{id}", if incoming { "received" } else { "messaged" });
     let mut summary = row().child(label(direction, META, c.secondary));
     for bot in exchanges.iter().take(3) {
@@ -319,9 +318,15 @@ fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, 
     let title = if exchanges.len() == 1 { exchanges[0].name.clone() }
         else if exchanges.iter().any(|bot| bot.thread_id.starts_with("tot-persona:")) { format!("{} bots", exchanges.len()) }
         else { format!("{} projects", exchanges.len()) };
-    let mut body = col().key(format!("exchanges/{id}")).w_full().items_center().gap(4.)
-        .child(handoff_toggle(s, key.clone(), summary.label(format!("{direction} {title}"))
-            .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1)), c));
+    let summary = summary.label(format!("{direction} {title}"))
+        .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
+    let mut body = col().key(format!("exchanges/{key}")).w_full().items_center().gap(4.);
+    if s.page != Page::Main {
+        let bot = &exchanges[0];
+        let summary = summary.key(key).items_center().gap(6.).min_h(28.).px(7.);
+        return body.child(conversation_link(summary, bot_page(s, &bot.id), c));
+    }
+    body = body.child(handoff_toggle(s, key.clone(), summary, c));
     if !s.expanded_messages.contains(&key) { return body; }
     let mut list = col().w_full().max_w(490.).padding(5.).gap(2.);
     for bot in exchanges {
@@ -371,6 +376,13 @@ fn bot_page(s: &State, id: &str) -> Option<Page> {
     Some(if bot.project { Page::Project(bot.id) } else { Page::Persona { id: bot.id, thread: None } })
 }
 
+fn conversation_link(row: El, target: Option<Page>, c: &Colors) -> El {
+    let Some(page) = target else { return row; };
+    row.role("button").cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .radius(6.).hover_fill(c.hover).help("Open conversation")
+        .on_press(move |s: &mut State| s.open(page.clone()))
+}
+
 fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, project: Option<&Channel>,
     entry: &str, width: f32, c: &Colors) -> El {
     use crate::transcript::SenderIdentity;
@@ -391,22 +403,24 @@ fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, p
             (mark(s, project, size, c), Some("Project")),
         _ => (glyph(&icons::PERSONAS, 13., c.muted), None),
     };
-    let mut heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
+    let heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
         .label(kind.map_or_else(|| format!("Message from {name}"), |kind| format!("Message from {name} · {kind}")))
         .child(label("Message from", META, c.muted))
         .child(avatar.key(format!("{entry}/sender-avatar")))
         .child(label(name, SECTION, c.secondary).min_w(0.).max_lines(1).key(format!("{entry}/sender")));
     let target = match message.sender_identity() {
         Some(SenderIdentity::Main { .. }) => Some(Page::Main),
-        Some(SenderIdentity::ProjectBot { id, .. } | SenderIdentity::Persona { id, .. }) =>
-            bot_page(s, id),
+        Some(SenderIdentity::ProjectBot { id, .. }) => {
+            if let Some(thread) = message.sender_thread_id.as_deref()
+                && s.project_thread(id, thread).is_some()
+                && s.catalog.project_bots.iter().any(|p| p.id == *id && p.thread_id.as_deref() != Some(thread)) {
+                Some(Page::ProjectThread { project: id.clone(), thread: thread.into() })
+            } else { bot_page(s, id) }
+        }
+        Some(SenderIdentity::Persona { id, .. }) => bot_page(s, id),
         _ => None,
     };
-    if let Some(page) = target {
-        heading = heading.role("button").cursor(Cursor::Pointer).focusable(true).press_on_return()
-            .on_press(move |s: &mut State| s.open(page.clone()));
-    }
-    heading
+    conversation_link(heading, target, c)
 }
 
 fn persona_row(
@@ -905,7 +919,7 @@ fn rail_mark(icon: El) -> El {
 /// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
 /// its row may read as selected. Full-panel tools cover the conversation.
 fn conversation_shown_under_work_area(s: &State) -> bool {
-    !s.show_personas && !s.show_groups && !s.show_review && !s.surfaces.is_open()
+    !s.show_personas && !s.show_review && !s.surfaces.is_open()
 }
 
 fn transcript_rows_key(page: &Page) -> String {
@@ -1324,20 +1338,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
     let personas = if personas_selected && (!activity_rail || s.insights.home()) {
         rail_selected(personas.current(rune::Current::Page), c)
     } else { personas };
-    let foreground = if s.show_groups { c.text } else { c.secondary };
-    let mut chats = utility("open-groups", "Chats", c)
-        .min_h(row_h)
-        .on_press(State::open_groups)
-        .child(rail_mark(glyph(&crate::hugeicons::MESSAGE_SQUARE_TEXT, 16., foreground)))
-        .child(label("Chats", if s.show_groups { NAV } else { NAV_ITEM }, foreground).grow(1.));
-    if s.catalog.groups.iter().any(|g| !g.working.is_empty()) {
-        chats = chats.child(activity::working_glyph(&s.activity, 10., 11., "Working"));
-    }
-    if s.catalog.groups.iter().any(|g| group_chat::unread(s, g)) {
-        chats = chats.child(el().key("sidebar-unread/groups").size(6., 6.).radius(3.)
-            .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
-    }
-    let chats = if s.show_groups && (!activity_rail || s.insights.home()) { rail_selected(chats, c) } else { chats };
     if activity_rail && !s.insights.home() {
         nav = nav.child(insights::details(s, c, width));
     } else {
@@ -1504,11 +1504,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .child(projects)
         };
         nav = if activity_rail {
-            nav.child(chats).child(personas).child(header)
+            nav.child(personas).child(header)
                 .child(sidebar_activity(s, c, group).key("rail-activity").frame_motion(RAIL_MOTION))
 
         } else {
-            nav.child(primary.child(personas).child(chats)).child(header).child(group)
+            nav.child(primary.child(personas)).child(header).child(group)
         };
         if let Some(err) = &s.pins.error {
             nav = nav.child(project_pin::error_banner(
@@ -2017,13 +2017,14 @@ fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str) -> El {
         .child(label(title, LABEL, c.secondary))
 }
 
-/// A roster row: avatar, name and last reply time, then what it is doing or its job.
+/// Keep activity and the latest visible message together when switching chats.
 fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
     let page = Page::Persona { id: p.id.clone(), thread: None };
     let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
     let unread = primary.is_some_and(|t| t.unread == Some(true));
     let status = p.thread_status(None);
-    let when = p.latest_reply_at.as_deref()
+    let preview = p.preview.as_deref().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    let when = p.preview_at.as_deref().or(p.latest_reply_at.as_deref())
         .map(|at| crate::work_area_project::models::relative_time(at, now));
     let line = match status {
         Some(status) => row().gap(5.).items_center().min_w(0.)
@@ -2031,8 +2032,8 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
                 else { el().size(6., 6.).radius(3.).fill(c.status(status)) })
             .child(label(if status == "Working" { "Working…" } else { status }, META, c.status(status)).min_w(0.).max_lines(1)),
         None => row().w_full().min_w(0.).child(label(
-            p.description.as_deref().filter(|d| !d.trim().is_empty()).unwrap_or(&format!("/{}", p.id)),
-            META, c.muted).grow(1.).min_w(0.).max_lines(1)),
+            if preview.is_empty() { "Start a conversation" } else { &preview },
+            META, if unread { c.text } else { c.secondary }).grow(1.).min_w(0.).max_lines(2).wrap_anywhere()),
     };
     let mut heading = row().w_full().gap(8.).items_center()
         .child(label(&p.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1));
@@ -2046,7 +2047,7 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
     }
     button(page, s, c, format!("Open {}{}", p.name, if unread { " (unread)" } else { "" }))
         .key(format!("persona/{}", p.id))
-        .min_h(56.).px(10.).py(8.).gap(12.).press_on_return()
+        .min_h(70.).px(10.).py(10.).gap(10.).press_on_return()
         .child(mark)
         .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
 }
@@ -2079,37 +2080,35 @@ fn directory_action(key: &'static str, name: &'static str, c: &Colors) -> El {
         .child(label(name, LABEL, c.text)), c)
 }
 
-fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
-    let side = if narrow { 12. } else { 24. };
+fn persona_directory(s: &State, c: &Colors, split: bool) -> El {
     let mut panel = col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.);
     if s.embedded {
         panel = panel.child(row().w_full().px(12.).pt(4.).child(open_channels(c)));
     }
-    let header = group_chat::header(c).child(label("Personas", LABEL, c.text));
+    let header = row().w_full().min_h(52.).pr(12.).pl(12.).gap(8.).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft).child(label("Personas", LABEL, c.text));
     let create = directory_action("persona-new", "New persona", c).no_window_drag()
         .on_press(composer_commands::open_creator);
     if s.catalog.personas.is_empty() {
         return panel_frame(panel.child(header).child(directory_welcome(glyph(&icons::PERSONAS, 36., c.secondary), c, "No personas yet",
             ["Give a persona a role and instructions,", "then chat with it or ask Tot to bring it in."], create)), c);
     }
+    let add = if split {
+        el().key("persona-new").size(32., 32.).center().radius(8.).hover_fill(c.hover)
+            .role("button").label("New persona").help("New persona").focusable(true).press_on_return()
+            .cursor(Cursor::Pointer).no_window_drag().child(glyph(&crate::hugeicons::PLUS, 16., c.text))
+            .on_press(composer_commands::open_creator)
+    } else { create };
     let header = header.child(label(&s.catalog.personas.len().to_string(), META, c.muted))
-        .child(el().grow(1.)).child(create);
+        .child(el().grow(1.)).child(add);
     let now = crate::work_area_project::models::now_secs();
     let mut personas = s.catalog.personas.iter().collect::<Vec<_>>();
-    // Busy and unread first, then the most recent conversation.
-    personas.sort_by(|a, b| {
-        let rank = |p: &Persona| (p.status().is_none(),
-            !p.threads.iter().any(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref() && t.unread == Some(true)));
-        rank(a).cmp(&rank(b)).then_with(|| b.latest_reply_at.cmp(&a.latest_reply_at))
-    });
-    let body = list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-        .children(personas.iter().map(|p| persona_roster_row(s, p, c, now)));
-    panel_frame(panel
-        .child(header)
+    personas.sort_by_key(|p| std::cmp::Reverse(p.preview_at.as_ref().or(p.latest_reply_at.as_ref())));
+    let panel = panel.child(header)
         .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
-            .items_center().px(side).pt(12.).pb(24.)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(col().w_full().max_w(640.).gap(18.).items_center().child(body))), c)
+            .px(7.).py(7.).gap(3.).scroll(ScrollSpec { stick_bottom: false })
+            .children(personas.iter().map(|p| persona_roster_row(s, p, c, now))));
+    if split { panel.border_sides([0., 1., 0., 0.], c.edge_soft) } else { panel_frame(panel, c) }
 }
 
 fn flight_title(s: &State) -> &'static str {
@@ -3266,15 +3265,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let work_beside = s.work_area && (bench_split || mini);
     let usage = s.surfaces.active() == Some(DesktopSurface::Usage) || s.surfaces.settings_over_usage;
-    if usage || s.show_personas || s.show_groups || s.show_review {
+    let available = if bench_split { bench_row - bench_width } else { content_width };
+    let persona_split = !s.embedded && !mini && !narrow && available >= 720. && !s.catalog.personas.is_empty();
+    let roster_width = (available * 0.30).clamp(244., 320.);
+    let persona_list = || col().w(roster_width).h_full().child(persona_directory(s, &c, true));
+    if usage || s.show_personas || s.show_review {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let left_pane = if usage {
             let compact = narrow || left_width < 680.;
             let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, 0.);
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_groups { group_chat::page(s, &c, left_width, pane_motion) }
-        else if s.show_review { review::page(s, &c, left_width) }
-        else { persona_directory(s, &c, narrow) };
+        } else if s.show_review { review::page(s, &c, left_width) }
+        else if persona_split {
+            panel_frame(row().grow(1.).min_w(0.).h_full().child(persona_list())
+                .child(col().grow(1.).h_full().center()
+                    .child(empty_state(&c, &icons::PERSONAS, "Select a conversation"))), &c)
+        } else { persona_directory(s, &c, false) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space());
@@ -3354,6 +3360,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None if context_open => content_width - inspector_width,
         None => content_width,
     };
+    let show_roster = persona_split && persona_id.is_some();
+    let panel_width = if show_roster { panel_width - roster_width } else { panel_width };
     let column = (panel_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
     let header_column = if !narrow && !mini && matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) {
         (panel_width - 2. * PROJECT_CHAT_HEADER_MARGIN - 2.).clamp(1., CHAT_COLUMN_MAX)
@@ -3463,7 +3471,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(30.)
         .gap(heading_gap);
     heading = if in_worker && !s.embedded { heading.items_start() } else { heading.items_center() };
-    if !s.embedded && !mini && let Some(id) = persona_id {
+    if !s.embedded && !mini && !show_roster && let Some(id) = persona_id {
         heading = heading.child(persona_back_button(id, false, &c));
     }
     if let Some(back) = worker_back {
@@ -3985,8 +3993,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 participants.push((name.clone(), id.clone()));
             }
         }
+        if !main && message.role == "assistant" && let Some(bot) = message.project_handoffs.first()
+            && let Some(id) = &message.id {
+            transcript = transcript.child(project_exchanges(s, false, message, id, &c).w(column));
+            if bot.reply.is_some() || matches!(bot.status.as_deref(), Some("failed" | "interrupted" | "cancelled" | "completed")) {
+                transcript = transcript.child(project_exchanges(s, true, message, id, &c).w(column));
+            }
+            previous_speaker = None;
+            previous_project_reply = None;
+            rendered_entries += 1;
+            continue;
+        }
         if main_assistant && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
-            transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
+            transcript = transcript.child(project_exchanges(s, true, message, id, &c).w(column)
                 .fold_glide(RAIL_MOTION).fold_feather(0.));
         }
         if mine {
@@ -4059,7 +4078,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         previous_project_reply = project_reply;
         rendered_entries += 1;
         if main && mine && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
-            transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
+            transcript = transcript.child(project_exchanges(s, false, message, id, &c).w(column)
                 .fold_glide(RAIL_MOTION).fold_feather(0.));
         }
     }
@@ -4440,6 +4459,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .flatten().map(|(p, roster)| {
             project_team(s, p, roster, &c, 388., TeamLayout { popover: true, motion: team_motion })
         });
+    let body = if show_roster {
+        row().key("persona-inbox").grow(1.).min_w(0.).h_full().child(persona_list()).child(body)
+    } else { body };
     let chat = panel_frame(body.children(team_popup), &c);
     let chat = if !wide_project && project.is_some() { team_fade(chat, team_motion) } else { chat };
     if bench_split {

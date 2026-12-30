@@ -481,9 +481,6 @@ pub struct Catalog {
     pub generating_image: bool,
     #[serde(default)]
     pub personas: Vec<Persona>,
-    /// Group chats: the user, Tot, personas and project bots in one room.
-    #[serde(default)]
-    pub groups: Vec<GroupRoom>,
 }
 
 impl Catalog {
@@ -495,47 +492,6 @@ impl Catalog {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupMember {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupLatest {
-    pub text: String,
-    pub at: String,
-    pub author: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupRoom {
-    pub id: String,
-    #[serde(default)]
-    pub goal: String,
-    #[serde(default)]
-    pub closed: bool,
-    pub name: String,
-    #[serde(default)]
-    pub members: Vec<GroupMember>,
-    #[serde(default)]
-    pub routing: bool,
-    /// Members replying now.
-    #[serde(default)]
-    pub working: Vec<String>,
-    #[serde(default)]
-    pub latest: Option<GroupLatest>,
-    #[serde(default)]
-    pub latest_reply_id: Option<String>,
-    #[serde(default)]
-    pub updated_at: String,
-    /// The project bot whose project this chat is about.
-    #[serde(default)]
-    pub project: Option<GroupMember>,
-}
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnfinishedWork {
@@ -674,6 +630,10 @@ pub struct Persona {
     /// When the persona last replied in its conversation.
     #[serde(default, skip_serializing)]
     pub latest_reply_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub preview: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub preview_at: Option<String>,
     /// The persona's job, one sentence.
     #[serde(default, skip_serializing)]
     pub description: Option<String>,

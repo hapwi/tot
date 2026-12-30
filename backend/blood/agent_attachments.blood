@@ -45,7 +45,7 @@ priv fn project_files_message(tx: Tx, c: WorkspaceCall, thread: str, ids: str, t
         [c.session.clone(),device.clone(),bot.clone(),text.clone(),ids.clone(),thread.clone(),c.plan.thread.clone()],"")?
     let send = ProjectSend { env:c.env.clone(),bot,project:target.project.clone(),title:target.title.clone(),root:target.root.clone(),
         source,message:message.clone(),raw:"{}",ids:ids.clone(),device,text:text.clone(),identity,
-        session:c.session.clone(),after:"",reply:"",target:thread.clone(),addressed:false,origin:"",room:"",note:"",sender:c.plan.thread.clone() }
+        session:c.session.clone(),after:"",reply:"",target:thread.clone(),addressed:false,origin:"",note:"",sender:c.plan.thread.clone() }
     let response = accept_project_message(tx,tx,send,true)?
     if response.status!=200 && response.status!=202 { return workspace_reply(tx,response)? }
     first(tx,r#"SELECT json_object('threadId',r.thread_id,'messageId',b.message_id,'runId',r.run_id,'status',r.status)

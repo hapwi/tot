@@ -50,12 +50,12 @@ fn palette_matches_typographic_quotes_without_changing_the_original_title() {
 }
 
 #[test]
-fn workspace_navigation_keeps_chats_projects_and_personas_available() {
+fn workspace_navigation_keeps_projects_and_personas_available() {
     for width in [1280., 390.] {
         let mut rt = runtime((width, 760.));
         rt.update(|s, _| s.sidebar = true);
         settle(&mut rt);
-        assert!(find(&rt, "open-groups").is_some());
+        assert!(find(&rt, "open-groups").is_none());
         press(&mut rt, "open-personas");
         settle(&mut rt);
         assert!(rt.state.show_personas);

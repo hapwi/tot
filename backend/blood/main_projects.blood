@@ -40,7 +40,7 @@ fn projects_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> st
     let action = attr(args,"action")
     if args.len()==0 || (args.len()==1 && action=="list") {
         if main_tool_request(host,tx,plan)?=="" && ordered_tool_request(host,tx,plan)?=="" &&
-           routine_tool_request(host,tx,plan)?=="" && group_tool_request(host,tx,plan)?=="" { return report_projects(host,tx,plan)? }
+           routine_tool_request(host,tx,plan)?=="" { return report_projects(host,tx,plan)? }
         if !local_work_enabled(host)? { return r#"{"projects":[]}"# }
         return scalar(tx,"SELECT json_object('projects',json(?),'handoff','Use tot_project_handoff with the projectId. The lead already has the checkout.')",project_overview(host,tx)?,"")?
     }

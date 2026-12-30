@@ -97,7 +97,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
           AND json_array_length(?3,'$.attachments')=0
           AND ((?3->>'createdBy'='user' AND ?1 GLOB 'tot-chat:*' AND ?3->>'commandId'='tot-chat:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_chat_delivery d WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=u.message_id))
-            OR (?3->>'createdBy'='user' AND ?1 GLOB 'tot-p*:*' AND EXISTS(
+            OR (?3->>'createdBy'='user' AND u.payload_json->>'createdBy'='user' AND ?1 GLOB 'tot-p*:*' AND EXISTS(
                 SELECT 1 FROM tot_project_grants g WHERE g.thread_id=?1 AND g.message_id=?3->>'messageId' AND g.mode=t.runtime_mode)
               AND ?3->>'commandId'='act-as:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_project_chat b WHERE b.thread_id=?1 AND b.run_id=?2 AND b.message_id=u.message_id

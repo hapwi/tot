@@ -69,7 +69,7 @@ priv fn release_x(y: f32) -> f32 {
 priv fn path(f: Frame, y: f32) -> f32 {
     let channel = 11.5 + 0.83*std.f32.sin(y*0.076)
     let wall = f.icon-12.65
-    let bend = shoulder(y-f.chats+6.0,32.0)+0.87*shoulder(y-f.personas+5.0,31.0)
+    let bend = shoulder(y-f.personas+6.0,32.0)
     let route = std.f32.lerp(channel,wall,bend)+1.45*shoulder(y-f.projects+7.0,21.0)
     let start = release_y(f)
     std.f32.lerp(release_x(start),route,smooth((start-y-11.0)/26.0))
@@ -129,11 +129,8 @@ priv fn smaller_drops(f: Frame, mut depth: [f32], tip: f32) {
     drip(f,mut depth,Drip { x:39.5,lip:15.2,radius:2.35,reach:15.6,release:FIRST_DRIP },
         smooth((f.time-1.06)/1.38))
     // Only spill paint from glyphs that the main stream actually reached.
-    if f.chats>26.0 && f.chats<release_y(f) {
-        spill(f,mut depth,Drip { x:f.icon-9.25,lip:f.chats-1.3,radius:1.46,reach:10.5,release:7.05 },tip)
-    }
-    if f.personas>27.0 && f.personas<release_y(f) {
-        spill(f,mut depth,Drip { x:f.icon-10.0,lip:f.personas-4.1,radius:1.24,reach:8.4,release:8.26 },tip)
+    if f.personas>26.0 && f.personas<release_y(f) {
+        spill(f,mut depth,Drip { x:f.icon-9.25,lip:f.personas-1.3,radius:1.46,reach:10.5,release:7.05 },tip)
     }
 }
 
