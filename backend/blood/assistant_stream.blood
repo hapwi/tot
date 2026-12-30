@@ -59,7 +59,7 @@ fn stream_read_wait(wire: CodexWire, remaining: u64) -> u64 needs { std.sys.Cloc
     let wait = if remaining > 150_000_000 { 150_000_000u64 } else { remaining }
     // A different kind of frame flushes the other batch, so only one waits.
     let due = if wire.deltas.fragments != 0 { wire.deltas.next_flush }
-        else if wire.commands.text != "" { wire.commands.next_flush }
+        else if wire.commands.bytes != 0 { wire.commands.next_flush }
         else { return wait }
     let now = std.sys.Clock.now()
     if now >= due { return 0 }
@@ -110,7 +110,7 @@ fn provider_frame(db: u64, plan: CodexStart, started: CodexStarted, mut child: s
         } catch {
             error => {
                 flush_assistant(db,plan,started,mut wire.deltas)?
-                flush_command(db,plan,started,mut wire.commands)?
+                flush_commands(db,plan,started,mut wire.commands)?
                 fail error
             }
         }
@@ -119,9 +119,9 @@ fn provider_frame(db: u64, plan: CodexStart, started: CodexStarted, mut child: s
     if wire.deltas.fragments != 0 && (std.sys.Clock.now() >= wire.deltas.next_flush || !may_append(peer,frame)) {
         flush_assistant(db,plan,started,mut wire.deltas)?
     }
-    if wire.commands.text != "" && (std.sys.Clock.now() >= wire.commands.next_flush ||
+    if wire.commands.bytes != 0 && (std.sys.Clock.now() >= wire.commands.next_flush ||
         attr(frame,"method") != "item/commandExecution/outputDelta") {
-        flush_command(db,plan,started,mut wire.commands)?
+        flush_commands(db,plan,started,mut wire.commands)?
     }
     frame
 }
