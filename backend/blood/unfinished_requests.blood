@@ -177,9 +177,15 @@ fn retained_status(host: Tx, work_id: str, run_status: str) -> str needs { SQLit
 }
 
 priv fn session_requests(host: Tx, session: std.json.Value) -> Vec<str> needs { SQLite } fails { DbError } {
+    scoped_requests(host,session,false)?
+}
+
+priv fn scoped_requests(host: Tx, session: std.json.Value, pending_only: bool) -> Vec<str> needs { SQLite } fails { DbError } {
     let out: Vec<str> = Vec.new()
-    let rows = statement(host,r#"SELECT value FROM settings WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
-        AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'threadId'=?3 ORDER BY rowid"#,
+    // Recovery only acts on pending requests. A sibling lookup also needs addressed rows.
+    let state = if pending_only { "AND value->>'status'='pending'" } else { "" }
+    let rows = statement(host,"SELECT value FROM settings WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
+        $state AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'threadId'=?3 ORDER BY rowid",
         [attr(session,"id"),attr(session,"epoch"),attr(session,"threadId")])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? { out.push(column(rows,0)?) }
@@ -465,7 +471,7 @@ fn recover_stranded_requests(host: Tx, tx: Tx, session: std.json.Value) needs { 
         WHERE r.kind='review' AND s.value->>'sessionId'=?1
           AND s.value->>'epoch'=?2 AND s.value->>'phase'!='sent')
         SELECT coalesce(json_group_array(w.value),'[]') FROM outstanding s,json_each(s.value,'$.workIds') w"#,[sid.clone(),epoch.clone()],"[]")?
-    for raw in session_requests(host,session)? {
+    for raw in scoped_requests(host,session,true)? {
         let row = std.json.decode<std.json.Value>(raw)?
         let work_id = attr(row,"workId")
         if attr(row,"status") != "pending" { continue }

@@ -543,3 +543,47 @@ test "addressed image-only replies reach Tot once without treating progress or u
         assert first(host,"SELECT text FROM messages WHERE id='act-as-reply:failed'",[],"")?=="[[act-as:artist]]\n\nArtist could not finish (failed)."
     }
 }
+
+test "open requests recover in creation order after restart and notice late changes" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("open-requests", |dir: str| -> () {
+            let file = "$dir/tot.db"
+            let old = SQLite.open(file)
+            init_execution(old)?
+            initialize(old)?
+            let t = Tx { db: old }
+            let session = bg_test_setup(t,t)?
+            for id in ["z","closed","blocked","a"] {
+                run_sql(t,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at)
+                    VALUES(?1,'p','c','request','','awaiting_request_review','2026','2026')"#,[id.clone()])?
+                save_setting(t,"work-source:$id",first(t,r#"SELECT json_set(?1,'$.sessionId',?1->>'id')"#,
+                    [std.json.encode(session)],"")?)?
+                save_setting(t,"chat-retained-request:$id",first(t,r#"SELECT json_object(
+                    'workId',?1,'sessionId',?2,'epoch',?3,'threadId',?4,'retention','explicit',
+                    'retained',json('true'),'status',CASE ?1 WHEN 'closed' THEN 'addressed'
+                    WHEN 'blocked' THEN 'blocked' ELSE 'pending' END)"#,
+                    [id.clone(),attr(session,"id"),attr(session,"epoch"),attr(session,"threadId")],"")?)?
+            }
+            assert SQLite.close(old)==0
+            let db = SQLite.open(file)
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            initialize(db)?
+            let tx = Tx { db }
+            assert session_requests(tx,session)?.len()==4
+            assert scoped_requests(tx,session,true)?.len()==2
+            // A pending request may not have been marked retained yet.
+            run_sql(tx,"UPDATE settings SET value=json_set(value,'$.retained',json('false')) WHERE key='chat-retained-request:a'",[])?
+            assert background_work_pending(tx,tx)?
+            recover_stranded_requests(tx,tx,session)?
+            recover_stranded_requests(tx,tx,session)?
+            assert first(tx,r#"SELECT json_group_array(value->>'$.workIds[0]' ORDER BY rowid)
+                FROM settings WHERE key GLOB 'chat-request-review:*'"#,[],"")? == r#"["z","a"]"#
+            run_sql(tx,"DELETE FROM settings WHERE key GLOB 'chat-request-review:*'",[])?
+            run_sql(tx,"UPDATE settings SET value=json_set(value,'$.status','addressed') WHERE key IN ('chat-retained-request:z','chat-retained-request:a')",[])?
+            assert !background_work_pending(tx,tx)?
+            run_sql(tx,"UPDATE settings SET value=json_set(value,'$.status','pending') WHERE key='chat-retained-request:closed'",[])?
+            assert background_work_pending(tx,tx)?
+        })?
+    }
+}

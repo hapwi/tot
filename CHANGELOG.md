@@ -48,6 +48,7 @@
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
 - In flight refreshes faster in long conversations with few project tasks.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
+- Tot recovers unfinished requests faster in conversations with many completed requests.
 - Edit and resend a copy of your instructions on desktop or iPhone without losing a draft.
 - Removed the code checkpoint picker from project and worker conversations on desktop and iPhone. You can ask Tot to review or undo changes in chat.
 - Check work and pending plan decisions, message Tot or a project, and start a saved routine from iPhone Shortcuts. Open reviews, terminals, routines and current work from the new Home Screen widget.
