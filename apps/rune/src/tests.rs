@@ -2097,7 +2097,7 @@ fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
         settle(&mut rt);
         assert!(find(&rt, "entry/early-progress/earlier-request").is_some());
         assert!(find(&rt, "entry/early-reply/sender").is_none());
-        assert!(find(&rt, "entry/later-reply/sender").is_some());
+        assert!(find(&rt, "entry/later-reply/sender").is_none());
         assert!(find(&rt, "entry/later-reply/earlier-request").is_none());
         let y = |id: &str| find(&rt, &format!("entry/{id}")).unwrap()[1];
         assert!(y("later") < y("early-progress") && y("early-progress") < y("later-reply"));

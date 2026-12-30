@@ -3295,7 +3295,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     let worker_title = worker.map(Worker::task_title);
     let title = match &s.page {
-        Page::Main => crate::main_chat_name(),
+        Page::Main => match s.surfaces.host_prefs.nickname.trim() {
+            "" | "Tot" => crate::main_chat_name(),
+            nickname => nickname,
+        },
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
         Page::ProjectThread { project, thread } => s.project_thread(project, thread)
@@ -4042,7 +4045,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    if !opening && rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
+    if s.page != Page::Main && !opening && rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()
                 .w(column)
@@ -4107,8 +4110,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(mini_chat_header(s, project, title, &c, work_area_size, worker_status()));
     } else if s.page != Page::Main {
         body = body.child(header);
-    } else if s.embedded {
-        body = body.child(open_channels(&c));
+    } else {
+        if s.embedded {
+            body = body.child(open_channels(&c));
+        }
+        body = body.child(
+            col().key("main-chat-identity").w(column).items_center().pt(12.).gap(4.)
+                .child(mark(s, None, 32., &c).a11y_hidden())
+                .child(label(title, TITLE, c.text).key("main-chat-name").max_w(column).max_lines(1)),
+        );
     }
     // Compact keeps only the draft and its controls.
     if !compact {

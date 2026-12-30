@@ -557,7 +557,7 @@ fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
 }
 
 #[test]
-fn windowed_main_prepend_keeps_reply_text_in_place_when_the_sender_heading_moves() {
+fn windowed_main_prepend_keeps_reply_text_in_place_across_speaker_groups() {
     let (endpoint, _) = serve_with(Duration::ZERO, |path| {
         if path.starts_with("/api/messages?") && path.contains("before=earlier-page") {
             let mut messages: Vec<_> = (0..10).map(|index| json!({
@@ -599,7 +599,7 @@ fn windowed_main_prepend_keeps_reply_text_in_place_when_the_sender_heading_moves
         }).unwrap()
     };
     let before = reply_y(&rt);
-    assert!(find(&rt, "entry/reply-0/sender").is_some());
+    assert!(find(&rt, "entry/reply-0/sender").is_none());
     press(&mut rt, "load-earlier");
     drive(&mut rt, start, "earlier Main page", |rt| rt.state.older.is_none());
     super::tests::settle(&mut rt);

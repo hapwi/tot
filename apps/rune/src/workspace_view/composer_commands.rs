@@ -393,6 +393,7 @@ mod tests {
     #[test]
     fn main_replies_keep_distinct_names_icons_and_historical_recipient() {
         let mut rt = runtime();
+        rt.state.surfaces.host_prefs.nickname = "Nova".into();
         rt.state.messages = serde_json::from_value(json!([
             {"id":"user-msg","role":"user","text":"Review it.\n\n<tot-act-as>{\"invoke\":\"old-persona\",\"name\":\"Retired reviewer\"}</tot-act-as>"},
             {"id":"ordinary","role":"assistant","text":"Tot reply"},
@@ -401,7 +402,10 @@ mod tests {
         ])).unwrap();
         rt.invalidate();
         settle(&mut rt);
-        for key in ["entry/ordinary/sender", "entry/bot-reply/avatar", "entry/persona-reply/avatar", "entry/user-msg/recipient"] {
+        assert!(find(&rt, "entry/ordinary/sender").is_none());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("main-chat-name")
+            && e.text.as_deref() == Some("Nova")));
+        for key in ["main-chat-identity", "entry/bot-reply/avatar", "entry/persona-reply/avatar", "entry/user-msg/recipient"] {
             assert!(find(&rt, key).is_some(), "missing {key}");
         }
         let labels: Vec<_> = rt.elements().into_iter().filter_map(|e| e.label.or(e.text)).collect();
