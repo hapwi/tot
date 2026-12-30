@@ -170,7 +170,7 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
         SELECT source_id,?,?,run_id FROM tot_project_inputs WHERE source_id=? ON CONFLICT(source_id) DO NOTHING"#,
         [origin.clone(),latest.clone(),source.clone()])?
     let receipt = first(tx,r#"SELECT json_object('status','accepted','projectId',b.project_id,
-        'next','Send any other independent handoffs, then call tot_thread_wait once and yield for the report.',
+        'next','After all user-requested handoffs, call tot_thread_wait once and yield for the report.',
         'environmentId',b.environment_id,'threadId',b.thread_id,'runId',b.run_id,'messageId',b.message_id,
         'delivery',CASE WHEN EXISTS(SELECT 1 FROM tot_project_steers WHERE source_id=h.source_id) THEN 'steered'
           WHEN r.status='queued' THEN 'queued' ELSE 'started' END)
