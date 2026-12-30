@@ -37,27 +37,71 @@ fn live_reply_text(text: str) -> str {
     text[0..reply_end(text,start)].clone()
 }
 
-priv fn live_replies(tx: Tx, thread: str, env: str, runs: str) -> str needs { SQLite } fails { DbError } {
+// One connection can extend only its own last streaming reply. Metadata, other
+// messages, run changes and activity are part of the base, even at equal lengths.
+struct LiveReplyBase { shape: str = "", id: str = "", text: str = "", offset: u64 = 0, bytes: u64 = 0 }
+
+priv struct LiveReply { metadata: str, text: str, streaming: bool }
+
+priv fn live_replies(tx: Tx, thread: str, env: str, runs: str) -> Vec<LiveReply> needs { SQLite } fails { DbError } {
     // Native Codex projects each assistant item and its message atomically.
     // A message is keyed exactly as in sync_chat so Rune can extend history.
     let rows = statement(tx,r#"SELECT json_object('id',CASE WHEN EXISTS(
         SELECT 1 FROM tot_chat_delivery d WHERE d.run_id=m.run_id AND d.thread_id=m.thread_id AND d.identity_hash='upgraded')
         THEN m.message_id ELSE 'tot-chat-message:'||?2||':'||m.message_id END,
         'runId',m.run_id,'workId',r.value->>'workId','streaming',json(CASE WHEN m.streaming THEN 'true' ELSE 'false' END),
-        'createdAt',m.created_at),m.payload_json->>'text'
+        'createdAt',m.created_at),m.payload_json->>'text',m.streaming
         FROM json_each(?3) r JOIN orchestration_v2_projection_messages m ON m.run_id=r.value->>'id'
         WHERE m.thread_id=?1 AND m.role='assistant' AND json_type(m.payload_json,'$.text')='text'
           AND length(m.payload_json->>'text')<=500000 ORDER BY m.created_at,m.rowid"#,
         [thread.clone(),env.clone(),runs.clone()])?
     defer { let _ = SQLite.finish(rows) }
-    let items: Vec<str> = []
+    let items: Vec<LiveReply> = []
     while next_row(rows)? {
         let raw = column(rows,1)?
-        if units(raw)>500000 { continue }
-        items.push(first(tx,"SELECT json_set(?,'$.text',?)",[column(rows,0)?,live_reply_text(raw)],"")?)
+        if raw.len()>500000 && units(raw)>500000 { continue }
+        items.push(LiveReply { metadata: column(rows,0)?, text: live_reply_text(raw), streaming: column(rows,2)?=="1" })
     }
-    let replies = std.text.join(items,",")
-    "[$replies]"
+    items
+}
+
+priv fn reply_frame(tx: Tx, thread: str, runs: str, activity: str, replies: Vec<LiveReply>,
+    compact: bool, mut base: LiveReplyBase) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let items: Vec<str> = []
+    let next = LiveReplyBase {}
+    for reply in replies {
+        if compact && items.len()+1==replies.len() && reply.streaming && reply.text.len()<=900000 {
+            let shape = digest("[${std.json.encode(thread)},$runs,$activity,[${std.text.join(items,",")}],${reply.metadata}]")
+            if shape==base.shape && reply.text.starts_with(base.text) {
+                if reply.text.len()==base.text.len() { return "" }
+                let suffix = reply.text[base.text.len()..].clone()
+                let encoded = std.json.encode(suffix)
+                // Count the encoded suffix without its quotes. A sequence of
+                // small frames must still fit in one reconnect snapshot.
+                let size = base.bytes+encoded.len()-2
+                if size<=900000 {
+                    let offset = base.offset
+                    base.offset+=units(suffix)
+                    base.text=reply.text.clone()
+                    base.bytes=size
+                    return "{\"type\":\"append\",\"id\":${std.json.encode(base.id)},\"base\":$offset,\"text\":$encoded}"
+                }
+            }
+            next=LiveReplyBase { shape,id: attr(std.json.decode<std.json.Value>(reply.metadata)?,"id"),
+                text: reply.text.clone(),offset: units(reply.text) }
+        }
+        items.push(first(tx,"SELECT json_set(?,'$.text',?)",[reply.metadata.clone(),reply.text.clone()],"")?)
+    }
+    let data = first(tx,r#"SELECT json_object('type','snapshot','threadId',?,'runs',json(?),'replies',json(?),'activity',json(?))"#,
+        [thread.clone(),runs.clone(),"[${std.text.join(items,",")}]",activity.clone()],"")?
+    if data.len()>900000 {
+        // No future append may refer to a snapshot that was never sent.
+        base=LiveReplyBase {}
+        return ""
+    }
+    if next.shape!="" { next.bytes=data.len() }
+    base=move next
+    data
 }
 
 priv fn live_activity(tx: Tx, thread: str, runs: str) -> str needs { SQLite } fails { DbError } {
@@ -91,9 +135,10 @@ priv fn live_activity(tx: Tx, thread: str, runs: str) -> str needs { SQLite } fa
     "[$activity]"
 }
 
-fn live_snapshot(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn live_frame(host: Tx, tx: Tx, compact: bool, replies_only: bool, mut base: LiveReplyBase) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
     let session = chat_owner(host,tx)?
-    if session=="" { return "" }
+    if session=="" { base=LiveReplyBase {}; return "" }
     let record = std.json.decode<std.json.Value>(session)?
     let thread = attr(record,"threadId")
     let sid = attr(record,"id")
@@ -117,11 +162,9 @@ fn live_snapshot(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.
             json_object('activityWorkId',?3->>'$'))"#,[column(rows,0)?,work,activity],"")?)
     }
     let runs = "[${std.text.join(entries,",")}]"
-    let (replies,activity) = if entries.len()==0 {
-        ("[]","[]")
-    } else {
-        (live_replies(tx,thread,attr(record,"environmentId"),runs)?,live_activity(tx,thread,runs)?)
+    let replies = if entries.len()==0 { Vec.new<LiveReply>() } else {
+        live_replies(tx,thread,attr(record,"environmentId"),runs)?
     }
-    first(tx,r#"SELECT json_object('type','snapshot','threadId',?,'runs',json(?),'replies',json(?),'activity',json(?))"#,
-        [thread,runs,replies,activity],"")?
+    let activity = if entries.len()==0 || replies_only { "[]" } else { live_activity(tx,thread,runs)? }
+    reply_frame(tx,thread,runs,activity,replies,compact,mut base)?
 }

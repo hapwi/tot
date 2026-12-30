@@ -516,7 +516,7 @@ fn routine_views(host: Tx, tx: Tx, histories: bool, now: i64) -> std.json.Value
                 routine = with_member(with_member(routine,"lastRunStatus",member(latest,"status")),"lastError",member(latest,"error"))
             }
         }
-        list.push(routine)
+        list.push(with_member(routine,"runVersion",json_text(routine_run_version(routine))))
     }
     let out = std.json.object()
     out.push("owner",json_text("tot"))
@@ -621,6 +621,18 @@ fn routines_http(host: Tx, tx: Tx, req: http.Request, now: i64) -> http.Response
         return http.Response.json(200,std.json.decode<std.json.Value>(first(host,"SELECT json_object('secret',?,'path',?)",[key,path],"")?)?)
     }
     let action = attr(input,"action")
+    if action=="run" {
+        if !control || chat_access_mode(host)?!="full-access" { return denied(403,"Run now requires full control and full access.") }
+        let request = attr(input,"clientRequestId")
+        let version = attr(input,"runVersion")
+        if !valid_id(id) || !valid_id(request) || version=="" ||
+           scalar(host,"SELECT 1 FROM json_each(?) WHERE key NOT IN ('action','id','clientRequestId','runVersion') LIMIT 1",
+               std.json.encode(input),"")?=="1" { return denied(400,"Choose a saved routine and a new request ID.") }
+        let device = chat_device(host,req)?
+        let receipt = manual_routine_run(host,id,"device:$device",request,now,version)?
+        if !receipt.starts_with("{") { return denied(409,receipt) }
+        return http.Response.json(200,std.json.decode<std.json.Value>(receipt)?)
+    }
     if id == "" || (action != "update" && action != "pause" && action != "resume" && action != "delete") {
         return denied(400,"Choose a routine to edit, pause, resume or delete.")
     }

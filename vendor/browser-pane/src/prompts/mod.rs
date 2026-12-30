@@ -432,6 +432,9 @@ pub struct TabPromptState {
     pub auth_dismissed: HashSet<String>,
     /// Last origin where an agent tab hit an HTTP auth challenge (`sign_in_required`).
     pub agent_auth_required: Option<String>,
+    /// An automatic denial can precede the first snapshot of its document.
+    pub(crate) agent_auth_pending: bool,
+    pub agent_auth_id: u64,
     /// Count of blocked native file choosers on agent-driven tabs.
     pub file_chooser_blocked: u64,
     /// Active dismissible controlled-tab / passkey notice banner and its activation guard.

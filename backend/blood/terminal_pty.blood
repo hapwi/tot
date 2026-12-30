@@ -85,7 +85,7 @@ priv fn terminal_progress(tx: Tx, id: str, generation: str, output: str, status:
     with_terminal_storage(tx,|db: Tx| -> Result<(),DbError> { try terminal_update(db,id,generation,output,status,code) })?
 }
 
-priv fn run_terminal(tx: Tx, job: std.json.Value, env: TerminalEnv)
+priv fn run_terminal(tx: Tx, job: std.json.Value, env: TerminalEnv, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>)
     needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError, std.sys.IoError } {
     let id = attr(job,"terminalId")
     let generation = attr(job,"generation")
@@ -114,13 +114,13 @@ priv fn run_terminal(tx: Tx, job: std.json.Value, env: TerminalEnv)
         // releasing this generation's lease, even on cancellation or error.
         defer { let _ = pty.Pty.kill_and_close(move child) }
         terminal_progress(tx,id,generation,"","running","")?
-        watch_terminal(tx,id,generation,mut child,mut out)?
+        watch_terminal(tx,id,generation,mut child,mut out,inbox)?
     }
     let code = if status is .Exited(value) { "$value" } else { "" }
     terminal_progress(tx,id,generation,terminal_tail(out.text),if status is .Unknown { "error" } else { "exited" },code)?
 }
 
-priv fn watch_terminal(tx: Tx, id: str, generation: str, mut child: pty.Pty, mut out: TerminalText) -> pty.ExitStatus
+priv fn watch_terminal(tx: Tx, id: str, generation: str, mut child: pty.Pty, mut out: TerminalText, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>) -> pty.ExitStatus
     needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError, std.sys.IoError } {
     let poll = 0u64
     let changed = false
@@ -128,6 +128,7 @@ priv fn watch_terminal(tx: Tx, id: str, generation: str, mut child: pty.Pty, mut
         let now = std.sys.Clock.now()
         if now>=poll {
             if !current_terminal(tx,id,generation)? { return .Unknown }
+            forward_terminal_input(inbox,generation,mut child,now)
             if changed {
                 terminal_progress(tx,id,generation,terminal_tail(out.text),"running","")?
                 changed = false
@@ -146,10 +147,10 @@ priv fn watch_terminal(tx: Tx, id: str, generation: str, mut child: pty.Pty, mut
     .Unknown
 }
 
-priv fn run_terminal_claim(tx: Tx, job: std.json.Value, env: TerminalEnv)
+priv fn run_terminal_claim(tx: Tx, job: std.json.Value, env: TerminalEnv, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>)
     needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError } {
     let generation = attr(job,"generation")
-    try { run_terminal(tx,job,env)? } catch {
+    try { run_terminal(tx,job,env,inbox)? } catch {
         _ => terminal_progress(tx,attr(job,"terminalId"),generation,"","error","")?
     }
     with_terminal_storage(tx,|db: Tx| -> Result<(),DbError> {
@@ -176,7 +177,7 @@ priv fn next_terminal(db: u64, environment: str, lane: str, polls: std.sync.Chan
     ""
 }
 
-priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv, polls: std.sync.Channel<u8>)
+priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv, polls: std.sync.Channel<u8>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>)
     needs { SQLite, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc }
     fails { DbError, std.json.Bad } {
     let db = SQLite.open_runtime()
@@ -188,13 +189,13 @@ priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv, polls: std.
         let raw = next_terminal(db,environment,lane,polls)?
         if raw=="" { return }
         let job = std.json.decode<std.json.Value>(raw)?
-        run_terminal_claim(tx,job,env)?
+        run_terminal_claim(tx,job,env,inbox)?
     }
 }
 
-fn serve_terminals(environment: str, lane: str, home: str, path: str, shell: str, polls: std.sync.Channel<u8>)
+fn serve_terminals(environment: str, lane: str, home: str, path: str, shell: str, polls: std.sync.Channel<u8>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc } {
-    try { terminal_loop(environment,lane,TerminalEnv { home: home.clone(), path: path.clone(), shell: shell.clone() },polls)? }
+    try { terminal_loop(environment,lane,TerminalEnv { home: home.clone(), path: path.clone(), shell: shell.clone() },polls,inbox)? }
     catch {
         DbError { code } => std.sys.Stdio.eprintln("Tot terminal worker stopped after a storage failure (SQLite $code)."),
         std.json.Bad { .. } => std.sys.Stdio.eprintln("Tot terminal worker stopped after an invalid claim.")

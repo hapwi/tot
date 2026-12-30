@@ -111,11 +111,14 @@ impl WorkAreaClient {
     }
 
     fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
-        self.checked_response(request).map_err(|error| error.message)
+        self.checked_response(request, None).map_err(|error| error.message)
     }
 
-    fn checked_response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, WorkAreaReadError> {
+    fn checked_response(&self, request: RequestBuilder, etag: Option<&str>) -> Result<reqwest::blocking::Response, WorkAreaReadError> {
         let mut request = request.header("origin", &self.request_origin);
+        if let Some(tag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
         }
@@ -125,7 +128,9 @@ impl WorkAreaClient {
         let response = request
             .send()
             .map_err(|_| WorkAreaReadError { message: "Could not reach the Tot host.".into(), transient: true })?;
-        if !response.status().is_success() {
+        let unchanged = response.status() == reqwest::StatusCode::NOT_MODIFIED
+            && etag.is_some_and(|tag| response.headers().get(reqwest::header::ETAG).is_some_and(|value| value == tag));
+        if !response.status().is_success() && !unchanged {
             let status = response.status();
             let detail = response
                 .json::<Value>()
@@ -202,17 +207,36 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/targets", &[("projectId", project_id)])
     }
 
+    pub(crate) fn search_project(&self, query: &CodeQuery) -> Result<SearchPage, String> {
+        let flag = |enabled| if enabled { "1" } else { "0" };
+        self.get_json("/api/workbench/files", &[
+            ("projectId", &query.project), ("target", &query.target),
+            ("view", "search"), ("q", &query.text), ("case", flag(query.case)),
+            ("word", flag(query.word)), ("regex", flag(query.regex)), ("cursor", &query.cursor),
+        ])
+    }
+
     pub fn files(
         &self,
         project_id: &str,
         path: &str,
         target: &str,
-    ) -> Result<FilesResponse, String> {
+        filter: &str,
+        offset: usize,
+        etag: Option<&str>,
+    ) -> Result<Option<(FilesResponse, Option<String>)>, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
         }
-        self.get_json("/api/workbench/files", &query)
+        let offset = offset.to_string();
+        if offset != "0" {
+            query.push(("offset", &offset));
+        }
+        if !filter.is_empty() {
+            query.push(("filter", filter));
+        }
+        self.refresh_json("/api/workbench/files", &query, etag, "folder listing")
     }
 
     pub fn is_office_viewer(&self, address: &str) -> bool {
@@ -254,11 +278,34 @@ impl WorkAreaClient {
     }
 
     pub fn file(&self, project_id: &str, path: &str, target: &str) -> Result<FileResponse, String> {
+        self.refresh_file(project_id, path, target, None)?
+            .ok_or_else(|| "The host did not return a file.".to_owned())
+    }
+
+    pub(crate) fn refresh_file(
+        &self, project_id: &str, path: &str, target: &str, etag: Option<&str>,
+    ) -> Result<Option<FileResponse>, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
         }
-        self.get_json("/api/workbench/file", &query)
+        Ok(self.refresh_json::<FileResponse>("/api/workbench/file", &query, etag, "file preview")?
+            .map(|(mut file, tag)| { file.etag = tag; file }))
+    }
+
+    pub(crate) fn refresh_json<T: DeserializeOwned>(
+        &self, path: &str, query: &[(&str, &str)], etag: Option<&str>, label: &str,
+    ) -> Result<Option<(T, Option<String>)>, String> {
+        let url = self.url(path, query)?;
+        let response = self.checked_response(self.client.get(url).header("accept", "application/json"), etag)
+            .map_err(|error| error.message)?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        let tag = response.headers().get(reqwest::header::ETAG)
+            .and_then(|s| s.to_str().ok()).filter(|s| s.len() <= 128).map(str::to_owned);
+        let value = response.json().map_err(|_| format!("The host returned an unreadable {label}."))?;
+        Ok(Some((value, tag)))
     }
 
     pub fn content_bytes(
@@ -335,7 +382,7 @@ impl WorkAreaClient {
         query: &[(&str, &str)],
     ) -> Result<T, WorkAreaReadError> {
         let url = self.url(path, query).map_err(|message| WorkAreaReadError { message, transient: false })?;
-        self.checked_response(self.client.get(url).header("accept", "application/json"))?
+        self.checked_response(self.client.get(url).header("accept", "application/json"), None)?
             .json()
             .map_err(|_| WorkAreaReadError {
                 message: "The host returned an unreadable workbench response.".into(),
@@ -433,6 +480,20 @@ impl WorkAreaClient {
             &[("sessionId", session_id), ("kind", kind)],
         )?;
         self.response(self.client.get(url))
+    }
+
+    pub(crate) fn simulator_frame(&self, session: &str) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        self.simulator_media(session, "screenshot")?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Could not read the device screenshot.".to_owned())?;
+        if bytes.len() as u64 > LIMIT || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("The device returned an invalid or oversized screenshot.".into());
+        }
+        Ok(bytes)
     }
 
     pub fn simulator_screenshot(
@@ -619,6 +680,37 @@ pub struct FilesResponse {
     pub entries: Vec<FileEntry>,
     #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
+    #[serde(default)]
+    pub total: Option<usize>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CodeQuery {
+    pub project: String,
+    pub target: String,
+    pub text: String,
+    pub case: bool,
+    pub regex: bool,
+    pub word: bool,
+    pub cursor: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SearchPage {
+    pub matches: Vec<SearchLine>,
+    pub cursor: String,
+    pub scanned: usize,
+    pub total: usize,
+    pub skipped: usize,
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct SearchLine {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -632,6 +724,8 @@ pub struct FileEntry {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileResponse {
+    #[serde(skip)]
+    pub(crate) etag: Option<String>,
     #[serde(default)]
     pub path: String,
     #[serde(default)]
@@ -824,7 +918,9 @@ pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
                 .get("physical")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if platform != "ios" || physical {
+            if !matches!(platform, "ios" | "android") || physical
+                || (platform == "android" && item.get("physical") != Some(&Value::Bool(false)))
+            {
                 return None;
             }
             let id = item
@@ -847,8 +943,14 @@ pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
                 .or_else(|| item.get("version"))
                 .or_else(|| item.get("runtime"))
                 .and_then(Value::as_str)
-                .unwrap_or("iOS")
-                .to_owned();
+                .unwrap_or_default();
+            let runtime = if platform == "android" && !runtime.starts_with("Android") {
+                format!("Android {runtime}").trim_end().to_owned()
+            } else if runtime.is_empty() {
+                "iOS".to_owned()
+            } else {
+                runtime.to_owned()
+            };
             let state = item
                 .get("state")
                 .and_then(Value::as_str)

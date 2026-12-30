@@ -17,6 +17,7 @@ use crate::{
 use rune::{Color, Cursor, El, Icon, Image, Key, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text, text_input};
 
 mod pull_file_diff;
+mod review;
 
 const TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
 const SECTION: TextStyle = TextStyle::new(11., 600.).lh(15.);
@@ -844,7 +845,7 @@ fn pull_request_list<S: 'static>(
         } else {
             let now = models::now_secs();
             for pr in &found.pull_requests {
-                list = list.child(pull_request_row(tab_id, pr, &p.extra.avatars, now, c, narrow, get_mut));
+                list = list.child(pull_request_row(tab_id, pr, found, &p.extra.avatars, now, c, narrow, get_mut));
             }
             if found.has_more && pulls.limit < 100 {
                 list = list.child(el().w_full().px(6.).py(8.).child(button(
@@ -888,6 +889,7 @@ fn pull_request_list<S: 'static>(
 fn pull_request_row<S: 'static>(
     tab_id: u64,
     pr: &PullRequestSummary,
+    list: &models::PullRequestList,
     avatars: &PullAvatars,
     now: i64,
     c: &ThemeColors,
@@ -895,7 +897,9 @@ fn pull_request_row<S: 'static>(
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let number = pr.number;
-    let source = crate::workspace_view::pull_request_links::source_link(&pr.url, number).then(|| pr.url.clone());
+    // Older hosts know how to list Source pulls but cannot open their details.
+    let source = (!list.source_detail && crate::workspace_view::pull_request_links::source_link(
+        &pr.url, &list.repository, number)).then(|| pr.url.clone());
     let author = pr.author.as_ref().map(|a| a.login.as_str());
     let title_line = row().w_full().gap(6.).items_start().child(
         txt(&pr.title, LABEL, c.text)
@@ -919,7 +923,7 @@ fn pull_request_row<S: 'static>(
             side = side.child(txt(format!("{} failed", pr.checks.failed), META, c.error));
         }
     }
-    if source.is_none() { side = side.child(diff_stat(pr.additions, pr.deletions, c)); }
+    if source.is_none() && !list.source_detail { side = side.child(diff_stat(pr.additions, pr.deletions, c)); }
     meta = meta.child(el().grow(1.)).child(side);
     let mut info = col().grow(1.).shrink().min_w(0.).gap(4.).child(title_line).child(meta);
     if pr.review.is_some() || (!narrow && !pr.labels.is_empty()) {
@@ -1003,12 +1007,16 @@ fn pull_request_detail<S: 'static>(
         .as_ref()
         .map(|d| d.summary.url.clone())
         .filter(|u| u.starts_with("https://"))
-        .or_else(|| pull.repository.as_ref().map(|repo| format!("https://github.com/{repo}/pull/{}", pull.number)))
+        .or_else(|| pull.repository.as_ref().map(|repo| if pull.source {
+            format!("https://source.tanstack.com/@{repo}/pull/{}", pull.number)
+        } else {
+            format!("https://github.com/{repo}/pull/{}", pull.number)
+        }))
     {
         bar = bar.child(toolbar_icon(
-            "pull-github",
-            "Open on GitHub",
-            &crate::icons::GITHUB,
+            if pull.source { "pull-source" } else { "pull-github" },
+            if pull.source { "Open on Source" } else { "Open on GitHub" },
+            if pull.source { &crate::hugeicons::EXTERNAL_LINK } else { &crate::icons::GITHUB },
             false,
             c,
             move |s: &mut S| get_mut(s).request_open_url_in_browser(url.clone()),
@@ -1045,6 +1053,7 @@ fn pull_request_detail<S: 'static>(
         .child(bar)
         .children(refresh_error)
         .child(col().w_full().grow(1.).min_h(0.).min_w(0.).child(body))
+        .children(review::panel(tab_id, pull, c, get_mut))
 }
 
 fn pull_request_overview<S: 'static>(
@@ -1345,7 +1354,11 @@ fn conversation<S: 'static>(
         list = list.child(comment_form(tab_id, pull, pr, c, get_mut));
     } else if !pr.can_write {
         list = list.child(para(
-            "Your GitHub account on the Tot host can read this repository but can’t change its pull requests.",
+            if pull.source {
+                "Select a line number in Files to review changes. Open on Source for the full discussion or to merge."
+            } else {
+                "Your GitHub account on the Tot host can read this repository but can’t change its pull requests."
+            },
             META,
             c.muted,
         ));

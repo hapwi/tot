@@ -15,7 +15,7 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
 }
 
 priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbacks, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState)
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
     if prepare_thread_start(Tx { db },plan)? {
@@ -221,7 +221,7 @@ priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs 
 
 fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
     polls: std.sync.Channel<u8>)
-    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let env_map = std.sys.EnvMap.from(base_env)?
         provide { std.sys.Env.Fixed(env_map) } {
@@ -310,7 +310,7 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
 
 fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
     polls: std.sync.Channel<u8>)
-    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open_runtime()
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }

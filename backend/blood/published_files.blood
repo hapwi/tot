@@ -244,7 +244,15 @@ fn media_http(host: Tx, tx: Tx, req: http.Request, home: str) -> http.Response
 const ARTIFACT_HEAD: str = r#"<style>:root{color-scheme:light dark}html,body{margin:0;font-family:var(--font-sans,system-ui);color:var(--foreground);background:transparent}img,video,svg{max-width:100%}</style><script>addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='tot:theme')return;for(const [k,v] of Object.entries(e.data.values??{}))if(k.startsWith('--'))document.documentElement.style.setProperty(k,v)});new ResizeObserver(()=>parent.postMessage({type:'tot:height',height:Math.ceil(document.body.getBoundingClientRect().height)},'*')).observe(document.documentElement);parent.postMessage({type:'tot:ready'},'*');</script>"#
 
 fn artifact_http(host: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs } fails { DbError } {
-    let saved = setting(host,"artifact:${query_arg(req,"id","")}","{}")?
+    let id = query_arg(req,"id","")
+    let private_html = scalar(host,r#"SELECT v.html FROM tot_html_visuals v JOIN tot_photos p ON p.id=v.photo_id
+        WHERE p.id=? AND p.message_id IS NOT NULL AND p.meta->>'$.htmlRender.attachmentId'=p.id"#,id,"")?
+    if private_html!="" {
+        return http.Response.text(200,private_html).with_content_type("text/html; charset=utf-8")
+            .with_header("Content-Security-Policy","sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+            .with_header("Cache-Control","private, no-store").with_header("X-Content-Type-Options","nosniff")
+    }
+    let saved = setting(host,"artifact:$id","{}")?
     let html = scalar(host,"SELECT coalesce(?->>'html','')",saved,"")?
     let file = scalar(host,"SELECT coalesce(?->>'attachmentId','')",saved,"")?
     if html=="" && file.ends_with("-html") {

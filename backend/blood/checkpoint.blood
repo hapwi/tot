@@ -50,9 +50,11 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
     let base = checkpoint_ref(tx,context.scope,previous)?
     let target = checkpoint_ref(tx,context.scope,context.ordinal)?
     let repo = CheckpointGit { cwd: context.cwd.clone(), index: "/dev/null" }
-    let baseline = has_snapshot(repo,base)
-    let result = snapshot(context.cwd,target)?
-    let files = if result == "ready" && baseline { changed_files(repo,base,target) } else { "[]" }
+    let base_oid = snapshot_oid(repo,base)
+    let baseline = base_oid!=""
+    let target_oid = snapshot(context.cwd,target)?
+    let result = if full_commit(target_oid) { "ready" } else { target_oid.clone() }
+    let files = if result == "ready" && baseline { changed_files(repo,base_oid,target_oid) } else { "[]" }
     // Do not hold a SQLite writer during Git I/O. Verify ownership again
     // before publishing both snapshots, the run outcome and the receipt.
     transaction(db,true,|mut t: Tx| -> () {
@@ -60,6 +62,10 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
         let now = first(t,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
         let cmd = std.json.decode<std.json.Value>(first(t,"SELECT json_object('threadId',?,'commandId',?)",
             [job.thread.clone(),job.command.clone()],"")?)?
+        if base_oid!="" && !marked(t,"checkpoint-object:${digest(base)}")? {
+            save_setting(t,"checkpoint-object:${digest(base)}",std.json.encode(base_oid))?
+        }
+        if result=="ready" { save_setting(t,"checkpoint-object:${digest(target)}",std.json.encode(target_oid))? }
         let parent = checkpoint_id(context.scope,previous)
         let id = checkpoint_id(context.scope,context.ordinal)
         if scalar(t,"SELECT 1 FROM orchestration_v2_projection_checkpoints WHERE checkpoint_id=? AND (status='ready' OR run_id IS NOT NULL)",parent,"")? == "" {

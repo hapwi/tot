@@ -1,0 +1,78 @@
+namespace tot
+
+// Compute the tree before filtering or slicing. A name shared by multiple heads
+// is ambiguous, so only follow a unique parent within this registered origin.
+// A cycle contributes individual links instead of recursing indefinitely.
+priv fn forge_pull_page(tx: Tx, f: ForgeScope, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    let all = forge_linked_pulls(tx,f)?
+    let states = if args.get_view("states").is_some() { std.json.encode(member(args,"states")) } else { "[]" }
+    let cursor = attr(args,"cursor")
+    let prefix = digest("${f.environment}\n${f.thread}\n$states\n$all")
+    let offset = if cursor=="" { 0i64 } else { std.num.parse_i64(std.text.strip_prefix(cursor,"$prefix:") ?? "") ?? -1i64 }
+    if offset<0 || (cursor!="" && offset==0) || offset>1000000 { return "PR links changed. Start again without a cursor." }
+    let limit = member(args,"limit").as_i64() ?? 30i64
+    first(tx,r#"WITH RECURSIVE links AS (
+        SELECT value v,value->>'number' n,value->>'$.snapshot.headBranch' head,value->>'$.snapshot.baseBranch' base,
+            value->>'$.snapshot.state' state FROM json_each(?1,'$.pullRequests')),
+        parents AS (SELECT l.*, (SELECT min(p.n) FROM links p WHERE p.n!=l.n AND p.head=l.base AND p.head!=''
+            AND coalesce(p.v->>'$.snapshot.fork',0)=0 AND coalesce(l.v->>'$.snapshot.fork',0)=0
+            HAVING count(*)=1) parent FROM links l),
+        tree(n,root,depth) AS (SELECT n,n,1 FROM parents WHERE parent IS NULL
+            UNION ALL SELECT l.n,t.root,t.depth+1 FROM tree t JOIN parents l ON l.parent=t.n WHERE t.depth<100),
+        grouped AS (SELECT l.*,coalesce(t.root,l.n) root,coalesce(t.depth,1) depth,
+            count(*) OVER(PARTITION BY coalesce(t.root,l.n)) size FROM links l LEFT JOIN tree t USING(n)),
+        filtered AS (SELECT g.*,nullif(s.watch_until,'off') watching,row_number() OVER(ORDER BY root DESC,depth,n) pos
+            FROM grouped g LEFT JOIN tot_pull_subscriptions s ON s.ref=g.v->>'key' AND s.thread_id=?1->>'threadId'
+              AND s.environment_id=?2 AND s.project_id=?3 WHERE ?4='[]' OR g.state IN (SELECT value FROM json_each(?4))),
+        page AS (SELECT * FROM filtered WHERE pos>CAST(?5 AS INTEGER) ORDER BY pos LIMIT CAST(?6 AS INTEGER)),
+        chains AS (SELECT root,json_group_array(n ORDER BY depth,n) numbers FROM grouped WHERE size>1
+             AND root IN (SELECT root FROM page) GROUP BY root)
+        SELECT json_object('threadId',?1->>'threadId','pullRequests',json((SELECT json_group_array(
+            json_set(v,'$.state',state,'$.title',v->>'$.snapshot.title','$.headSha',v->>'$.snapshot.headSha',
+            '$.isDraft',json(v->'$.snapshot.isDraft'),'$.watching',watching,'$.stack',
+            json(CASE WHEN size>1 THEN json_object('kind','derived','position',depth,'size',size) END)) ORDER BY pos) FROM page)),
+            'chains',json((SELECT json_group_array(json_object('kind','derived','numbers',json(numbers)) ORDER BY root DESC) FROM chains)),
+            'nextCursor',CASE WHEN (SELECT count(*) FROM filtered)>?5+?6 THEN ?7 END)"#,
+        [all,f.environment.clone(),f.project.clone(),states,"$offset","$limit","$prefix:${offset+limit}"],"")?
+}
+
+priv fn forge_batch_read(tx: Tx, f: ForgeScope, plan: CodexStart, started: CodexStarted, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad, GitHubError } {
+    let urls = member(args,"urls")
+    let results = r#"{"pulls":[],"invalidUrls":[]}"#
+    for i in 0..urls.len() {
+        let url = (urls.at(i) ?? .Null).as_str() ?? ""
+        let target = scalar(tx,"SELECT json_object('url',?)",url.trim(),"")?
+        let n = forge_number(f,"pull",std.json.decode<std.json.Value>(target)?)
+        if n=="" {
+            results = first(tx,"SELECT json_insert(?,'$.invalidUrls[#]',?)",[results,url],"")?
+            continue
+        }
+        if first(tx,"SELECT 1 FROM json_each(?,'$.pulls') WHERE value->>'number'=CAST(? AS INTEGER)",[results.clone(),n.clone()],"")?=="1" { continue }
+        if !forge_live(tx,plan,started,"link_pull_requests",args,f)? || !forge_same(f) {
+            fail GitHubError { status:409,error:"The project or current assignment changed." }
+        }
+        let pull = forge_pull_view(f,n)?
+        results = first(tx,"SELECT json_insert(?,'$.pulls[#]',json(?))",[results,std.json.encode(pull)],"")?
+    }
+    results
+}
+
+priv fn forge_batch_link(tx: Tx, f: ForgeScope, data: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let pulls = member(std.json.decode<std.json.Value>(data)?,"pulls")
+    let result = scalar(tx,r#"SELECT json_object('linked',json_array(),'alreadyLinked',json_array(),
+        'invalidUrls',json(?->'invalidUrls'))"#,data,"")?
+    for i in 0..pulls.len() {
+        let raw = std.json.encode(pulls.at(i) ?? .Null)
+        let link = forge_link_pull(tx,f,scalar(tx,"SELECT ?->>'number'",raw,"")?,raw)?
+        result = first(tx,r#"SELECT json_insert(?1,CASE WHEN ?2->>'alreadyLinked' THEN '$.alreadyLinked[#]'
+            ELSE '$.linked[#]' END,?2->>'$.pullRequest.number')"#,[result,link],"")?
+    }
+    first(tx,r#"SELECT json_object('threadId',?1,'linkedCount',json_array_length(?2,'$.linked'),
+        'invalidUrls',json(?2->'invalidUrls'),'linked',json(CASE WHEN ?2->'linked'='[]' THEN '[]'
+           ELSE json_array(json_object('host',?3,'repository',?4,'numbers',json(?2->'linked'))) END),
+        'alreadyLinked',json(CASE WHEN ?2->'alreadyLinked'='[]' THEN '[]'
+           ELSE json_array(json_object('host',?3,'repository',?4,'numbers',json(?2->'alreadyLinked'))) END))"#,
+        [f.thread.clone(),result,f.domain.clone(),f.repo.clone()],"")?
+}

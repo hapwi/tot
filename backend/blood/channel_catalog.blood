@@ -9,9 +9,9 @@ fn channel_environment(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError
     env
 }
 
-priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str) -> str
+priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str, selected: str="") -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
-    let thread = stored_json(host,"act-as-thread:$bot")?.as_str() ?? ""
+    let thread = if selected=="" { stored_json(host,"act-as-thread:$bot")?.as_str() ?? "" } else { selected.clone() }
     if !thread.starts_with("tot-project-bot:") || !project_conversation(host,tx,env,project,thread)? { return "{}" }
     first(tx,r#"WITH active AS (
           SELECT run_id,status,coalesce(payload_json->>'startedAt',requested_at) started
@@ -24,7 +24,7 @@ priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str) -> 
             AND m.role='assistant' AND m.streaming=0 AND length(trim(m.payload_json->>'text'))>0
           ORDER BY m.updated_at DESC,m.rowid DESC LIMIT 1
         )
-        SELECT json_object('threadId',t.thread_id,'latestReplyId',(SELECT message_id FROM reply),
+        SELECT json_object('threadId',t.thread_id,'title',t.title,'group',json(t.payload_json->'group'),'latestReplyId',(SELECT message_id FROM reply),
           'activeRunId',a.run_id,'startedAt',a.started,
           'working',json(CASE WHEN a.status='running' THEN 'true' ELSE 'false' END),
           'starting',json(CASE WHEN a.status IN ('preparing','starting') THEN 'true' ELSE 'false' END),
@@ -32,7 +32,7 @@ priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str) -> 
             WHERE q.thread_id=?1 AND q.status='queued') THEN 'true' ELSE 'false' END),
           'lastActivityAtMs',coalesce((SELECT CAST(round(unixepoch(max(updated_at),'subsec')*1000) AS INTEGER)
             FROM orchestration_v2_projection_messages WHERE thread_id=?1),0))
-        FROM (SELECT thread_id FROM orchestration_v2_projection_threads
+        FROM (SELECT thread_id,title,payload_json FROM orchestration_v2_projection_threads
             WHERE thread_id=?1 AND project_id=?2 AND deleted_at IS NULL AND archived_at IS NULL) t
         LEFT JOIN active a ON true"#,
         [thread,project.clone(),bot.clone(),env.clone()],"{}")?
@@ -57,7 +57,7 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
         'working',json(coalesce(?3->'working','false')),'starting',json(coalesce(?3->'starting','false')),
         'queued',json(coalesce(?3->'queued','false')),
         'threads',json(CASE WHEN thread IS NULL THEN '[]' ELSE json_array(json_object(
-          'threadId',thread,'title','Main conversation','latestReplyId',reply,
+          'threadId',thread,'title',coalesce(?3->>'title','Main conversation'),'group',json(?3->'group'),'latestReplyId',reply,
           'unread',json(CASE WHEN reply IS NOT NULL AND ?4!=json_quote(reply) THEN 'true' ELSE 'false' END),
           'working',json(?3->'working'),'executing',json(?3->'working'))) END)) FROM channel"#,
         [record.clone(),bot.clone(),activity.clone(),setting(host,"persona-read:$env:$thread","")?,folder.clone(),
@@ -81,7 +81,21 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
             let bot = bot_id(host,env,project)?
             let activity = channel_activity(host,tx,env,project,bot)?
             let folder = std.path.file_name_in(.Posix,root) ?? ""
-            entries.push(std.json.decode<std.json.Value>(channel_entry(host,env,raw,bot,activity,folder)?)?)
+            let entry = channel_entry(host,env,raw,bot,activity,folder)?
+            let extra = statement(host,r#"SELECT j.value FROM json_each(?) j JOIN settings s ON s.key='project-conversation:'||j.value
+                WHERE s.value->>'botId'=? AND s.value->>'projectId'=? AND s.value->>'environmentId'=? ORDER BY j.key"#,
+                [setting(host,"act-as-threads:$bot","[]")?,bot.clone(),project.clone(),env.clone()])?
+            defer { let _ = SQLite.finish(extra) }
+            while next_row(extra)? {
+                let id = column(extra,0)?
+                let more = channel_activity(host,tx,env,project,bot,id)?
+                if more=="{}" { continue }
+                entry = first(host,r#"SELECT json_insert(?1,'$.threads[#]',json_set(?2,
+                   '$.unread',json(CASE WHEN ?2->>'latestReplyId' IS NOT NULL AND ?3!=json_quote(?2->>'latestReplyId') THEN 'true' ELSE 'false' END),
+                   '$.model',json(?4->'selection'),'$.executing',json(?2->'working')))"#,
+                    [entry,more,setting(host,"persona-read:$env:$id","")?,setting(host,"project-thread-model:$id","null")?],"")?
+            }
+            entries.push(std.json.decode<std.json.Value>(entry)?)
         }
     }
     std.json.encode(entries)
@@ -134,6 +148,8 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
     if flight {
         let items = flight_items(host,tx,env,flight_routes(host,snapshot.entries)?,false)?
         page = first(host,"SELECT json_set(?,'$.unfinishedWork',json(?))",[page,items],"")?
+        let plan = ordered_overview(host,tx,env)?
+        if plan!="null" { page = first(host,"SELECT json_set(?,'$.workPlan',json(?))",[page,plan],"")? }
     }
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
 }
@@ -152,7 +168,7 @@ fn mark_channel_read(host: Tx, tx: Tx, req: http.Request) -> http.Response needs
     }
     let project = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
     if env == channel_environment(host,tx)? && project != "" && chat_owner(host,tx)? != "" {
-        let activity = if thread.starts_with("tot-persona:") { "{}" } else { channel_activity(host,tx,env,project,bot_id(host,env,project)?)? }
+        let activity = if thread.starts_with("tot-persona:") { "{}" } else { channel_activity(host,tx,env,project,bot_id(host,env,project)?,thread)? }
         if (activity == "{}" && persona_latest_reply(host,tx,env,thread)? == message) ||
            first(host,"SELECT 1 WHERE ?1->>'threadId'=?2 AND ?1->>'latestReplyId'=?3",[activity,thread.clone(),message.clone()],"")? == "1" {
             let key = "persona-read:$env:$thread"
@@ -172,7 +188,10 @@ priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, com
         UNION SELECT substr(key,length(?1)+1) FROM settings WHERE key>=?1 AND key<?2
             AND value NOT IN ('false','null','0'))"#,["dismissed-worker:$env:","dismissed-worker:$env;"],"[]")?
     let tree = r#"WITH RECURSIVE
-        bots AS (SELECT value bot,value->>'threadId' lead,value->>'projectId' project FROM json_each(?1)),
+        bots AS (SELECT value bot,coalesce(value->>'threadId',value->>'id') lead,value->>'projectId' project FROM json_each(?1)),
+        roots AS (SELECT lead,id,project FROM (SELECT lead,lead id,project FROM bots WHERE lead IS NOT NULL
+            UNION ALL SELECT b.lead,j.value->>'threadId',b.project FROM bots b,json_each(b.bot,'$.threads') j
+                WHERE j.value->>'threadId' IS NOT b.lead)),
         children AS (
             SELECT t.thread_id id,t.project_id project,t.payload_json->>'$.lineage.parentThreadId' parent,
                 t.title,t.payload_json body FROM orchestration_v2_projection_threads t
@@ -182,16 +201,16 @@ priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, com
               AND t.project_id IN (SELECT project FROM bots)
         ),
         tree(root,id,project) AS (
-            SELECT lead,lead,project FROM bots WHERE lead IS NOT NULL
+            SELECT lead,id,project FROM roots
             UNION SELECT ?2,?2,NULL WHERE ?2!=''
             UNION SELECT tree.root,c.id,c.project FROM tree JOIN children c ON c.parent=tree.id
               WHERE tree.project IS NULL OR tree.project=c.project
         ),
         workers AS (
-            SELECT tree.root,c.id,c.parent,c.title,r.status,c.body->>'settledAt' settled,r.completed_at,
+            SELECT tree.root,c.id,coalesce((SELECT lead FROM roots WHERE roots.id=c.parent),c.parent) parent,c.title,r.status,c.body->>'settledAt' settled,r.completed_at,
                 json_object('threadId',c.id,'title',c.title,'status',r.status,'runId',r.run_id,
                   'activeRunId',CASE WHEN r.status IN ('preparing','starting','running','waiting') THEN r.run_id END,
-                  'branch',c.body->>'branch','worktree',c.body->>'worktreePath',
+                  'branch',c.body->>'branch','worktree',c.body->>'worktreePath','group',json(c.body->'group'),
                   'driverKind',r.provider,'model',r.payload_json->>'$.modelSelection.model',
                   'finishedAtMs',CAST(round(unixepoch(r.completed_at,'subsec')*1000) AS INTEGER),
                   'settled',json(CASE WHEN c.body->>'settledAt' IS NULL THEN 'false' ELSE 'true' END)) detail
@@ -214,10 +233,21 @@ priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, com
             ORDER BY p.key) FROM json_each(?4) p LEFT JOIN bots ON project=p.value->>'projectId'"#
         return first(tx,"$tree $summary",[entries.clone(),main.clone(),hidden,main_projects(host,tx)?],"[]")?
     }
-    let catalog = r#"SELECT json_object('activityWorkers',json((SELECT json_group_array(json_object(
+    let catalog = r#", issue_links AS (
+        SELECT tree.root,tree.id,json_group_array(json_object('host',i.value->>'host',
+          'repository',i.value->>'repository','number',i.value->>'number','state',i.value->>'state',
+          'title',substr(coalesce(i.value->>'title',''),1,160)) ORDER BY i.key DESC) items
+        FROM tree JOIN orchestration_v2_projection_threads t ON tree.id=t.thread_id AND tree.project=t.project_id,
+          json_each(t.payload_json,'$.issues') i
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND i.type='object'
+          AND i.value->>'host' IN ('source.tanstack.com','github.com') AND json_type(i.value,'$.repository')='text'
+          AND json_type(i.value,'$.number')='integer' AND i.value->>'number'>0 AND i.value->>'state' IN ('open','closed')
+        GROUP BY tree.root,tree.id
+    ) SELECT json_object('activityWorkers',json((SELECT json_group_array(json_object(
             'threadId',id,'rootThreadId',root,'title',title) ORDER BY id)
             FROM workers WHERE status='running' AND settled IS NULL)),
           'projectBots',json((SELECT json_group_array(json_set(bot,
+            '$.issueLinks',json((SELECT json_group_object(id,json(items)) FROM issue_links WHERE root=lead)),
             '$.workers',json((SELECT json_group_array(json(detail) ORDER BY id) FROM workers
                 WHERE parent=lead AND settled IS NULL AND status IN ('preparing','starting','running','waiting','queued'))),
             '$.subagents',json((SELECT json_group_object(parent,json(items)) FROM (
@@ -258,6 +288,8 @@ test "channel workers follow registered roots and exclude unrelated activity" {
             status,requested_at,payload_json) SELECT 'run-'||thread_id,thread_id,1,'codex','codex',
             CASE WHEN payload_json->>'settledAt' IS NULL THEN 'running' ELSE 'completed' END,'now','{}'
             FROM orchestration_v2_projection_threads"#,[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.issues',
+            json_array(json_object('host','github.com','repository','team/demo','title','Fix export','number',1,'state','open')))"#,[])?
         save_setting(tx,"dismissed-worker:env:dismissed","true")?
         let entries = r#"[{"projectId":"p","name":"Z","threadId":"lead","pinned":true},
             {"projectId":"q","name":"A","pinned":false}]"#
@@ -267,6 +299,10 @@ test "channel workers follow registered roots and exclude unrelated activity" {
             AND ?1->>'$.activityWorkers[2].rootThreadId'='lead'
             AND json_array_length(?1,'$.projectBots[0].workers')=1
             AND ?1->>'$.projectBots[0].workers[0].threadId'='active'
+            AND ?1->>'$.projectBots[0].issueLinks.active[0].number'=1
+            AND ?1->>'$.projectBots[0].issueLinks.closed[0].title'='Fix export'
+            AND ?1->'$.projectBots[0].issueLinks.other' IS NULL AND ?1->'$.projectBots[0].issueLinks.dismissed' IS NULL
+            AND ?1->'$.projectBots[1].issueLinks.active' IS NULL
             AND ?1->>'$.projectBots[0].subagents.active[0].threadId'='nested'
             AND json_array_length(?1,'$.projectBots[0].settledWorkers')=1
             AND ?1->>'$.projectBots[0].settledWorkers[0].threadId'='closed'"#,inventory,"")? == "1"

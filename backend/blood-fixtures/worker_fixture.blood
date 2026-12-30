@@ -5,6 +5,7 @@ struct Peer {
     pos: u64 = 0
     turn: str = ""
     main_chat: bool = false
+    full: bool = false
     cwd: str
     context: str = ""
     quote: str = ""
@@ -153,6 +154,7 @@ priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     }
     assert attr(start,"method") == (if resume { "thread/resume" } else { "thread/start" })
     let s = start.get("params")?
+    p.full = attr(s,"sandbox")=="danger-full-access"
     if main_chat { assert attr(s,"developerInstructions").contains("You are Tot") }
     if resume { assert attr(s,"threadId") == "fixture-thread" }
     assert attr(s,"cwd") == cwd && (main_chat || exists("tot.db")? || exists(".git")?)

@@ -166,3 +166,65 @@ fn popup_destination_only_displays_safe_origins() {
         assert!(popup_origin(url).is_none());
     }
 }
+
+// The managed surface never receives the message, default text, realm, or
+// origin. Even an exact ID cannot grant a permission or submit credentials.
+impl Engine {
+    pub(crate) fn managed_prompt(&self, tab: TabId) -> Option<(&'static str, Value)> {
+        if !super::super::bot_input(tab) { return None; }
+        let prompt = self.prompt(tab)?;
+        let ready = prompt.armed;
+        let auth_id = match prompt.request {
+            Request::Dialog(d) => return Some(("dialog", json!({
+                "dialogId":d.id.to_string(), "kind":d.kind.as_str(), "ready":ready
+            }))),
+            Request::Blocked(Step::File) => return Some(("fileChooser", json!({"pending":true}))),
+            Request::Auth(a) => a.id.to_string(),
+            Request::Blocked(Step::SignIn) => {
+                let s = self.state.borrow();
+                format!("notice-{}", s.host.tab(s.tabs.get(&tab)?.native)?.prompts.agent_auth_id)
+            }
+            _ => return None,
+        };
+        Some(("authChallenge", json!({"authChallengeId":auth_id, "ready":ready, "dismissOnly":true})))
+    }
+
+    pub(crate) fn consume_blocked_picker(&self, tab: TabId) -> bool {
+        if !super::super::bot_input(tab) || self.human_step(tab) != Some(Step::File) { return false; }
+        let mut s = self.state.borrow_mut();
+        let native = s.tabs[&tab].native;
+        s.host.dismiss_blocked_guard_notice(native);
+        true
+    }
+
+    pub(crate) fn answer_managed_prompt(&self, tab: TabId, args: &Value) -> bool {
+        let Some(input) = args.as_object() else { return false };
+        let Some(accept) = args["accept"].as_bool() else { return false };
+        let Some(prompt) = self.prompt(tab).filter(|p| p.armed && super::super::bot_input(tab)) else {
+            return false;
+        };
+        let mut s = self.state.borrow_mut();
+        let native = s.tabs[&tab].native;
+        match prompt.request {
+            Request::Dialog(d) if args["dialogId"] == d.id.to_string() => {
+                let text = match input.get("promptText") {
+                    None if input.len() == 2 => String::new(),
+                    Some(Value::String(value)) if input.len() == 3 && accept && d.kind.as_str() == "prompt"
+                        && value.len() <= 4096 && !value.contains('\0') => value.clone(),
+                    _ => return false,
+                };
+                s.host.answer_dialog(native, d.id, accept, text, false)
+            }
+            Request::Auth(a) if input.len() == 2 && !accept && args["authChallengeId"] == a.id.to_string() =>
+                s.host.answer_auth(native, a.id, None),
+            // Chromium has already declined HTTP authentication on a managed
+            // tab. Dismiss only the corresponding local sign-in notice.
+            Request::Blocked(Step::SignIn) if input.len() == 2 && !accept
+                && s.host.tab(native).is_some_and(|t| args["authChallengeId"] == format!("notice-{}", t.prompts.agent_auth_id)) => {
+                s.host.dismiss_blocked_guard_notice(native);
+                true
+            }
+            _ => false,
+        }
+    }
+}

@@ -50,34 +50,35 @@ fn exact_pull(url: &str) -> Option<PullRequest<'_>> {
     Some(PullRequest { host, repository, number: number.parse().ok()? })
 }
 
-pub(crate) fn source_link(url: &str, number: u64) -> bool {
-    exact_pull(url).is_some_and(|pr| pr.host == "source.tanstack.com" && pr.number == number)
+pub(crate) fn source_link(url: &str, repository: &str, number: u64) -> bool {
+    exact_pull(url).is_some_and(|pr| pr.host == "source.tanstack.com" && pr.number == number
+        && pr.repository.eq_ignore_ascii_case(repository))
 }
 
 /// Only an explicit click can trigger a read. Resolve through a registered project,
 /// never a host or checkout supplied by the message.
 pub(crate) fn open(s: &mut State, url: &str) -> bool {
     let Some(pr) = exact_pull(url) else { return false };
-    // Source uses the ordinary Work area browser. The detail API and its
-    // comment and merge actions are specific to GitHub.
-    if pr.host != "github.com" { return false; }
+    let source = pr.host == "source.tanstack.com";
+    if source && !s.review.source_detail() { return false; }
     let current = match &s.page {
         Page::Project(id) | Page::Worker { project: id, .. } => s.catalog.project_bots.iter()
             .find(|bot| &bot.id == id).and_then(|bot| bot.project_id.as_deref()),
         _ => None,
     };
     let mut matching = s.review.chat_pr_snapshot().into_iter().flat_map(|(_, rows)| rows)
-        .filter(|row| row.host.eq_ignore_ascii_case("github.com")
+        .filter(|row| row.host.eq_ignore_ascii_case(pr.host)
             && row.repository.eq_ignore_ascii_case(pr.repository) && row.observed_at > 0)
         .map(|row| row.project_id.as_str());
     let project = match matching.next() {
         Some(id) if matching.all(|other| other == id) => id,
+        _ if source => return false,
         _ => match current { Some(id) => id, None => return false },
     };
     let Some(bot) = s.catalog.project_bots.iter().find(|bot| bot.project_id.as_deref() == Some(project))
         else { return false };
     let (id, name) = (project.to_owned(), bot.name.clone());
-    s.show_project_pulls(&id, &name, Some((pr.repository, pr.number)));
+    s.show_project_pulls(&id, &name, Some((pr.host, pr.repository, pr.number)));
     true
 }
 
@@ -364,9 +365,10 @@ mod tests {
         let refs = statuses(&body, live, &[]);
         assert_eq!(refs[0].status.lifecycle, Lifecycle::Open);
         assert_eq!(refs[1].status.lifecycle, Lifecycle::Merged);
-        assert!(source_link(source, 1));
-        assert!(!source_link(github, 1));
-        assert!(!source_link("https://source.tanstack.com.attacker.example/@acme/demo/pull/1", 1));
+        assert!(source_link(source, "acme/demo", 1));
+        assert!(!source_link(github, "acme/demo", 1));
+        assert!(!source_link("https://source.tanstack.com.attacker.example/@acme/demo/pull/1", "acme/demo", 1));
+        assert!(!source_link(source, "acme/mirror", 1));
         let plain = "https://source.tanstack.com/acme/demo/pull/1";
         assert_eq!(live.exact(plain, &exact_pull(plain).unwrap()).unwrap().lifecycle, Lifecycle::Open);
     }

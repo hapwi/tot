@@ -1,0 +1,202 @@
+namespace tot
+
+test "workspace tools control thread metadata models and queued deliveries" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-workspace", |dir: str| -> () { wh_case(dir,"workspace_controls")? })?
+    }
+}
+
+priv fn workspace_controls(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let config = wh_tool(mut h,"Show the current model.","tot_thread_configure","{}",true)?
+    let thread = attr(config,"threadId")
+    assert thread.starts_with("tot-chat:") && attr(config,"runtimeMode")=="approval-required"
+    let renamed = wh_tool(mut h,"Name this thread.","tot_thread_update",r#"{"action":"rename","title":"Testing receipts"}"#,true)?
+    assert attr(renamed,"title")=="Testing receipts"
+    let _ = wh_tool(mut h,"Group by subject.","tot_thread_group",r#"{"action":"group","group":{"id":"case-1","name":"Release"}} "#,true)?
+    let search = wh_tool(mut h,"Find a conversation.","tot_thread_search",r#"{"query":"receipts"}"#,true)?
+    let hit = search.get("matches")?.at(0)?
+    assert attr(hit,"threadId")==thread && attr(hit.get("group")?,"name")=="Release"
+    let _ = wh_tool(mut h,"Reject conflicting name.","tot_thread_group",r#"{"action":"group","group":{"id":"case-1","name":"Changed"}}"#,false)?
+    let _ = wh_tool(mut h,"Remove the group.","tot_thread_group",r#"{"action":"ungroup"}"#,true)?
+    let generated = wh_tool(mut h,"Rename from the first request.","tot_thread_update",r#"{"action":"regenerate_title"}"#,true)?
+    assert attr(generated,"title").starts_with("Show the current model.")
+    let _ = wh_tool(mut h,"Change models.","tot_thread_configure","{\"evidence\":\"never said\",\"modelSelection\":$WH_GPT}",false)?
+    let _ = wh_tool(mut h,"Change models.","tot_thread_configure","{\"evidence\":\"Change models\",\"modelSelection\":$WH_GPT}",true)?
+    let w = wh_launch(mut h,"HOLD original assignment",false)?
+    let _ = wh_event(h,"holding",0)?
+    let first_item = attr(wh_control(mut h,w,"follow-up",r#"{"message":"Step one","clientRequestId":"one"}"#,true)?,"messageId")
+    let second = attr(wh_control(mut h,w,"follow-up",r#"{"message":"Step two","clientRequestId":"two"}"#,true)?,"messageId")
+    let address = "\"threadId\":\"${w.thread}\",\"evidence\":\"Queue\""
+    let moved = wh_tool(mut h,"Queue","tot_queue","{$address,\"action\":\"reorder\",\"queuedRunId\":\"$first_item\",\"beforeRunId\":null}",true)?
+    assert attr(moved,"status")=="accepted"
+    let page = wh_tool(mut h,"Queue","tot_queue","{$address,\"action\":\"list\",\"limit\":1}",true)?
+    assert attr(page.get("items")?.at(0)?,"queuedRunId")==second && page.get("nextCursor")?.as_i64()==.Some(1)
+    let edit = "$address,\"queuedRunId\":\"$first_item\""
+    let _ = wh_tool(mut h,"Queue done","tot_queue","{$edit,\"action\":\"edit\",\"text\":\"done\"}",true)?
+    let edited = wh_tool(mut h,"Queue","tot_queue","{$edit,\"action\":\"read\"}",true)?
+    assert attr(edited,"text")=="done"
+    let _ = wh_tool(mut h,"Queue","tot_queue","{$edit,\"action\":\"promote_to_steer\",\"targetRunId\":\"wrong\"}",false)?
+    let _ = wh_tool(mut h,"Queue","tot_queue","{$edit,\"action\":\"cancel\"}",true)?
+    let _ = wh_tool(mut h,"Queue","tot_queue","{$edit,\"action\":\"edit\",\"text\":\"Queue\"}",false)?
+    let sent = wh_tool(mut h,"Show a draft.","tot_send_to_user",r#"{"message":"**Current**\n\n    code"}"#,true)?
+    assert attr(sent,"sentMessage")=="**Current**\n\n    code"
+    assert first(h.tx,"SELECT count(*) FROM messages WHERE role='assistant' AND text=?",["**Current**\n\n    code"],"")?=="1"
+    let task = scalar(h.tx,"SELECT binding->>'messageId' FROM tot_delegations WHERE thread_id=?",w.thread,"")?
+    let _ = wh_call(h,"agent/stop","{\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\",\"stopMode\":\"force\"}",409)?
+    std.sys.write_text("${h.root}/slow-stop","")?
+    let request = "{\"taskId\":\"$task\",\"evidence\":\"Cancel it\",\"clientRequestId\":\"stop-1\",\"reason\":\"User asked to stop\"}"
+    let cancelled = wh_tool(mut h,"Cancel it.","tot_task_cancel",request,true)?
+    assert attr(cancelled,"status")=="cancel_requested"
+    assert scalar(h.tx,"SELECT status FROM tot_worker_followups WHERE command_id=?",second,"")?=="cancelled"
+    let deadline = wh_deadline()
+    while scalar(h.tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE command_id=?",interrupt_command(h.tx,w.thread,w.run)?,"")?!="running" {
+        wh_pause(deadline)
+    }
+    let _ = wh_call(h,"agent/stop","{\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\",\"stopMode\":\"force\"}",0)?
+    while attr(wh_runs(h,w.thread)?.at(0)?,"status")!="interrupted" { wh_pause(deadline) }
+    std.sys.Fs.remove("${h.root}/slow-stop")?
+    assert wh_events(h,"interrupted")?.len()==0
+    let ended = wh_tool(mut h,"Cancel it.","tot_task_cancel","{\"taskId\":\"$task\",\"evidence\":\"Cancel it\"}",true)?
+    assert attr(ended,"status")=="interrupted"
+    assert wh_tool(mut h,"Cancel it.","tot_task_cancel",request,true)?==cancelled
+}
+
+test "workspace tools validate worker output and preserve schedule on manual start" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-workspace-output", |dir: str| -> () { wh_case(dir,"workspace_output")? })?
+    }
+}
+
+priv fn workspace_output_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let schema = r#"{"type":"object","required":["score"],"properties":{"score":{"type":"integer","minimum":1}},"additionalProperties":false}"#
+    assert supported_output(wh_json(schema)?,"Calculate")
+    assert !supported_output(wh_json(r#"{"type":"object","properties":{"x":{"$ref":"file:///x"}}}"#)?,"Invalid")
+    let task = r#"Calculate. TOOL::{"tool":"tot_submit_output","arguments":{"json":"{\"score\":0}"},"then":[{"tool":"tot_submit_output","arguments":{"json":"{\"score\":9}"}},{"tool":"tot_submit_output","arguments":{"json":"{\"score\":8}"}}]}"#
+    let w = wh_assign(mut h,"{\"task\":${std.json.encode(task)},\"outputSchema\":$schema,\"title\":\"Calculate\",\"clientRequestId\":\"typed\",\"readOnly\":true,\"isolation\":\"shared\"}")?
+    let last = wh_event(h,"tool",4)?
+    assert !flag(last,"ok") && attr(last,"text").contains("already returned")
+    assert attr(wh_event(h,"tool",2)?,"text").contains("score")
+    let _ = wh_settled(h,w.thread,1)?
+    let detail = wh_native(h,w,"read",200)?
+    assert member(member(detail,"output"),"score").as_i64()==.Some(9)
+    let routine = r#"{"id":"run-demo","title":"Read status","schedule":{"type":"interval","everyMs":3600000},"enabled":true,"nextRunAt":"2099-12-01T11:00:00.000Z","timeZone":"UTC","prompt":"Read today's status."}"#
+    save_routine(h.tx,wh_json(routine)?)?
+    let run = wh_tool(mut h,"Run it now","tot_run_scheduled_task_now",r#"{"taskId":"run-demo","evidence":"Run it now"}"#,true)?
+    assert flag(run,"lastRunQueued") && attr(run,"nextRunAt")=="2099-12-01T11:00:00.000Z"
+    let deadline = wh_deadline()
+    while scalar(h.tx,"SELECT value->>'status' FROM tot_routine_runs WHERE id=?",attr(run,"runId"),"")?!="succeeded" {
+        wh_pause(deadline)
+    }
+    assert scalar(h.tx,"SELECT value->>'nextRunAt' FROM tot_routines WHERE id=?","run-demo","")?=="2099-12-01T11:00:00.000Z"
+    let catalog = wh_call(h,"routines","",200)?
+    let version = attr(catalog.get("routines")?.at(0)?,"runVersion")
+    assert version!=""
+    let manual = r#"{"action":"run","id":"run-demo","clientRequestId":"mobile-once","runVersion":"REV"}"#
+    let _ = wh_call(h,"routines",manual,409)?
+    let first_run = wh_call(h,"routines",manual.replace("REV",version),200)?
+    let repeated = wh_call(h,"routines",manual.replace("REV",version),200)?
+    assert attr(first_run,"runId")!="" && attr(first_run,"runId")==attr(repeated,"runId")
+    assert attr(first_run,"nextRunAt")=="2099-12-01T11:00:00.000Z"
+    assert scalar(h.tx,"SELECT count(*) FROM tot_routine_runs WHERE routine_id=?","run-demo","")?=="2"
+}
+
+test "workspace tools open independent conversations and route replies to the selected thread" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-workspace-threads", |dir: str| -> () { wh_case(dir,"workspace_create")? })?
+    }
+}
+
+priv fn workspace_create_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let args = "{\"projectId\":\"${h.project}\",\"threads\":[{\"title\":\"Alpha\"},{\"title\":\"Beta\",\"prompt\":\"Read notes\"}],\"clientRequestId\":\"batch-1\",\"evidence\":\"Create both\"}"
+    let result = wh_tool(mut h,"Create both. Read notes","tot_create_threads",args,true)?
+    let first_chat = result.get("threads")?.at(0)?
+    let second = result.get("threads")?.at(1)?
+    assert attr(first_chat,"status")=="idle" && attr(second,"status")=="starting"
+    let a = attr(first_chat,"threadId")
+    let b = attr(second,"threadId")
+    assert a!=b && attr(wh_settled(h,b,1)?.at(0)?,"status")=="completed"
+    assert result==wh_tool(mut h,"Create both. Read notes","tot_create_threads",args,true)?
+    let _ = wh_tool(mut h,"Create both. Read notes","tot_create_threads",args.replace("Alpha","Edited"),false)?
+    let env = connected_environment(h.tx)?
+    let bot = bot_id(h.tx,env,h.project)?
+    assert !marked(h.tx,"act-as-thread:$bot")?
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"project-primary-1\",\"text\":\"Main chat\"}",0)?
+    let primary = stored_json(h.tx,"act-as-thread:$bot")?.as_str() ?? ""
+    assert primary!="" && primary!=a && primary!=b
+    let _ = wh_settled(h,primary,1)?
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"project-side-chat-1\",\"threadId\":\"$a\",\"text\":\"First notes\"}",0)?
+    assert attr(wh_settled(h,a,1)?.at(0)?,"status")=="completed"
+    assert stored_json(h.tx,"act-as-thread:$bot")?.as_str()==.Some(primary.clone())
+    let entries = channel_entries(h.tx,h.tx,env)?
+    let catalog = wh_json(channel_workers(h.tx,h.tx,env,entries,"")?)?
+    let channel = catalog.get("projectBots")?.at(0)?
+    assert attr(channel,"threadId")==primary && member(channel,"threads").len()==3
+    let found = wh_tool(mut h,"Find a note.","tot_thread_search",r#"{"query":"First notes"}"#,true)?
+    assert found.get("matches")?.len()>0 && std.json.encode(found).contains(a)
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"project-side-chat-2\",\"threadId\":\"tot-project-bot:foreign\",\"text\":\"Never\"}",403)?
+    let route = "agent/checkpoints"
+    let list = "{\"action\":\"list\",\"threadId\":\"$a\"}"
+    let _ = wh_call(h,route,list,403)?
+    let _ = wh_call(h,"chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"full-access"}"#,0)?
+    let _ = wh_call(h,route,list.replace(a,"tot-project-bot:foreign"),403)?
+    let runs = wh_call(h,route,list,200)?.get("runs")?
+    let run = attr(runs.at(0)?,"runId")
+    assert run!="" && runs.len()==1
+    let probe = "{\"threadId\":\"$a\",\"runId\":\"$run\",\"action\":\"snapshots\"}"
+    let _ = wh_call(h,route,probe.replace(a,b),404)?
+    let snapshots = wh_call(h,route,probe,200)?
+    let commit = attr(member(snapshots,"after"),"commit")
+    assert full_commit(commit) && full_commit(attr(member(snapshots,"before"),"commit"))
+    let restore = probe.replace("\"action\":\"snapshots\"","\"action\":\"restore\",\"snapshot\":\"after\",\"expectedCommit\":\"$commit\"")
+    let _ = wh_call(h,route,restore.replace(commit,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),409)?
+    let recovery = wh_call(h,route,restore,200)?
+    let path = attr(recovery,"path")
+    assert path!=h.repo && clean_head(path)==commit && flag(wh_call(h,route,restore,200)?,"existing")
+    std.sys.write_text("$path/user-edit","keep")?
+    let _ = wh_call(h,route,restore,409)?
+    assert std.sys.Fs.read_text("$path/user-edit")?=="keep" && !std.sys.Fs.exists("${h.repo}/user-edit")?
+    let worker = wh_launch(mut h,"Read the project",false)?
+    let _ = wh_settled(h,worker.thread,1)?
+    let saved = wh_call(h,route,list.replace(a,worker.thread),200)?.get("runs")?
+    assert attr(saved.at(0)?,"runId")==worker.run
+    let _ = wh_call(h,route,probe.replace(a,worker.thread).replace(run,worker.run),200)?
+
+}
+
+test "workspace tools reorder and edit queued chat without replacing its attachments" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let thread = "tot-chat:s"
+        let record = r#"{"id":"tot-chat:s","providerInstanceId":"codex"}"#
+        let model = r#"{"instanceId":"codex","model":"offline"}"#
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+        for id in ["first","second"] {
+            let cmd = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","threadId":"tot-chat:s","messageId":"MID","commandId":"tot-chat:MID",
+                "text":"original","createdBy":"user","creationSource":"web","attachments":[{"id":"photo"}],"dispatchMode":{"type":"queue_after_active"}}"#.replace("MID",id))?
+            let _ = queue_message_tx(tx,cmd,QueueTarget { run:"run",provider_thread:"binding",held:false },"2026-01-01T00:00:00.000Z")?
+        }
+        let a = first(tx,"SELECT run_id FROM tot_codex_queue WHERE message_id='first'",[],"")?
+        let b = first(tx,"SELECT run_id FROM tot_codex_queue WHERE message_id='second'",[],"")?
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+            VALUES('first','__workspace__','tot-t3:s','original','','sending','tot-chat:s',?,'first','now','now')"#,[a.clone()])?
+        run_sql(tx,"INSERT INTO messages(id,project_id,role,text,work_id,created_at) VALUES('first','__workspace__','user','original','first','now')",[])?
+        assert workspace_reorder(tx,record,"env",thread,b,a)?
+        assert workspace_edit_message(tx,record,thread,a,"revised")?
+        let page = workspace_queue_read(tx,"env",thread,std.json.decode<std.json.Value>(r#"{"action":"list"}"#)?)?
+        assert scalar(tx,"SELECT ?->>'$.items[0].messageId'",page,"")?=="second"
+        assert scalar(tx,"SELECT ?->>'$.items[1].text'",page,"")?=="revised"
+        assert scalar(tx,"SELECT ?->>'$.items[1].attachmentCount'",page,"")?=="1"
+        assert first(tx,"SELECT text FROM messages WHERE id='first'",[],"")?=="revised"
+        assert first(tx,"SELECT request FROM work WHERE id='first'",[],"")?=="revised"
+        assert !workspace_edit_message(tx,record,thread,"run","too late")?
+    }
+}

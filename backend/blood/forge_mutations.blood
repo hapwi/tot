@@ -1,0 +1,175 @@
+namespace tot
+
+// Some forges merge lower layers as part of one request. Pin the ordered
+// list and each revision before the prompt and again before publication.
+priv fn forge_merge_scope(tx: Tx, f: ForgeScope, n: str, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let stack = flag(args,"stack")
+    let automatic = flag(args,"auto")
+    let changed = GitHubError { status:409,error:"Check the current stack. List every lower PR number and headSha in stackHeads, bottom first. Auto-merge acts on a single PR." }
+    if stack && (automatic || f.domain!="source.tanstack.com") { fail changed }
+    let supplied = member(args,"stackHeads")
+    if !stack && args.get_view("stackHeads").is_some() { fail changed }
+    let method = if attr(args,"method")!="" { attr(args,"method") } else { "squash" }
+    let verb = if automatic { "Enable auto-merge for" } else { "Merge" }
+    let approval = "$verb ${f.domain}/${f.repo} using $method?"
+    if f.domain=="source.tanstack.com" {
+        let info = forge_api(tx,f,"pulls/$n/stack")?
+        let order = first(tx,r#"WITH rows AS (SELECT key,value->>'number' n FROM json_each(?1,'$.members')
+            WHERE json_type(value,'$.number')='integer' AND value->>'number'>0)
+            SELECT coalesce((SELECT key FROM rows WHERE n=CAST(?2 AS INTEGER)),0)
+            WHERE json_type(?1,'$.members')='array' AND (json_array_length(?1,'$.members')=0 OR
+            ((SELECT count(*) FROM rows)=json_array_length(?1,'$.members') AND
+             (SELECT count(DISTINCT n) FROM rows)=json_array_length(?1,'$.members') AND
+             EXISTS(SELECT 1 FROM rows WHERE n=CAST(?2 AS INTEGER))))"#,[info.clone(),n.clone()],"")?
+        if order=="" || order!="${supplied.len()}" || stack!=(order!="0") { fail changed }
+        for i in 0..supplied.len() {
+            let row = supplied.at(i) ?? fail changed
+            let lower = member(row,"number").as_i64() ?? 0i64
+            let sha = attr(row,"headSha")
+            if !full_commit(sha) || lower<=0 || first(tx,r#"SELECT 1 FROM json_each(?1,'$.members') WHERE
+                key=CAST(?2 AS INTEGER) AND value->>'number'=CAST(?3 AS INTEGER)
+                AND (SELECT count(*) FROM json_each(?4))=2"#,[info.clone(),"$i","$lower",std.json.encode(row)],"")?!="1" { fail changed }
+            let pull = forge_pull_view(f,"$lower")?
+            if std.text.lower(attr(pull,"state"))!="open" || flag(pull,"isDraft") || attr(pull,"headRefOid")!=sha { fail changed }
+            approval.push("\n#$lower at $sha")
+        }
+    }
+    approval.push("\n#$n at ${attr(args,"expectedHeadSha")}")
+    approval
+}
+
+priv fn forge_prepare_change(tx: Tx, f: ForgeScope, op: str, args: std.json.Value, n: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let raw = std.json.encode(args)
+    let approval = ""
+    let payload = ""
+    let pull = forge_pull_view(f,n)?
+    let state = std.text.lower(attr(pull,"state"))
+    let head = attr(pull,"headRefOid")
+    let expected = attr(args,"expectedHeadSha")
+    let invalid = GitHubError { status:400,error:"Check the action, PR state and requested changes. No changes were made." }
+    if (op=="pull_request_merge" || attr(args,"verdict")=="approve" || expected!="") && expected!=head {
+        fail GitHubError { status:409,error:"The expected head is missing or changed. Read the PR again before acting." }
+    }
+    match op {
+        "pull_request_merge" => {
+            if state!="open" || flag(pull,"isDraft") { fail invalid }
+            approval = forge_merge_scope(tx,f,n,args)?
+        },
+        "pull_request_review" => {
+            if state!="open" { fail invalid }
+            payload = forge_review_payload(tx,f,args,head)?
+        },
+        "pull_request_respond" => {
+            let id = attr(args,"reviewThreadId")
+            if (attr(args,"body")=="" && args.get_view("resolved").is_none()) ||
+               (id=="" && args.get_view("resolved").is_some()) { fail invalid }
+            if id!="" && !forge_thread_exists(tx,f,n,id)? {
+                fail GitHubError { status:404,error:"This review thread does not belong to that PR." }
+            }
+        },
+        "pull_request_update" => {
+            if scalar(tx,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM json_each(?1) WHERE key IN
+                ('title','body','ready','state','addLabels','removeLabels','requestReviewers','removeReviewers'))
+                AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.addLabels') a JOIN json_each(?1,'$.removeLabels') b
+                     ON lower(a.value)=lower(b.value))
+                AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.requestReviewers') a JOIN json_each(?1,'$.removeReviewers') b
+                     ON lower(a.value)=lower(b.value))"#,raw,"")?!="1" ||
+               (state=="merged" && (args.get_view("ready").is_some() || args.get_view("state").is_some())) ||
+               (state=="closed" && args.get_view("ready").is_some() && attr(args,"state")!="open") { fail invalid }
+        },
+        _ => fail invalid
+    }
+    first(tx,"SELECT json_object('pull',json(?),'approval',?,'payload',?)",[std.json.encode(pull),approval,payload],"")?
+}
+
+priv fn forge_edit_pull(f: ForgeScope, n: str, pull: std.json.Value, args: std.json.Value, allow: || -> bool fails E)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError, E } {
+    let state = std.text.lower(attr(pull,"state"))
+    let changed = GitHubError { status:409,error:"The project or grant changed. Check the PR before continuing." }
+    if state=="closed" && attr(args,"state")=="open" {
+        if !allow()? { fail changed }
+        let _ = forge_cli(f,["pr","reopen",n.clone()],.None,true)?
+    }
+    let argv: Vec<str> = ["pr","edit",n.clone()]
+    let body: Option<str> = .None
+    if attr(args,"title")!="" { argv.push("--title"); argv.push(attr(args,"title")) }
+    if args.get_view("body").is_some() { argv.push("--body-file"); argv.push("-"); body = .Some(attr(args,"body")) }
+    for name in ["addLabels","removeLabels","requestReviewers","removeReviewers"] {
+        let fields = member(args,name)
+        let option = match name {
+            "addLabels" => "--add-label", "removeLabels" => "--remove-label",
+            "requestReviewers" => "--add-reviewer", _ => "--remove-reviewer"
+        }
+        for i in 0..fields.len() { argv.push(option.clone()); argv.push((fields.at(i) ?? .Null).as_str() ?? "") }
+    }
+    if argv.len()>3 {
+        if !allow()? { fail changed }
+        let _ = forge_cli(f,argv.view_of(),body,true)?
+    }
+    if args.get_view("ready").is_some() && flag(pull,"isDraft")==flag(args,"ready") {
+        let cmd: Vec<str> = ["pr","ready",n.clone()]
+        if !flag(args,"ready") { cmd.push("--undo") }
+        if !allow()? { fail changed }
+        let _ = forge_cli(f,cmd.view_of(),.None,true)?
+    }
+    if state=="open" && attr(args,"state")=="closed" {
+        if !allow()? { fail changed }
+        let _ = forge_cli(f,["pr","close",n.clone()],.None,true)?
+    }
+}
+
+priv fn forge_change(tx: Tx, f: ForgeScope, op: str, args: std.json.Value, n: str, data: str, allow: || -> bool fails E) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError, std.json.Bad, E } {
+    let invalid = GitHubError { status:409,error:"The grant, checkout or PR changed. Check the current state before retrying." }
+    let row = std.json.decode<std.json.Value>(data)?
+    let pull = member(row,"pull")
+    let head = attr(pull,"headRefOid")
+    if op=="pull_request_merge" && forge_merge_scope(tx,f,n,args)?!=attr(row,"approval") { fail invalid }
+    let latest = forge_pull_view(f,n)?
+    if !same_pull_revision(pull,latest) || attr(pull,"state")!=attr(latest,"state") ||
+       flag(pull,"isDraft")!=flag(latest,"isDraft") || !allow()? { fail invalid }
+    match op {
+        "pull_request_update" => forge_edit_pull(f,n,pull,args,allow)?,
+        "pull_request_respond" => {
+            let id = attr(args,"reviewThreadId")
+            if attr(args,"body")!="" { forge_reply(tx,f,n,id,args,true)? }
+            if args.get_view("resolved").is_some() {
+                if !allow()? { fail invalid }
+                forge_reply(tx,f,n,id,args,false)?
+            }
+        },
+        "pull_request_review" => {
+            let _ = forge_api(tx,f,"pulls/$n/reviews",attr(row,"payload"),true)?
+        },
+        "pull_request_merge" => {
+            let method = if attr(args,"method")=="" { "squash" } else { attr(args,"method") }
+            let argv: Vec<str> = ["pr","merge",n.clone(),"--$method","--match-head-commit",head.clone()]
+            if flag(args,"auto") { argv.push("--auto") }
+            let _ = forge_cli(f,argv.view_of(),.None,true)?
+        },
+        _ => fail invalid
+    }
+    let refreshed = forge_pull_view(f,n)?
+    first(tx,r#"SELECT json_object('action',?1,'pull',json(?2),'requestedHead',?3,'auto',json(?4))"#,
+        [op.clone(),std.json.encode(refreshed),head,"${flag(args,"auto")}"],"")?
+}
+
+priv fn forge_change_receipt(tx: Tx, f: ForgeScope, n: str, data: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let pull = scalar(tx,"SELECT ?->'pull'",data,"")?
+    let state = scalar(tx,"SELECT lower(?->>'state')",pull,"")?
+    if first(tx,"SELECT 1 FROM json_each(?1,'$.pullRequests') WHERE value->>'key'=?2",
+        [forge_linked_pulls(tx,f)?,forge_key(f,n)],"")?=="1" {
+        let _ = forge_link_pull(tx,f,n,pull)?
+    }
+    if state!="open" {
+        run_sql(tx,"DELETE FROM tot_pull_subscriptions WHERE environment_id=? AND thread_id=? AND ref=?",
+            [f.environment.clone(),f.thread.clone(),forge_key(f,n)])?
+    }
+    first(tx,r#"SELECT json_object('host',?1,'repository',?2,'number',?3->>'$.pull.number','url',?3->>'$.pull.url',
+        'state',?4,'action',?3->>'action','auto',json(?3->'auto'),'requestedHead',?3->>'requestedHead',
+        'headSha',?3->>'$.pull.headRefOid','merged',json(CASE WHEN ?4='merged' THEN 'true' ELSE 'false' END))"#,
+        [f.domain.clone(),f.repo.clone(),data.clone(),state],"")?
+}

@@ -27,6 +27,8 @@ fn project(s: &State) -> Option<Bound<'_>> {
     match &s.page {
         Page::Project(id) => s.catalog.project_bots.iter().find(|bot| &bot.id == id)
             .map(|bot| Bound { id: &bot.id, model: &bot.model, persona: false }),
+        Page::ProjectThread { project, thread } => s.project_thread(project, thread)
+            .map(|entry| Bound { id: &entry.thread_id, model: &entry.model, persona: false }),
         Page::Persona { id, .. } => s.catalog.personas.iter().find(|persona| &persona.id == id)
             .map(|persona| Bound { id: &persona.id, model: &persona.model, persona: true }),
         _ => None,
@@ -60,11 +62,14 @@ fn save_project_model(s: &mut State, model: Option<ProjectModel>) {
 
 pub(crate) fn project_model_poll(s: &mut State) -> bool {
     let Some((id, result)) = s.project_model_save.take() else { return false };
-    let showing = matches!(&s.page, Page::Project(open) | Page::Persona { id: open, .. } if open == &id);
+    let showing = matches!(&s.page, Page::Project(open) | Page::ProjectThread { thread: open, .. } | Page::Persona { id: open, .. } if open == &id);
     match result {
         Ok(model) => {
             if let Some(bot) = s.catalog.project_bots.iter_mut().find(|bot| bot.id == id) {
                 bot.model = model;
+            } else if let Some(chat) = s.catalog.project_bots.iter_mut()
+                .flat_map(|p| &mut p.threads).find(|t| t.thread_id == id) {
+                chat.model = model;
             } else if let Some(persona) = s.catalog.personas.iter_mut().find(|persona| persona.id == id) {
                 persona.model = model;
             }
@@ -171,7 +176,9 @@ pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
     if !settings && !s.can_chat {
         return Vec::new();
     }
-    let popover = if settings {
+    let popover = if s.recovery.open && super::worker_transcript_shown(s) {
+        super::recovery::panel(s, c, window)
+    } else if settings {
         model_list(s, c, window)
     } else if s.stash.open {
         super::composer_stash::panel(s, c, window)
@@ -195,6 +202,7 @@ pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
 }
 
 fn close_popovers(s: &mut State) {
+    s.recovery.open = false;
     s.stash.open = false;
     s.surfaces.close_composer_model_picker();
     s.browser.popover(None);

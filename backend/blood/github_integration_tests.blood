@@ -80,7 +80,9 @@ fn gh_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) needs { std.sys.H
         assert person.get("state")? == (if people[i].1 == "" { std.json.Value.Null } else { json_text(people[i].1) })
     }
     assert detail.get("mergeMethods")? == text_array(["squash","rebase"])?
-    let diff = gh_get(h,"pull-request/diff?number=7",200)?
+    let diff = gh_get(h,"pull-request/diff?number=7&head=$GH_HEAD",200)?
+    let _ = gh_get(h,"pull-request/diff?number=7&head=stale",409)?
+    let _ = gh_get(h,"pull-request/diff?number=7&head=$GH_HEAD&base=stale",409)?
     assert attr(diff,"patch").starts_with("diff --git") && attr(diff,"patch").contains("“x”")
     let views = 0u64
     for entry in gh_calls(h)? {

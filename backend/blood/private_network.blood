@@ -6,7 +6,8 @@ namespace tot
 priv const NETWORK_SETTING: str = "private-network"
 
 fn init_network(db: u64, managed: bool) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_tailnet; DROP TABLE IF EXISTS tot_network_setup; CREATE TABLE tot_network_setup(id INTEGER PRIMARY KEY); CREATE TABLE tot_tailnet(id INTEGER PRIMARY KEY,available INTEGER,state TEXT,address TEXT,auth TEXT,error TEXT,published TEXT,probe TEXT,seen INTEGER,reachable INTEGER)"))?
+    reset_launch_table(db,"tot_network_setup","id INTEGER PRIMARY KEY")?
+    reset_launch_table(db,"tot_tailnet","id INTEGER PRIMARY KEY,available INTEGER,state TEXT,address TEXT,auth TEXT,error TEXT,published TEXT,probe TEXT,seen INTEGER,reachable INTEGER")?
     run_sql(Tx { db },"INSERT INTO tot_tailnet(id,available,state,address,auth,error) VALUES(1,0,'disabled','','','')",[])?
     if managed { run_sql(Tx { db },"DELETE FROM tot_tailnet",[])? }
 }

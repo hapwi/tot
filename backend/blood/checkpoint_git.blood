@@ -26,10 +26,12 @@ priv fn git_output(repo: CheckpointGit, args: [str]) -> Option<str> needs { std.
     value
 }
 
-fn has_snapshot(repo: CheckpointGit, reference: str) -> bool needs { std.sys.Process } {
-    git_output(repo,["rev-parse","--verify","--quiet","$reference^{commit}"]).is_some()
+fn snapshot_oid(repo: CheckpointGit, reference: str) -> str needs { std.sys.Process } {
+    let oid = (git_output(repo,["--no-replace-objects","rev-parse","--verify","--quiet","$reference^{commit}"]) ?? "").trim()
+    if full_commit(oid) { oid } else { "" }
 }
 
+// Return the pinned commit on success, or the checkpoint status on failure.
 fn snapshot(cwd: str, reference: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } fails { std.os.Errno } {
     let token = std.Uuid.v4()?.text()
     let index = std.sys.Fs.resolve("tot-dev.execution/index-$token") ?? ""
@@ -39,7 +41,8 @@ fn snapshot(cwd: str, reference: str) -> str needs { std.sys.Process, std.sys.Fs
     if root == "" { return "missing" }
     // A registration above the state directory would commit the host databases.
     if root == "/" || index.starts_with("$root/") { return "error" }
-    if has_snapshot(repo,reference) { return "ready" }
+    let saved = snapshot_oid(repo,reference)
+    if saved!="" { return saved }
     if git_output(repo,["config","--bool","core.sparseCheckout"]) == .Some("true\n") { return "error" }
     defer {
         std.sys.Fs.remove(index) ?? ()
@@ -56,7 +59,7 @@ fn snapshot(cwd: str, reference: str) -> str needs { std.sys.Process, std.sys.Fs
     }
     let .Some(oid) = commit else { return "error" }
     if (git_output(repo,["rev-parse","--verify","HEAD"]) ?? "").trim() != head { return "error" }
-    if git_output(repo,["update-ref",reference.clone(),oid.trim(),""]).is_some() { "ready" } else { "error" }
+    if git_output(repo,["update-ref",reference.clone(),oid.trim(),""]).is_some() { oid.trim() } else { "error" }
 }
 
 @derive(std.Json)

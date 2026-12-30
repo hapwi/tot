@@ -27,8 +27,18 @@ struct ReviewDetail: View {
                     if let head = item.headBranch, let base = item.baseBranch {
                         Text("\(head) → \(base)").font(.subheadline.monospaced()).textSelection(.enabled)
                     }
-                    if let files = item.changedFiles {
-                        LabeledContent("\(files) files", value: "+\(item.additions ?? 0)  −\(item.deletions ?? 0)")
+                    if let files = item.changedFiles, files > 0 {
+                        let counts = "+\(item.additions ?? 0)  −\(item.deletions ?? 0)"
+                        if let path = ReviewPatch.path(for: item) {
+                            NavigationLink {
+                                ReviewFiles(api: api, path: path, expected: files, url: item.url)
+                                    .id(path)
+                            } label: {
+                                LabeledContent("Changed files (\(files))", value: counts)
+                            }
+                        } else {
+                            LabeledContent("Changed files (\(files))", value: counts)
+                        }
                     }
                     if let title = item.task?.title { LabeledContent("Task", value: title) }
                 }
@@ -70,7 +80,15 @@ struct ReviewDetail: View {
 
     @ViewBuilder private func actions(_ item: PhonePullRequest) -> some View {
         let retry = item.status == "changes-requested"
-        if item.state == "open" && (item.isDraft != true || retry) {
+        if item.ref.host == "source.tanstack.com" {
+            if let url = URL(string: item.url), url.scheme == "https", url.host == item.ref.host {
+                Section {
+                    Link("Open on Source", destination: url)
+                } footer: {
+                    Text("Use Source to comment, request changes or merge.")
+                }
+            }
+        } else if item.state == "open" && (item.isDraft != true || retry) {
             Section("Review") {
                 if let compose {
                     TextField(compose == "reject" ? "Changes needed" : "What should the proof show?", text: $note, axis: .vertical)

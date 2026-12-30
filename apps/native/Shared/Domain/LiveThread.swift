@@ -78,7 +78,8 @@ struct LiveThread {
             }
         case "append":
             guard let index = replies.firstIndex(where: { $0.id == frame.id }),
-                  replies[index].text.utf16.count == frame.base, let text = frame.text else { return false }
+                  replies[index].streaming, replies[index].text.utf16.count == frame.base,
+                  let text = frame.text, replies[index].text.utf8.count + text.utf8.count <= 900_000 else { return false }
             replies[index].text += text
         case "run":
             if let run = frame.run {

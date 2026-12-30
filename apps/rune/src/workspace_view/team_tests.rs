@@ -876,7 +876,7 @@ fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
     s.host = state(&endpoint, false).host;
     let project = Page::Project("project".into());
     s.editor = rune::TextEdit::new("Main draft");
-    s.drafts.insert(project.clone(), "Existing project draft".into());
+    s.drafts.insert(project.clone(), rune::TextEdit::new("Existing project draft"));
     let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "attention-retry/blocked");
@@ -887,7 +887,7 @@ fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(rt.state.editor.text, "Existing project draft\n\nReview the saved blocker before retrying.");
-    assert_eq!(rt.state.drafts.get(&Page::Main).map(String::as_str), Some("Main draft"));
+    assert_eq!(rt.state.draft_text(&Page::Main), "Main draft");
     assert!(rt.state.outbox.entries(&project).is_empty());
     server.join().unwrap();
 }
@@ -1409,5 +1409,33 @@ fn team_fade_native_snapshots() {
         rune::App::new(spec).init(team_inset_fixture)
             .args(["--script", &script, "--at", at, "--snap", &out, "--size", "430x740", "--theme", "dark"].map(String::from))
             .try_run().unwrap();
+    }
+}
+
+#[test]
+fn worker_issue_links_follow_the_selected_thread() {
+    for (size, embedded) in [((1040., 740.), false), ((390., 844.), true)] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        s.rail_hidden = true;
+        s.catalog.project_bots[0].issue_links = serde_json::from_value(serde_json::json!({
+            "child":[{"host":"source.tanstack.com","repository":"org/project","number":18,"state":"open","title":"Keep the last review comment when the owner changes"},
+                     {"host":"github.com","repository":"org/other","number":5,"state":"closed","title":"Earlier issue"},
+                     {"host":"github.com","repository":"org/../private","number":2,"state":"open","title":"Bad path"}],
+            "other":[{"host":"github.com","repository":"org/team","number":1,"title":"Other thread","state":"open"}]
+        })).unwrap();
+        let issues = &s.catalog.project_bots[0].issue_links["child"];
+        assert_eq!(issues[0].url().as_deref(), Some("https://source.tanstack.com/@org/project/issues/18"));
+        assert!(issues[2].url().is_none());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        let key = "thread-issue/source.tanstack.com/org/project/18";
+        let issue = find(&rt, key).unwrap();
+        assert!(issue[2] > 0. && issue[0] + issue[2] <= size.0);
+        assert!(issue[1] + issue[3] <= find(&rt, "transcript").unwrap()[1] + 0.5);
+        assert!(find(&rt, "thread-issue/github.com/org/team/1").is_none());
+        rt.update(|s, _| s.catalog.project_bots[0].issue_links.clear());
+        settle(&mut rt);
+        assert!(find(&rt, key).is_none());
     }
 }

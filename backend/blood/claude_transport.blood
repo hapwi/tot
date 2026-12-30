@@ -255,7 +255,7 @@ priv fn claude_deny_tool_json(tool_use_id: str, message: str, interrupt_flag: bo
 
 // Handle SDK MCP JSON-RPC requests on server_name="tot" over Claude's stdio control channel.
 priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStarted, req_obj: std.json.Value, mut apps: AppSessions, mut streak: ToolStreak) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, CodexError } {
     let tx = Tx { db }
     let server = attr(req_obj, "server_name")
     let msg = req_obj.get("message") ?? std.json.Value.Null
@@ -652,7 +652,7 @@ fn claude_stream(
     mut child: std.sys.IoChild,
     mut wire: CodexWire,
     deadline: u64
-) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     wire.poll = true
     let next_poll = 0u64
@@ -664,6 +664,7 @@ fn claude_stream(
     let streak = ToolStreak {}
     let apps = AppSessions {}
     defer close_apps(move apps)
+    start_eager_apps(mut apps,Tx { db },plan,started)
     let pending_tools: Map<str, ClaudePendingTool> = Map.new()
     let tx = Tx { db }
     loop {
@@ -671,6 +672,11 @@ fn claude_stream(
         if clock >= next_poll {
             flush_assistant(db, plan, started, mut wire.deltas)?
             next_poll = clock + 100_000_000
+            if interrupt_sent && forced_turn(tx,plan)? {
+                let usage_str = unavailable_codex_turn_token_usage(has_subagents)
+                transaction(db,true,|mut t: Tx| -> () { settle_codex(t,plan,started,"interrupted",usage_str)? })?
+                return "interrupted"
+            }
             if interrupt_id == "" && claim_interrupt(tx, plan, started)? {
                 wire.serial += 1
                 interrupt_id = "tot-${wire.serial}"
@@ -900,7 +906,7 @@ fn execute_claude(
     host_home: str,
     path_env: str,
     base_env: [(str, str)]
-) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
     // Voice roots still require the authenticated gateway.

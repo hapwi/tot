@@ -8,7 +8,20 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
             ["projectId": projectId, "host": host, "repository": repository, "number": number]
         }
     }
-    struct Counts: Decodable, Sendable { let passed, failed, pending, total: Int }
+    struct Counts: Decodable, Sendable {
+        let passed, failed, pending, total: Int
+
+        var label: String {
+            if failed > 0 { return "\(failed) failing" }
+            if pending > 0 { return "\(pending) running" }
+            return "\(passed)/\(total) passed"
+        }
+
+        var symbol: String {
+            if failed > 0 { return "exclamationmark.circle" }
+            return pending > 0 ? "clock" : "checkmark.circle"
+        }
+    }
     struct Check: Decodable, Sendable { let name, status: String; let url, description: String? }
     struct Blocker: Decodable, Sendable { let text: String }
     struct Decision: Decodable, Sendable { let feedback: String? }
@@ -28,7 +41,7 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
     let title, status, state, url: String
     let project: Named
     let task: Named?
-    let body, headSha, headBranch, baseBranch, author, mergeability: String?
+    let body, headSha, baseSha, headBranch, baseBranch, author, mergeability: String?
     let canMerge, isDraft: Bool?
     let additions, deletions, changedFiles, proofCount: Int?
     let checks: Counts
@@ -36,7 +49,10 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
     let allChecks: [Check]?
     let blockers: [Blocker]
     let proof: [Proof]?
-    var subtitle: String { "\(project.title ?? ref.repository) #\(ref.number)" }
+    var subtitle: String {
+        let name = "\(project.title ?? ref.repository) #\(ref.number)"
+        return ref.host == "source.tanstack.com" ? "\(name) · Source" : name
+    }
 }
 
 struct NativeReview: View {
@@ -61,6 +77,7 @@ struct NativeReview: View {
     @State private var filter = Filter.review
     @State private var queue: Queue?
     @State private var error: String?
+    @State private var readID: UUID?
 
     var body: some View {
         let visible = queue?.items.filter { filter.statuses.contains($0.status) } ?? []
@@ -82,7 +99,8 @@ struct NativeReview: View {
                         HStack {
                             Text(item.status.replacingOccurrences(of: "-", with: " ").capitalized)
                             if item.checks.total > 0 {
-                                Label("\(item.checks.passed)/\(item.checks.total)", systemImage: item.checks.failed > 0 ? "exclamationmark.circle" : "checkmark.circle")
+                                Label(item.checks.label, systemImage: item.checks.symbol)
+                                    .accessibilityLabel("Checks, \(item.checks.label)")
                             }
                             if let proofs = item.proofCount, proofs > 0 { Label("\(proofs)", systemImage: "paperclip") }
                         }.font(.caption).foregroundStyle(.secondary)
@@ -107,7 +125,7 @@ struct NativeReview: View {
         .navigationDestination(for: PhonePullRequest.Reference.self) { ref in
             ReviewDetail(api: api, ref: ref)
         }
-        .refreshable { await refresh() }
+        .refreshable { await refresh(manual: true) }
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
@@ -117,12 +135,16 @@ struct NativeReview: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(manual: Bool = false) async {
+        guard manual || readID == nil else { return }
+        let ticket = UUID()
+        readID = ticket
+        defer { if readID == ticket { readID = nil } }
         do {
-            let result: Queue = try await api.postResult("/api/review", ["action":"list"])
-            guard !Task.isCancelled else { return }
+            let result: Queue = try await api.postResult("/api/review", ["action":"list", "refresh":manual])
+            guard !Task.isCancelled, readID == ticket else { return }
             queue = result
             error = nil
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { if !Task.isCancelled, readID == ticket { self.error = error.localizedDescription } }
     }
 }

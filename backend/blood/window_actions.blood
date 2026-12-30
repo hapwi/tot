@@ -17,7 +17,7 @@ priv fn window_action_valid(host: Tx, tx: Tx, record: str, now: i64) -> bool nee
         AND coalesce(?1->>'sourceWorkId',?1->>'workId')=?1->>'workId'
         AND json_type(?1,'$.expiresAt')='integer' AND ?1->>'expiresAt'>CAST(?3 AS INTEGER)"#,
         [record.clone(),client,"$now"],"")? != "1" { return false }
-    let source = window_authority(host,tx,work,run)?
+    let source = action_source(host,tx,work,run,member(item,"target"))?
     source != "" && first(host,r#"SELECT 1 WHERE ?1->>'sourceSessionId'=?2->>'id'
         AND ?1->>'sourceEpoch'=?2->>'epoch' AND ?1->>'environmentId'=?2->>'environmentId'
         AND coalesce(?1->>'sourceEnvironmentId',?1->>'environmentId')=?2->>'environmentId'"#,
@@ -108,4 +108,21 @@ fn window_action_request(host: Tx, tx: Tx, route: u32, input: str, device: str, 
     }
     save_setting(host,"work-area-actions",first(host,"SELECT json_set(?,'$[$index]',json(?))",[records,updated.clone()],"")?)?
     http.Response.json(200,std.json.decode<std.json.Value>(window_receipt(host,updated)?)?)
+}
+
+// Device viewers can also originate in a project chat. Its verified
+// handoff points back to the desktop that sent the original human input.
+priv fn action_source(host: Tx, tx: Tx, work: str, run: str, target: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if attr(target,"kind")!="device" { return window_authority(host,tx,work,run)? }
+    if work=="" || held(host,work)? || marked(host,"stop:$work")? { return "" }
+    let raw = first(host,r#"SELECT json_object('token',token,'adapter',adapter,'env',env) FROM tot_agent_devices
+        WHERE origin=? AND run_id=? AND id=? AND token!='' AND session!=''"#,
+        [work.clone(),run.clone(),attr(target,"viewId")],"")?
+    if raw=="" { return "" }
+    let value = std.json.decode<std.json.Value>(raw)?
+    let access = SimAccess { owner:"host",hash:"",endpoint:"",instance:"",control:true,
+        environment:attr(value,"env"),adapter:attr(value,"adapter") }
+    if device_granted(host,access,attr(value,"token"))?=="" { return "" }
+    chat_owner(host,tx)?
 }

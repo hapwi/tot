@@ -1,35 +1,14 @@
 namespace tot
 
 const REVIEW_FILES_TOOL: str = r#"{"name":"tot_project_files",
-    "description":"After tot_project_review inspect, read evidence by relative path in the inspected thread's checkout. Use nextOffset for long files. Assign new investigations and edits to the thread.",
+    "description":"After tot_project_review inspect, read evidence by relative path in the inspected thread's checkout. Use nextOffset for long files and directory listings. Assign new investigations and edits to the thread.",
     "inputSchema":{"type":"object","properties":{"action":{"enum":["list","read"]},"path":{"type":"string"},
         "offset":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}}"#
-
-@derive(std.Json)
-priv struct ReviewEntry { name: str, path: str, kind: str }
-
-@derive(std.Json)
-priv struct ReviewDirectory { path: str, entries: Vec<ReviewEntry>, truncated: bool }
-
-priv fn review_directory(root: str, path: str) -> str needs { std.sys.Fs } {
-    let .Some(items) = bench_list(root,path) else { return "" }
-    items.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering {
-        if a.kind!=b.kind { return if a.kind==.Dir { .Less } else { .Greater } }
-        std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.name,b.name))
-    })
-    let entries: Vec<ReviewEntry> = []
-    for item in items {
-        if entries.len()>=500 { break }
-        entries.push(ReviewEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
-            kind: if item.kind==.Dir { "directory" } else { "file" } })
-    }
-    std.json.encode(ReviewDirectory { path: path.clone(), entries, truncated: items.len()>500 })
-}
 
 // The caller verifies an active inspection. Never accept a checkout or revision
 // override, or pass workbench metadata (including absolute paths) to the model.
 fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value, thread: str="") -> str
-    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let action = attr(args,"action")
     if action!="read" && action!="list" { return "" }
     let start = scalar(host,r#"SELECT coalesce(?1->>'offset',0)
@@ -42,7 +21,11 @@ fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value, thread: st
     let .Some(path) = bench_path(attr(args,"path")) else { return "" }
     let workspace = bench_workspace(host,tx,project,thread)?
     if workspace=="" { return "" }
-    if action=="list" { return review_directory(scalar(host,"SELECT ?->>'root'",workspace,"")?,path) }
+    if action=="list" {
+        let root = scalar(host,"SELECT ?->>'root'",workspace,"")?
+        let .Some(page) = bench_directory(root,path,"",offset) else { return "" }
+        return std.json.encode(page)
+    }
     if path=="" { return "" }
     let response = bench_file(host,workspace,path)?
     if response.status!=200 { return "" }

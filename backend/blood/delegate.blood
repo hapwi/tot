@@ -8,6 +8,7 @@ fn delegate_schema() -> str {
         "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId"],
           "properties":{"task":{"type":"string","description":"The worker receives this as its assignment. Address it directly. Give the concrete result, relevant context, decisions it owns, behavior to preserve, limits, checks and expected handoff. Scale detail to the work. Keep review metadata in outcome."},
             "title":{"type":"string","description":"Short, distinct name for this assignment in the project."},"clientRequestId":{"type":"string"},
+            "outputSchema":{"type":"object","description":"Optional JSON Schema for a structured result. Retrieve output from worker control read or review."},
             "isolation":{"type":"string","enum":["shared","worktree"],"description":"Independent work defaults to an isolated worktree from the remote default branch. Omit to honor project preferences. Use shared only when the user wants the registered checkout."},
             "baseRef":{"type":"string","description":"For stacked work only, an existing local branch or full commit. Omit for independent tasks."},
             "readOnly":{"type":"boolean","description":"Set true for inspection only. Defaults to the current grant."},
@@ -39,7 +40,14 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
     if driver!="codex" { return "" }
     let tools = if thread.starts_with("tot-chat:") { main_tools(tx)? }
         else if thread.starts_with("tot-project-bot:") { project_tools(tx)? }
-        else { return "" }
+        else {
+            // An existing project worker also needs the current native tools
+            // on follow-up. Never replace an imported or unaffiliated session.
+            let mode = scalar(tx,r#"SELECT t.runtime_mode FROM tot_delegations d
+                JOIN orchestration_v2_projection_threads t USING(thread_id) WHERE d.thread_id=?"#,thread,"")?
+            if mode=="" || thread.starts_with("tot-") { return "" }
+            return digest("${worker_tools()}\n$mode\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS")
+        }
     if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")? == "1" {
         let env = connected_environment(tx) ?? ""
         if env != "" {
@@ -48,6 +56,9 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
             if granted != "[]" { tools.push(granted) }
         }
     }
+    if thread.starts_with("tot-project-bot:") { tools.push(FORGE_TOOLS) }
+    tools.push(WORKSPACE_TOOLS)
+    tools.push(BROWSER_TOOLS)
     digest("${coordinator_instructions(thread)}\n$tools")
 }
 
@@ -62,10 +73,13 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let task = attr(args,"task")
     let title = std.text.trim(attr(args,"title"))
     let request = attr(args,"clientRequestId")
+    if args.get_view("outputSchema").is_some() && !supported_output(member(args,"outputSchema"),task) {
+        return ""
+    }
     if (!direct && scalar(tx,"SELECT coalesce(json_type(?,'$.projectId'),'')",std.json.encode(args),"")? != "") ||
        !valid_id(request) || std.text.trim(request)=="" || title=="" || units(title)>160 ||
        std.text.trim(task)=="" || units(task)>60000 || scalar(tx,r#"SELECT 1 FROM json_each(?)
-          WHERE key NOT IN ('task','title','clientRequestId','target','isolation','projectId','readOnly','outcome','baseRef','prepare') OR
+          WHERE key NOT IN ('task','title','clientRequestId','target','isolation','projectId','readOnly','outcome','baseRef','prepare','outputSchema') OR
           (key='baseRef' AND (type!='text' OR length(value) NOT BETWEEN 1 AND 255 OR ?1->>'isolation'='shared')) OR
           (key IN ('readOnly','prepare') AND type NOT IN ('true','false')) OR (key='isolation' AND (type!='text' OR value NOT IN ('worktree','shared'))) LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
     let env = connected_environment(host)?
@@ -174,7 +188,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         AdapterTarget { driver: worker_drv, instance: worker_inst, shared_session: true },now)?
     let run = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")?
     if run == "" { fail DbError { code: 19 } }
+    if args.get_view("outputSchema").is_some() { request_output(tx,thread,run,std.json.encode(member(args,"outputSchema")))? }
     worker_guidance(host,tx,env,thread,message,edit)?
+    if direct && origin.starts_with("ordered-") { attach_ordered_brief(tx,plan,message)? }
     let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route',?10,
         'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch',?11,'runtimeMode',?12)"#,
         [origin,env.clone(),project,thread.clone(),run.clone(),message.clone(),plan.thread.clone(),plan.run.clone(),now,
@@ -194,7 +210,7 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
 }
 
 priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
         tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_recall" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_groups" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
@@ -206,6 +222,12 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
        !valid_id(attr(params,"callId")) { return "" }
     if tool=="tot_project_apply_worker" {
         return apply_project_worker(db,db,plan,started,params.get("arguments") ?? std.json.Value.Null)?
+    }
+    if tool=="tot_thread_start" || tool=="thread_launch" {
+        let input = member(params,"arguments")
+        if input.get_view("outputSchema").is_some() && !supported_output(member(input,"outputSchema"),attr(input,"task")) {
+            return "Use a supported JSON Schema for a task, without external references."
+        }
     }
     let result = accept_tool(db,plan,started,params,.None)?
     if (tool!="tot_thread_start" && tool!="thread_launch") || result == "" || result.starts_with("{") { return result }
@@ -226,7 +248,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
 
 priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
-    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(db,true,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
@@ -366,7 +388,9 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
             return original_tools_json.clone()
         }
         let scoped_tools = advertise_skills(host,plan.cwd,original_tools_json) ?? original_tools_json.clone()
-        let base_tools_json = provider_browser_tools(host,tx,plan,scoped_tools)?
+        let project = forge_tools(tx,plan,scoped_tools)?
+        let workspace = workspace_tools(tx,plan,project)?
+        let base_tools_json = provider_browser_tools(host,tx,plan,workspace)?
         let env = connected_environment(host)?
         if env == "" { return base_tools_json.clone() }
         let now = std.sys.Clock.wall().ns / 1000000
@@ -382,7 +406,7 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
 }
 
 fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value, mut apps: AppSessions, mut streak: ToolStreak) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
     let params = frame.get("params") ?? std.json.Value.Null
     let req_tool = attr(params, "tool")
     let args = params.get("arguments") ?? .Null
@@ -451,6 +475,14 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
     }
     let result = try {
         if req_tool.starts_with("tot_browser_") { provider_browser_call(db,plan,started,params)? }
+        else if req_tool.starts_with("tot_forge_") && current {
+            provider_forge_call(Tx { db },plan,started,params) catch {
+                GitHubError { error, .. } => error, _ => ?
+            }
+        }
+        else if current && workspace_operation(req_tool,plan.thread) {
+            workspace_call(Tx { db },plan,started,params)?
+        }
         else { dispatch_tool(db,plan,started,params)? }
     } catch {
         DbError { .. } => "Cannot confirm storage of this request. Retry with the same clientRequestId.",
@@ -468,7 +500,20 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
         result = "Terminal shutdown could not be confirmed."
     }
     let ok = result.starts_with("{") || (terminal && result.starts_with("["))
+    if ok && plan.driver=="codex" && image_result_tool(req_tool) {
+        let id = std.json.encode(member(frame,"id"))
+        let _ = tool_feedback(mut streak,req_tool,action,true,"",std.sys.Clock.now())
+        return first(Tx { db },r#"SELECT json_object('id',json(?1),'result',json_object('success',json('true'),
+            'contentItems',json_array(json_object('type','inputText','text',json_remove(?2,'$.screenshot.data')||''),
+                json_object('type','inputImage','imageUrl','data:image/png;base64,'||(?2->>'$.screenshot.data')))))"#,[id,result],"")?
+    }
     let text = if req_tool.starts_with("tot_browser_") && !ok { "This browser action is unavailable. Check the tab on the requesting desktop." }
+    else if req_tool.starts_with("tot_forge_") && result=="" {
+        "Check the registered origin, live assignment and arguments. Publishing requires an authorised full-access worker. Issue writes require the user's exact instruction."
+    }
+    else if workspace_operation(req_tool,plan.thread) && result=="" {
+        "This action is unavailable. Check the thread, current user instruction and access."
+    }
     else if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
         else if result=="" && attr(params,"tool")=="tot_project_apply_worker" {
             "Check full access, the accepted worker run, clean checkouts, the current branch and both commit IDs. Inspect Git state before retrying."

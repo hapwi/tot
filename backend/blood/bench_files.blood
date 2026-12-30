@@ -37,22 +37,9 @@ priv fn bench_location(root: str, raw: str) -> Option<str> needs { std.sys.Fs } 
     .Some(target)
 }
 
-// A resolved name alone cannot authorize a read. Pin the opened object and
-// verify the kernel's path before and after use, including directory listings.
-fn bench_pinned(fd: std.os.Fd, target: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.native_fd(fd).is_some() && (std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}") ?? "")==target
-}
-
-fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs } {
+fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(target) = bench_location(root,path) else { return .None }
-    let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
-    if before.kind!=.Dir { return .None }
-    let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
-    defer { std.sys.Fs.close(move fd) ?? () }
-    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if info!=before || !bench_pinned(fd,target) { return .None }
-    let .Ok(entries) = try std.sys.Fs.list("/proc/self/fd/${fd.borrow().raw_fd()}") else { return .None }
-    if !bench_pinned(fd,target) { return .None }
+    let .Some(entries) = WorkspaceFiles.entries(target) else { return .None }
     let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { return .None }
     let shown: Vec<std.sys.DirEntry> = []
     for entry in entries {
@@ -65,34 +52,77 @@ fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std
 
 priv struct BenchRead { data: Vec<u8>, size: u64, modified: i64 }
 
-priv fn bench_read(root: str, path: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs } {
+priv fn bench_read(root: str, path: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(target) = bench_location(root,path) else { return .None }
+    bench_read_target(target,limit)
+}
+
+// The caller has resolved an allowed project path. Verify the exact
+// descriptor before and after the read, including when scanning many files.
+priv fn bench_read_target(target: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs, WorkspaceFiles } {
     let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
     if before.kind!=.File { return .None }
     let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
     defer { std.sys.Fs.close(move fd) ?? () }
     let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if info!=before || !bench_pinned(fd,target) { return .None }
+    if info!=before || !WorkspaceFiles.pinned(fd,target) { return .None }
     let data = std.bytes.Bytes.new()
     let count = if limit<info.len { limit } else { info.len }
     let .Ok(n) = try std.sys.Fs.read_at(fd,0,count,mut data) else { return .None }
     let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if n!=count || info!=after || !bench_pinned(fd,target) { return .None }
+    if n!=count || info!=after || !WorkspaceFiles.pinned(fd,target) { return .None }
     .Some(BenchRead { data: std.bytes.Bytes.into_vec(move data), size: info.len, modified: info.modified.ns })
 }
 
-fn bench_bytes(root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+fn bench_bytes(root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(file) = bench_read(root,path,limit) else { return .None }
     .Some(file.data)
 }
 
 @derive(std.Json)
-priv struct BenchEntry { name: str, path: str, kind: str }
+struct BenchEntry { name: str, path: str, kind: str }
+
+@derive(std.Json)
+struct BenchDirectoryPage {
+    path: str, entries: Vec<BenchEntry>, truncated: bool, offset: u64, total: u64,
+    @std.Json(rename: "nextOffset") next: Option<u64>
+}
+
+priv struct FolderName { entry: std.sys.DirEntry, folded: str }
+
+// Filter before cutting the page. Keep the review tool on the same allowed
+// paths and ordering without including the workspace or its absolute root.
+fn bench_directory(root: str, path: str, query: str, offset: u64) -> Option<BenchDirectoryPage> needs { std.sys.Fs, WorkspaceFiles } {
+    let .Some(items) = bench_list(root,path) else { return .None }
+    let filter = std.text.lower(query.trim())
+    let matching: Vec<FolderName> = []
+    for entry in items {
+        let folded = std.text.lower(entry.name)
+        if filter!="" && !folded.contains(filter) { continue }
+        matching.push(FolderName { entry: entry.clone(), folded })
+    }
+    matching.sort_by(|a: FolderName, b: FolderName| -> std.Ordering {
+        if a.entry.kind!=b.entry.kind { return if a.entry.kind==.Dir { .Less } else { .Greater } }
+        std.text.cmp(a.folded,b.folded).then(std.text.cmp(a.entry.name,b.entry.name))
+    })
+    let entries: Vec<BenchEntry> = []
+    let total = matching.len()
+    let start = if offset<total { offset } else { total }
+    let end = if total-start>500 { start+500 } else { total }
+    for i in start..end {
+        let item = matching[i].entry
+        entries.push(BenchEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
+            kind: if item.kind==.Dir { "directory" } else { "file" } })
+    }
+    .Some(BenchDirectoryPage { path: path.clone(), entries, truncated: end<total, offset: start, total,
+        next: if end<total { .Some(end) } else { .None } })
+}
 
 @derive(std.Json)
 priv struct BenchListing {
     @std.Json(rename: "projectId") project: str, path: str, workspace: std.json.Value,
-    entries: Vec<BenchEntry>, truncated: bool
+    entries: Vec<BenchEntry>, truncated: bool, offset: u64, total: u64,
+    @std.Json(rename: "nextOffset") next: Option<u64>
 }
 
 priv fn bench_mime(path: str) -> str {
@@ -135,8 +165,8 @@ priv fn bench_unavailable(root: str, path: str, directory: bool) -> http.Respons
     denied(404,"This project path is not available on the Tot host.")
 }
 
-priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool, known: Option<str> = .None) -> http.Response
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
     let selected = std.json.decode<std.json.Value>(workspace)?
     let root = attr(selected,"root")
@@ -151,6 +181,16 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> htt
             .with_header("Content-Security-Policy","default-src 'none'; sandbox")
             .with_header("X-Content-Type-Options","nosniff")
     }
+    // Validate the opened file first. Matching size and mtime alone would
+    // miss a same-size rewrite on a checkout with coarse timestamps.
+    let hash = std.enc.hex_32(std.crypto.sha256(file.data.view_of()))
+    // The workspace observation time changes for every request. A weak
+    // validator describes the same visible preview across those observations.
+    let project = attr(selected,"projectId")
+    let owner = attr(selected,"threadId")
+    let tag = digest("file-v1\0$project\0$owner\0$root\0$path\0${file.modified}\0${file.size}\0$hash")
+    let etag = "W/\"$tag\""
+    if known==.Some(etag.clone()) { return http.Response.empty(304).with_header("ETag",etag) }
     let truncated = file.size>file.data.len()
     let base = first(host,r#"SELECT json_object('projectId',?1->>'projectId','workspace',json(?1),'path',?2,
         'sizeBytes',CAST(?3 AS INTEGER),'revision',rtrim(rtrim(printf('%.6f',CAST(?4 AS REAL)/1000000), '0'),'.')||':'||?3,
@@ -174,39 +214,51 @@ priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> htt
     } else {
         result = scalar(host,"SELECT json_set(?,'$.kind','unsupported')",base,"")?
     }
-    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?).with_header("ETag",etag)
 }
 
 fn bench_file(host: Tx, workspace: str, path: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     bench_document(host,workspace,path,false)?
 }
 
 fn bench_files(host: Tx, req: http.Request, workspace: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let raw = query_arg(req,"path","")
-    if req.route_id()==70 { return bench_file(host,workspace,raw)? }
+    if req.route_id()==70 { return bench_document(host,workspace,raw,false,req.header("If-None-Match"))? }
     if req.route_id()==71 { return bench_document(host,workspace,raw,true)? }
     let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
     let selected = std.json.decode<std.json.Value>(workspace)?
-    let .Some(items) = bench_list(attr(selected,"root"),path) else { return bench_unavailable(attr(selected,"root"),path,true) }
-    items.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering {
-        if a.kind!=b.kind { return if a.kind==.Dir { .Less } else { .Greater } }
-        std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.name,b.name))
-    })
-    let entries: Vec<BenchEntry> = []
-    for item in items {
-        if entries.len()>=500 { break }
-        entries.push(BenchEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
-            kind: if item.kind==.Dir { "directory" } else { "file" } })
+    let parsed: Option<u64> = try std.text.parse_u64(query_arg(req,"offset","0"))
+    let .Some(offset) = parsed else { return denied(400,"Invalid folder offset.") }
+    let filter = query_arg(req,"filter","")
+    if filter.len()>1024 || filter.contains("\0") { return denied(400,"Use a shorter folder filter.") }
+    let .Some(page) = bench_directory(attr(selected,"root"),path,filter,offset) else {
+        return bench_unavailable(attr(selected,"root"),path,true)
     }
-    http.Response.json(200,BenchListing { project: attr(selected,"projectId"), path, workspace: selected, entries, truncated: items.len()>500 })
+    // Only visible names and kinds affect this page. A directory timestamp
+    // can miss replacements or disclose changes to excluded files.
+    let project = attr(selected,"projectId")
+    let owner = attr(selected,"threadId")
+    let root = attr(selected,"root")
+    let stamp = "folder-v1\0$project\0$owner\0$root\0$path\0$filter\0${page.offset}\0${page.total}"
+    for entry in page.entries {
+        stamp.push("\0")
+        stamp.push(entry.kind)
+        stamp.push("\0")
+        stamp.push(entry.name)
+    }
+    let etag = "W/\"${digest(stamp)}\""
+    if req.header("If-None-Match")==.Some(etag.clone()) { return http.Response.empty(304).with_header("ETag",etag) }
+    http.Response.json(200,BenchListing { project, path, workspace: selected,
+        entries: page.entries, truncated: page.truncated, offset: page.offset, total: page.total, next: page.next })
+        .with_header("ETag",etag)
 }
 
 // Rune passes either an absolute local path or a file URL. Return JSON text,
 // never an executable HTML response on the host origin.
 fn bench_html(host: Tx, tx: Tx, link: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let encoded = link.clone()
     if link.starts_with("file:/") {
         let url = link.split("#")[0].split("?")[0].clone()

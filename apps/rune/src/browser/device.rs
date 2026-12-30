@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
+mod preview;
+mod movie;
+mod recording;
+
 const TAB_LIMIT: usize = 128;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -94,6 +98,7 @@ pub(super) struct Device {
     reveal: bool,
     request: u64,
     pending: Vec<Pending>,
+    recording: Option<recording::Recording>,
 }
 struct Pending {
     request: u64,
@@ -104,6 +109,7 @@ struct Pending {
     session: Session,
     deadline: Instant,
     navigation: Option<bool>,
+    wait: Option<preview::Wait>,
     capture: Option<String>,
     observation: Option<(String, Value)>,
 }
@@ -165,6 +171,7 @@ impl Browser {
                 reply(&pending.session, &pending.request_id, required);
             }
         }
+        self.poll_waits(now);
         // Keep a completed read even when Chromium stalls on the optional PNG.
         while let Some(id) = self.device.pending.iter().find(|pending|
             pending.observation.is_some() && pending.deadline <= now + Duration::from_millis(400)
@@ -197,11 +204,21 @@ impl Browser {
                 }
             }
         }
+        changed |= self.poll_recording(Instant::now());
         changed
+    }
+
+    pub(crate) fn device_wake(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.device.pending.iter().map(|p| {
+            let next = p.wait.as_ref().and_then(|w| w.next).unwrap_or(p.deadline);
+            next.min(p.deadline).saturating_duration_since(now)
+        }).chain(self.device.recording.as_ref().map(|r| r.wake(now))).min()
     }
 
     pub(super) fn device_command(&mut self, session: &Session, message: &Value, window_visible: bool) -> bool {
         match message["type"].as_str() {
+            Some("cancel-recording") => return self.cancel_recording(message),
             Some("inventory") => {
                 for tab in &mut self.tabs {
                     if let Some(binding) = &mut tab.binding {
@@ -371,17 +388,9 @@ impl Browser {
                 }
                 if busy || binding.is_none_or(|b| b.control != Control::Tot) { return (fail("busy"), false); }
                 let viewport = &message["viewport"];
-                let size = if viewport.is_null() { Some(Viewport::Fit) } else {
-                    let dimensions = viewport["width"].as_u64().zip(viewport["height"].as_u64());
-                    dimensions.filter(|(w, h)| (240..=3840).contains(w) && (240..=3840).contains(h)
-                        && w * h <= 8_294_400).map(|(w,h)| Viewport::Custom(w as u16, h as u16))
-                };
+                let size = if viewport.is_null() { Some(Viewport::Fit) } else { preview::dimensions(viewport) };
                 let Some(viewport) = size else { return (fail("resize-failed"), false); };
-                let (width, height) = self.device_viewport(index, viewport);
-                let id = tab.id;
-                self.tabs[index].viewport = viewport;
-                self.send(Cmd::ParkSize { id, size: self.parked_viewport_size(width, height) });
-                (json!({ "status": "resized", "viewport": { "width": width, "height": height } }), true)
+                (json!({ "status": "resized", "viewport": self.resize_tab(index, viewport) }), true)
             }
             "claim" => {
                 let recent = |at: Instant| at.elapsed() < Duration::from_millis(1500);
@@ -417,6 +426,7 @@ impl Browser {
         let fit = self.shown.get().filter(|(id, ..)| *id == self.tabs[index].id)
             .and(self.panel_rect.map(|[_, _, w, h]| (w, h)));
         let size = match (viewport.dimensions(), fit) {
+            (Some(size), Some(_)) if crate::browser_engine::chromium_requested() => size,
             (Some((w, h)), Some((fw, fh))) => (w.min(fw - 20.), h.min(fh - 20.)),
             (Some(size), None) | (None, Some(size)) => size,
             (None, None) => (800., 600.),
@@ -436,7 +446,9 @@ impl Browser {
             let step = self.engine.as_ref()?.chromium.as_ref()?.human_step(tab.id)?;
             let id = &tab.binding.as_ref()?.key.tab_id;
             let message = format!("{} Pause and ask the user to take control of this tab. Wait for hand back, then take a fresh snapshot.", step.description());
-            return Some(json!({"status":"acted","data":{"tabId":id, "browserError":message}}));
+            let mut data = json!({"tabId":id, "browserError":message});
+            self.dialog_info(index, &mut data);
+            return Some(json!({"status":"acted","data":data}));
         }
         #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
         { let _ = index; None }
@@ -451,6 +463,9 @@ impl Browser {
         let Some(binding) = tab.binding.as_ref().filter(|b| Some(&b.key) == Key::from_json(&message["binding"]).as_ref()) else {
             return reply(session, request, fail("changed"));
         };
+        if !session.live() || message.get("controlRevision").is_some_and(|v| v.as_u64() != Some(binding.revision)) {
+            return reply(session, request, fail("changed"));
+        }
         let op = message["action"].as_str().unwrap_or_default();
         if !tab.shareable() {
             if tab.private_sign_in && op == "status" {
@@ -463,7 +478,7 @@ impl Browser {
         }
         let Some(args) = message["input"].as_object() else { return reply(session, request, fail("failed")); };
         let readonly = matches!(op, "status" | "snapshot" | "wait_for");
-        if !readonly && (binding.control != Control::Tot || tab.floating) {
+        if op != "status" && (binding.control != Control::Tot || tab.floating) {
             return reply(session, request, fail("busy"));
         }
         if op != "status" && reqwest::Url::parse(&page_url(tab)).is_ok_and(|url|
@@ -473,13 +488,29 @@ impl Browser {
         if op == "status" {
             return reply(session, request, json!({ "status": "acted", "data": self.device_status(index) }));
         }
-        if let Some(required) = self.handoff_required(index) {
+        if op == "dialog" {
+            let result = self.respond_to_dialog(index, &message["input"]);
+            return reply(session, request, result);
+        }
+        if let Some(required) = self.handoff_required(index)
+            && (op != "upload" || required["data"]["fileChooser"]["pending"] != true)
+        {
             return reply(session, request, required);
         }
         if self.device.pending.iter().any(|p| p.id == tab.id) || self.device.pending.len() >= 16 {
             return reply(session, request, fail("busy"));
         }
         let id = tab.id;
+        if matches!(op, "recording_start" | "recording_stop") {
+            return self.recording_action(index, session, request, message);
+        }
+        if op == "resize" {
+            let Some(viewport) = preview::viewport(&message["input"]) else { return reply(session, request, fail("resize-failed")); };
+            let size = self.resize_tab(index, viewport);
+            let mut data = self.device_status(index);
+            data["viewport"] = size;
+            return reply(session, request, json!({"status":"acted","data":data}));
+        }
         if op == "navigate" {
             if args.keys().any(|k| !matches!(k.as_str(), "url" | "reload" | "readiness" | "timeoutMs")) {
                 return reply(session, request, fail("unsupported"));
@@ -511,7 +542,36 @@ impl Browser {
             self.queue_device_action(session, request, index, args.get("timeoutMs"), true);
             return;
         }
-        let Some(action) = PageAction::decode(op, args) else { return reply(session, request, fail("unsupported")); };
+        let Some(mut action) = PageAction::decode(op, args) else { return reply(session, request, fail("unsupported")); };
+        if op == "upload" {
+            #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+            {
+                let Some(engine) = self.engine.as_ref().and_then(|e| e.chromium.as_ref()) else {
+                    return reply(session, request, fail("unsupported"));
+                };
+                if !engine.consume_blocked_picker(id) && !args.contains_key("locator") {
+                    return reply(session, request, fail("changed"));
+                }
+            }
+            #[cfg(not(all(feature = "chromium", any(target_os = "macos", target_os = "linux"))))]
+            return reply(session, request, fail("unsupported"));
+        }
+        if op == "wait_for" {
+            let timeout = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
+            let only_blank = tab.blank() && args.get("urlIncludes").and_then(Value::as_str).is_some_and(|s| HOME.contains(s))
+                && !["text","selector","locator"].iter().any(|key| args.contains_key(*key));
+            self.queue_device_action(session, request, index, Some(&json!(timeout)), false);
+            let pending = self.device.pending.last_mut().unwrap();
+            if only_blank {
+                let pending = self.device.pending.pop().unwrap();
+                self.wait_result(index, &pending, true);
+            } else {
+                action.probe_timeout(timeout.min(450));
+                pending.wait = Some(preview::Wait { action, next: Some(Instant::now()), url: String::new() });
+                self.poll_waits(Instant::now());
+            }
+            return;
+        }
         if tab.blank() && readonly {
             let mut status = self.device_status(index);
             status["visibleText"] = json!("");
@@ -520,9 +580,6 @@ impl Browser {
             if args.get("includeImage") == Some(&Value::Bool(true)) {
                 status["omitted"] = json!("Rune cannot capture its blank start page.");
             }
-            status["matched"] = json!(op == "wait_for" && args.len() <= 2
-                && args.get("urlIncludes").and_then(Value::as_str).is_some_and(|needle| HOME.contains(needle))
-                && !args.contains_key("locator") && !args.contains_key("selector") && !args.contains_key("text"));
             return reply(session, request, json!({ "status": "acted", "data": status }));
         }
         if !self.opened.contains(&id) || self.engine.is_none() || self.tabs[index].error.is_some() {
@@ -531,13 +588,16 @@ impl Browser {
         let url = page_url(tab);
         let action = action.in_scope(binding.observation_scope);
         let guard = binding.command_guard(session);
-        let chromium_timeout = json!(8000);
+        let chromium_timeout = json!(if op == "upload" { 125_000 } else {
+            args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(15_000) + 2000
+        });
         let timeout = if crate::browser_engine::chromium_requested() {
             Some(&chromium_timeout)
         } else {
             args.get("timeoutMs")
         };
         let request = self.queue_device_action(session, request, index, timeout, false);
+        if op == "upload" { self.device.pending.last_mut().unwrap().deadline = Instant::now() + Duration::from_secs(125); }
         if op == "snapshot" && args.get("includeImage") == Some(&Value::Bool(true)) {
             let pending = self.device.pending.last_mut().unwrap();
             pending.capture = Some(url.clone());
@@ -555,7 +615,7 @@ impl Browser {
             request: request_key, request_id: request.into(), id: tab.id, key: binding.key.clone(),
             revision: binding.revision, session: session.clone(), deadline: Instant::now()
                 + Duration::from_millis(timeout.and_then(Value::as_u64).unwrap_or(if navigation { 15000 } else { 4000 }).clamp(1, 30000)),
-            navigation: navigation.then_some(false),
+            navigation: navigation.then_some(false), wait: None,
             capture: None, observation: None,
         });
         request_key
@@ -591,7 +651,7 @@ impl Browser {
         let Some(position) = self.device.pending.iter().position(|p| p.request == request) else { return; };
         let mut pending = self.device.pending.swap_remove(position);
         if !pending.session.live() { return; }
-        if Instant::now() >= pending.deadline {
+        if pending.wait.is_none() && Instant::now() >= pending.deadline {
             return reply(&pending.session, &pending.request_id, fail("failed"));
         }
         let Some(index) = self.tabs.iter().position(|t| t.id == pending.id && t.binding.as_ref()
@@ -600,6 +660,18 @@ impl Browser {
         };
         if let Some(required) = self.handoff_required(index) {
             return reply(&pending.session, &pending.request_id, required);
+        }
+        if let Some(wait) = &mut pending.wait {
+            let now = Instant::now();
+            let matched = observation.as_ref().is_some_and(|v| v["matched"] == true)
+                && wait.url == page_url(&self.tabs[index]);
+            if matched || now >= pending.deadline {
+                self.wait_result(index, &pending, matched && now < pending.deadline);
+            } else {
+                wait.next = Some(now + Duration::from_millis(100));
+                self.device.pending.push(pending);
+            }
+            return;
         }
         let Some(Value::Object(mut observed)) = observation else { return reply(&pending.session, &pending.request_id, fail("failed")); };
         if !observed.contains_key("browserError") && let Some(url) = pending.capture.take() {
@@ -630,13 +702,22 @@ impl Browser {
         let key = &tab.binding.as_ref().unwrap().key;
         let url = page_url(tab);
         let title = tab.title.chars().take(400).collect::<String>();
-        json!({
+        let (width, height) = self.device_viewport(index, tab.viewport);
+        let mut data = json!({
+            "viewport": {"width":width,"height":height},
             "available": true, "tabId": key.tab_id, "url": url,
             "title": title, "loading": tab.loading,
             "navStatus": { "_tag": if tab.error.is_some() { "LoadFailed" } else if tab.loading { "Loading" } else { "Success" }, "url": url, "title": title },
             "tabs": [{ "tabId": key.tab_id, "url": url, "title": title }],
             "profiles": [],
-        })
+        });
+        self.dialog_info(index, &mut data);
+        self.recording_status(index, &mut data);
+        #[cfg(all(feature = "chromium", any(target_os = "linux", target_os = "macos")))]
+        if let Some(engine) = self.engine.as_ref().and_then(|e| e.chromium.as_ref()) {
+            data["colorScheme"] = json!(engine.tab_scheme(tab.id));
+        }
+        data
     }
 
     pub(super) fn privatize_sign_in(&mut self, id: TabId) {

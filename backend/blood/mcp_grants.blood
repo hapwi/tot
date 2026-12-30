@@ -1,0 +1,57 @@
+namespace tot
+
+// A configured server narrows the existing connection grant. A project
+// definition shadows its host counterpart, including when disabled.
+priv struct McpPolicy { env: str, project: str, enabled: bool, switches: std.json.Value }
+
+priv fn mcp_policy(tx: Tx, rows: str, rec: str) -> Option<McpPolicy> needs { SQLite } fails { DbError } {
+    if !rec.contains("\"mcpName\"") { return .None }
+    let .Ok(item) = try std.json.decode<std.json.Value>(rec) else { fail DbError { code:11 } }
+    let env = attr(item,"mcpEnvironment")
+    let name = attr(item,"mcpName")
+    let project = attr(item,"mcpProject")
+    if name=="" { return .None }
+    let switches = member(item,"mcpSwitches")
+    if project=="" {
+        let stmt = statement(tx,r#"SELECT value->>'mcpProject' FROM json_each(?) WHERE value->>'mcpEnvironment'=?
+            AND value->>'mcpName'=? AND value->>'mcpProject'!=''"#,[rows.clone(),env.clone(),name])?
+        defer { let _ = SQLite.finish(stmt) }
+        while next_row(stmt)? { switches=with_member(switches,column(stmt,0)?,.Bool(false)) }
+    }
+    .Some(McpPolicy { env,project,enabled:member(item,"mcpSettings").is_null() || flag(member(item,"mcpSettings"),"enabled"),switches })
+}
+
+priv fn mcp_allows(policy: McpPolicy, env: str, project: str) -> bool {
+    if policy.env!=env || project=="" { return false }
+    if policy.project!="" { return policy.project==project && policy.enabled }
+    member(policy.switches,project).as_bool() ?? policy.enabled
+}
+
+priv fn mcp_session_allows(tx: Tx, rows: str, rec: str, env: str, thread: str) -> bool needs { SQLite } fails { DbError } {
+    let .Some(policy) = mcp_policy(tx,rows,rec)? else { return true }
+    let project = scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=? AND archived_at IS NULL AND deleted_at IS NULL",thread,"")?
+    mcp_allows(policy,env,project)
+}
+
+priv fn mcp_available(policy: McpPolicy) -> bool {
+    if policy.enabled { return true }
+    if policy.project=="" && policy.switches is .Object { values, .. } {
+        for i in 0..values.len() { if values[i].as_bool()==.Some(true) { return true } }
+    }
+    false
+}
+
+priv fn mcp_connection_view(tx: Tx, rows: str, rec: str, sessions: std.json.Value, now: i64) -> str
+    needs { SQLite } fails { DbError } {
+    let view = app_public_record(tx,rec,now)?
+    let .Some(policy) = mcp_policy(tx,rows,rec)? else { return view }
+    let allowed: Vec<str> = []
+    for i in 0..sessions.len() {
+        let session = sessions.at(i) ?? .Null
+        if mcp_allows(policy,attr(session,"environmentId"),attr(session,"projectId")) { allowed.push(attr(session,"threadId")) }
+    }
+    let available = mcp_available(policy)
+    first(tx,r#"SELECT json_set(?1,'$.allowedThreadIds',json(?2),'$.configurationEnabled',json(?3),'$.detail',
+        CASE WHEN ?3='false' THEN 'Disabled in MCP settings.' ELSE ?1->>'detail' END)"#,
+        [view,std.json.encode(allowed),"$available"],"")?
+}

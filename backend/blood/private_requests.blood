@@ -1,9 +1,8 @@
 namespace tot
 
-// A private value the user gives one agent. The value goes from the card to an
-// owner-only file and is never stored in a database, message, event or log.
-// The agent gets the file's path, and its command reads it from there.
-const SECRET_TOOL: str = r#"{"type":"function","name":"tot_request_secret","description":"Ask the user for a password, token or key in a private card. Never ask for one in chat. ask returns a requestId and the file that will hold the answer; the value is never shown to you. Keep your turn open: use check until it is saved or declined, or run the returned waitCommand. Use the file only inside the command that needs it, such as tool --token \"$(cat FILE)\", and never print it or copy it into a project. Use forget when done. Tot removes the file after a day or when it quits.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"enum":["ask","check","forget"]},"label":{"type":"string","description":"Short name for the value, such as npm token."},"reason":{"type":"string","description":"What you will use it for."},"requestId":{"type":"string"}}}}"#
+// A card writes to an owner-only file. Only a separate approval to save
+// an MCP connection can persist that value in private host settings.
+const SECRET_TOOL: str = r#"{"type":"function","name":"tot_request_secret","description":"Ask the user for a password, token or key in a private card. Never ask for one in chat. ask returns a requestId and the file that will hold the answer; the value is never shown to you. To configure an MCP server, use a saved requestId as secretRef in this turn. A successful save consumes it. Keep your turn open: use check until it is saved or declined, or run the returned waitCommand. Use the file only inside the command that needs it, such as tool --token \"$(cat FILE)\", and never print it or copy it into a project. Use forget when done. Tot removes the file after a day or when it quits.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"enum":["ask","check","forget"]},"label":{"type":"string","description":"Short name for the value, such as npm token."},"reason":{"type":"string","description":"What you will use it for."},"requestId":{"type":"string"}}}}"#
 
 fn worker_tools() -> str { "[$WORKER_TERMINAL_TOOL,$SKILLS_TOOL,$SECRET_TOOL]" }
 
@@ -49,9 +48,20 @@ fn secret_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
     let id = attr(args,"requestId")
     let status = first(host,"SELECT status FROM tot_private WHERE id=? AND thread=?",[id.clone(),plan.thread.clone()],"")?
     if status=="" { return "This private request is no longer available. Ask again if you still need it." }
-    if action=="check" { return first(host,"SELECT json_object('status',status,'requestId',id,'file',CASE status WHEN 'saved' THEN file END) FROM tot_private WHERE id=?",[id],"")? }
+    if action=="check" { return first(host,"SELECT json_object('status',status,'requestId',id,'file',CASE status WHEN 'saved' THEN file END,'secretRef',CASE status WHEN 'saved' THEN id END) FROM tot_private WHERE id=?",[id],"")? }
     if action=="forget" { forget_private(host,id)?; return r#"{"status":"forgotten"}"# }
     "Choose ask, check or forget."
+}
+
+// Project leads may pass a saved value to MCP setup in this turn. They
+// cannot use this tool to read a file or act on another turn's request.
+priv fn mcp_private_request(host: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if attr(args,"action")!="ask" && first(host,"SELECT 1 FROM tot_private WHERE id=? AND thread=? AND run=?",
+        [attr(args,"requestId"),plan.thread.clone(),plan.run.clone()],"")?=="" { return "" }
+    let reply = secret_tool(host,plan,args)?
+    if !reply.starts_with("{") { return reply }
+    scalar(host,"SELECT json_remove(?,'$.file','$.waitCommand')",reply,"")?
 }
 
 // Gives the user a moment to answer without a transaction or a busy loop.

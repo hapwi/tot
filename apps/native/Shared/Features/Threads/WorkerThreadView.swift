@@ -3,6 +3,29 @@ import UniformTypeIdentifiers
 import PhotosUI
 import GameController
 
+private struct ThreadIssueLinks: View {
+    let issues: [PersonaActivity.LinkedIssue]
+
+    var body: some View {
+        if !issues.isEmpty {
+            Section("Linked issues") {
+                ForEach(issues) { issue in
+                    if let url = issue.destination {
+                        Link(destination: url) {
+                            Label {
+                                Text(verbatim: "#\(issue.number) · \(issue.title)")
+                            } icon: {
+                                Image(systemName: issue.state == "closed" ? "checkmark.circle" : "circle")
+                            }
+                        }
+                        .accessibilityLabel("\(issue.repository) issue \(issue.number), \(issue.title), \(issue.state)")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Shared transcript for phone channels and workers. Only the enclosing channel view
 /// can send ordinary messages; worker controls here only resolve verified host requests.
 struct WorkerThreadView: View {
@@ -27,6 +50,8 @@ struct WorkerThreadView: View {
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
     var onLatestRow: ((String?) -> Void)? = nil
+    var onEditPrompt: ((String, [Photo]) -> Void)? = nil
+    @State private var showCheckpoints = false
     @State private var newReplies = UnreadReplyBoundary()
     private struct QueueState: Decodable, Sendable {
         struct Entry: Decodable, Identifiable, Sendable {
@@ -144,7 +169,9 @@ struct WorkerThreadView: View {
     }
     private var activelyUpdating: Bool {
         if agent?.isExecuting == true || activeRunId != nil { return true }
-        if let project = channel?.projectId { return store.phoneProjectIsRunning(project) }
+        if let project = channel?.projectId {
+            return store.phoneProjectIsRunning(project, thread: channel?.projectThreadID)
+        }
         if let channel { return store.phonePersonaIsRunning(channel.id) }
         return false
     }
@@ -226,11 +253,24 @@ struct WorkerThreadView: View {
             if let ids { newReplies.observe(ids) }
         }
         .onChange(of: findRequest) { showingFind = true }
+        .sheet(isPresented: $showCheckpoints) {
+            if let host = store.connection?.instanceId {
+                RunCheckpoints(host: host, thread: worker.threadId)
+            }
+        }
         .sheet(isPresented: $showingFind) {
-            ThreadMessageSearch(source: .thread(rows)) { id in
+            ThreadMessageSearch(source: { .thread(rows) }, cursor: {
+                guard let before, before > 0 else { return nil }
+                return .thread(before)
+            }, readEarlier: {
+                guard !reading, let api = store.api, let before, before > 0 else { return false }
+                await read(older: true)
+                return store.api === api && !historyAccessLost && error == nil && (self.before ?? 0) < before
+            }) { id in
                 findTarget = id
                 showingFind = false
             }
+            .id(cacheKey)
         }
         .task(id: visibleUnreadReply) {
             guard let messageId = visibleUnreadReply, let api = store.api,
@@ -475,22 +515,36 @@ struct WorkerThreadView: View {
                 .keyboardShortcut("f", modifiers: .command)
         }
         ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: worker) }
-        if let lifecycle, lifecycle.supportsExactControl == true,
-           lifecycle.status == "paused" || lifecycle.status == "running" || lifecycle.canSettle == true {
+        let issues = store.linkedIssues(in: worker)
+        let controls = lifecycle.flatMap { state in
+            state.supportsExactControl == true &&
+                (state.status == "paused" || state.status == "running" || state.canSettle == true) ? state : nil
+        }
+        let canRecover = store.connection?.fullControl == true && agent?.ownedByTot == true &&
+            worker.environmentId == store.personaEnvironment
+        if controls != nil || !issues.isEmpty || canRecover {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if lifecycle.status == "paused" {
-                        Button("Resume worker", systemImage: "play") { Task { await changeLifecycle("resume", lifecycle) } }
-                    } else if lifecycle.status == "running" {
-                        Button("Pause worker", systemImage: "pause") { Task { await changeLifecycle("pause", lifecycle) } }
+                    if canRecover {
+                        Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
                     }
-                    if lifecycle.canSettle == true {
-                        Button("Settle worker", systemImage: "checkmark") { Task { await changeLifecycle("settle", lifecycle) } }
+                    if let controls {
+                        Group {
+                            if controls.status == "paused" {
+                                Button("Resume worker", systemImage: "play") { Task { await changeLifecycle("resume", controls) } }
+                            } else if controls.status == "running" {
+                                Button("Pause worker", systemImage: "pause") { Task { await changeLifecycle("pause", controls) } }
+                            }
+                            if controls.canSettle == true {
+                                Button("Settle worker", systemImage: "checkmark") { Task { await changeLifecycle("settle", controls) } }
+                            }
+                        }
+                        .disabled(queueBusy != nil)
                     }
+                    ThreadIssueLinks(issues: issues)
                 } label: {
                     Label("Worker actions", systemImage: "ellipsis.circle")
                 }
-                .disabled(queueBusy != nil)
             }
         }
     }
@@ -796,6 +850,11 @@ struct WorkerThreadView: View {
             if !body.isEmpty || !displayedPhotos.isEmpty {
                 ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos,
                                      motion: sendMotion, questionAnswers: item.questionAnswers)
+                    .contextMenu {
+                        if let onEditPrompt, item.questionAnswers == nil, store.connection?.canChat == true {
+                            Button("Edit and retry", systemImage: "pencil") { onEditPrompt(body, displayedPhotos) }
+                        }
+                    }
             }
         } else if item.isHumanUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             VStack(alignment: .trailing, spacing: 4) {
@@ -1207,6 +1266,7 @@ struct PhoneChannelView: View {
     let openTeam: (TotStore.PhoneChannel) -> Void
     @AppStorage private var text: String
     @State private var showKnowledge = false
+    @State private var showCheckpoints = false
     @State private var showContext = false
     @State private var findRequest = 0
     @State private var sentThreadId: String?
@@ -1247,8 +1307,8 @@ struct PhoneChannelView: View {
         self.hostID = hostID
         self.openChannels = openChannels
         self.openTeam = openTeam
-        _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.id)
-        _savedAttempt = AppStorage(wrappedValue: Data(), "tot.channel.submission." + hostID + "." + channel.id)
+        _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.conversationKey)
+        _savedAttempt = AppStorage(wrappedValue: Data(), "tot.channel.submission." + hostID + "." + channel.conversationKey)
     }
 
     private var reference: WorkerReference? {
@@ -1307,10 +1367,14 @@ struct PhoneChannelView: View {
                         if reference != nil {
                             Button("Find in conversation", systemImage: "magnifyingglass") { findRequest += 1 }
                             Button("Context", systemImage: "chart.pie") { showContext = true }
+                            if canManageKnowledge {
+                                Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
+                            }
                         }
                         if canManageKnowledge {
                             Button("Project knowledge", systemImage: "book") { showKnowledge = true }
                         }
+                        if let reference { ThreadIssueLinks(issues: store.linkedIssues(in: reference)) }
                     } label: { channelTitle }
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
@@ -1345,7 +1409,8 @@ struct PhoneChannelView: View {
                                  sentMessageRevision: sentMessageRevision, outgoing: outgoing,
                                  sendMotion: sendMotion,
                                  onObservedMessages: observeMessages,
-                                 onLatestRow: { latestTranscriptRow = $0 })
+                                 onLatestRow: { latestTranscriptRow = $0 },
+                                 onEditPrompt: editPrompt)
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
@@ -1364,6 +1429,9 @@ struct PhoneChannelView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .sheet(isPresented: $showContext) {
             if let reference { ContextReportSheet(worker: reference) }
+        }
+        .sheet(isPresented: $showCheckpoints) {
+            if let reference { RunCheckpoints(host: hostID, thread: reference.threadId) }
         }
         .sheet(isPresented: $showKnowledge) {
             if let projectID = channel.projectId {
@@ -1593,6 +1661,28 @@ struct PhoneChannelView: View {
         }
     }
 
+    private func editPrompt(_ prompt: String, files: [Photo]) {
+        Task {
+            guard !hasAttachmentUpload, !sending, canWrite, text.isEmpty,
+                  pendingFiles.isEmpty, savedAttempt.isEmpty else {
+                error = "Save or clear your current draft first."
+                return
+            }
+            uploading = true
+            defer { uploading = false }
+            do {
+                try await store.copySentPrompt(photos: files) { copies in
+                    guard canWrite, !sending, text.isEmpty, pendingFiles.isEmpty, savedAttempt.isEmpty else {
+                        throw TotError.message("Your draft changed. It was kept intact.")
+                    }
+                    text = prompt
+                    pendingFiles = copies
+                    composerFocused = true
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
     private func send() async {
         guard let api = store.api, canWrite, hasMessage, !sending, !hasAttachmentUpload else { return }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1616,7 +1706,8 @@ struct PhoneChannelView: View {
         attachmentPipeline.reset()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         var body: [String: Any] = ["id": channel.id, "text": bodyText, "messageId": submission.id, "clientBrowser": "none"]
-        if channel.projectId == nil, let sentThreadId { body["threadId"] = sentThreadId }
+        if let selected = channel.projectThreadID { body["threadId"] = selected }
+        else if channel.projectId == nil, let sentThreadId { body["threadId"] = sentThreadId }
         if !files.isEmpty { body["photos"] = files.map(\.id) }
         let path = channel.projectId == nil ? "/api/persona-chat" : "/api/project-chat"
         do {

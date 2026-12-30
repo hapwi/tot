@@ -84,7 +84,7 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
             binding: "binding", model: "offline", native: "", cwd: "/chat", effort: "", mode: "full-access",
             interaction: "default", text: "request" }
         let tools = provider_browser_tools(host,host,plan,r#"[{"name":"existing"}]"#)?
-        assert scalar(host,"SELECT json_array_length(?)",tools,"")?=="9"
+        assert scalar(host,"SELECT json_array_length(?)",tools,"")?=="17"
         assert tools.contains("tot_browser_request_sign_in") && tools.contains("existing")
         let before = live_changes(host)?
         assert browser_arguments(host,"open",r#"{"url":"https://example.invalid"}"#)?
@@ -96,6 +96,7 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
         assert desktop_event(host,"one",std.json.decode<std.json.Value>(r#"{"type":"attached","threadId":"t","tabId":"tab","localTabId":"22222222-2222-4222-8222-222222222222","controlledBy":"tot","controlRevision":1}"#)?)?
         desktop_provider_tick(host,host,now)?
         assert first(host,"SELECT result->>'tabId' FROM tot_browser_calls",[],"")?=="tab"
+        preview_controls(host,now)?
         assert desktop_start_call(host,"x","client","other","snapshot",r#"{"tabId":"tab"}"#)?==""
         run_sql(host,r#"INSERT INTO tot_browser_calls VALUES('signin','w','t','r','request_sign_in','{"tabId":"tab"}',?,'queued',NULL)"#,["${now+195000}"])?
         desktop_provider_tick(host,host,now)?
@@ -116,4 +117,128 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
         desktop_provider_tick(host,host,now)?
         assert first(host,"SELECT result FROM tot_browser_calls WHERE id='signin'",[],"")?==r#"{"status":"declined"}"#
     }
+}
+
+test "Rune preview controls validate complete shapes before dispatch" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let h = Tx { db }
+        for (op,args) in [
+            ("act",r#"{"tabId":"a","action":"type","locator":"aria-ref=e1","text":"hello","clear":true}"#),
+            ("act",r#"{"tabId":"a","action":"select","locator":"aria-ref=e3","values":["one","two"]}"#),
+            ("act",r#"{"tabId":"a","action":"upload","paths":[]}"#),
+            ("act",r#"{"tabId":"a","action":"click","x":40,"y":20,"clickCount":3,"button":"right"}"#),
+            ("act",r#"{"tabId":"a","action":"drag","source":"aria-ref=e11","target":"aria-ref=e12"}"#),
+            ("act",r#"{"tabId":"a","action":"press","key":"Tab","modifiers":["Shift"]}"#),
+            ("list",r#"{"cursor":0,"limit":50}"#),
+            ("wait_for",r#"{"tabId":"a","locator":"aria-ref=r5","text":"Start","urlIncludes":"home","timeoutMs":250}"#),
+            ("resize",r#"{"tabId":"a","mode":"freeform","width":1024,"height":768}"#),
+            ("resize",r#"{"tabId":"a","mode":"preset","preset":"pixel-7","orientation":"landscape"}"#),
+            ("resize",r#"{"tabId":"a","mode":"fill"}"#),
+            ("dialog",r#"{"tabId":"a","dialogId":"123","accept":true,"promptText":"hello"}"#),
+            ("dialog",r#"{"tabId":"a","authChallengeId":"123","accept":false}"#),
+            ("set_appearance",r#"{"tabId":"a","colorScheme":"system"}"#),
+            ("recording_start",r#"{"tabId":"a"}"#),("recording_stop",r#"{"tabId":"a"}"#)
+        ] { assert browser_arguments(h,op,args)? }
+        for (op,args) in [
+            ("act",r#"{"tabId":"a","action":"upload","paths":["../private"]}"#),
+            ("act",r#"{"tabId":"a","action":"hover","x":4}"#),
+            ("act",r#"{"tabId":"a","action":"click","x":4,"y":3,"clickCount":4}"#),
+            ("act",r#"{"tabId":"a","action":"press","key":"Tab","paths":[]}"#),
+            ("act",r#"{"tabId":"a","action":"type","locator":"script","text":"bad"}"#),
+            ("wait_for",r#"{"tabId":"a"}"#),("wait_for",r#"{"tabId":"a","text":"x","timeoutMs":30001}"#),
+            ("wait_for",r#"{"tabId":"a","locator":"x","selector":"y"}"#),
+            ("resize",r#"{"tabId":"a","mode":"freeform","width":3840,"height":3840}"#),
+            ("resize",r#"{"tabId":"a","mode":"preset","preset":"phone","width":400}"#),
+            ("resize",r#"{"tabId":"a","mode":"fill","orientation":"landscape"}"#),
+            ("resize",r#"{"tabId":"a","mode":"freeform","height":800}"#),
+            ("set_appearance",r#"{"tabId":"a","colorScheme":"matrix"}"#),
+            ("dialog",r#"{"tabId":"a","accept":true}"#),
+            ("dialog",r#"{"tabId":"a","dialogId":"1","authChallengeId":"1","accept":false}"#),
+            ("dialog",r#"{"tabId":"a","authChallengeId":"1","accept":true}"#),
+            ("dialog",r#"{"tabId":"a","dialogId":"2","accept":false,"promptText":"x"}"#),
+            ("recording_start",r#"{"tabId":"a","path":"other"}"#),("recording_stop",r#"{"tabId":"a","tabId":"b"}"#)
+        ] { assert !browser_arguments(h,op,args)? }
+    }
+}
+
+fn preview_control_roundtrip(h: Tx, now: i64, id: str, op: str, args: str, data: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let local = session_store(h)?
+    let input = scalar(h,"SELECT json_set(?,'$.tabId','tab')",args,"")?
+    assert browser_arguments(h,op,input)?
+    run_sql(h,"INSERT INTO tot_browser_calls VALUES(?,'w','t','r',?,?,?,'queued',NULL)",
+        [id.clone(),op.clone(),input.clone(),"${now+15000}"])?
+    desktop_provider_tick(h,h,now)?
+    let msg = scalar(local,"SELECT body FROM desktop_outbox WHERE body->>'requestId'=?",id,"")?
+    assert msg!=""
+    let name = if op=="act" { scalar(h,"SELECT ?->>'action'",args,"")? } else { op.clone() }
+    assert scalar(h,"SELECT ?->>'action'",msg,"")?==name
+    assert scalar(h,"SELECT ?->>'controlRevision'",msg,"")?=="1"
+    assert scalar(h,"SELECT ?->'input'",msg,"")?==scalar(h,"SELECT json_remove(?,'$.action')",args,"")?
+    let event = first(h,r#"SELECT json_object('type','managed-tabs','requestId',?1,'result',
+        json_object('status','acted','data',json_set(?2,'$.tabId','tab','$.url','https://local.invalid/ok?secret',
+        '$.privateValue','secret','$.visibleText','secret','$.tokens','secret')))"#,[id.clone(),data.clone()],"")?
+    assert desktop_event(h,"one",std.json.decode<std.json.Value>(event)?)?
+    desktop_provider_tick(h,h,now)?
+    let result = scalar(h,"SELECT result FROM tot_browser_calls WHERE id=?",id,"")?
+    assert result!="" && result!="gone" && !result.contains("secret")
+    result
+}
+
+fn preview_controls(h: Tx, now: i64)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let local = session_store(h)?
+    let pending = preview_control_roundtrip(h,now,"ask","status","{}",
+        r#"{"dialog":{"dialogId":"9","kind":"confirm","message":"secret","defaultValue":"secret","ready":true}}"#)?
+    assert pending.contains("confirm") && pending.contains("dialogId")
+    let tabs = desktop_start_call(h,"l","client","t","list",r#"{"limit":1}"#)?
+    assert scalar(h,"SELECT ?->>'$.sessions[0].canAutomate'",tabs,"")?=="1" && !tabs.contains("secret")
+    assert scalar(h,"SELECT ?->>'$.sessions[0].url'",tabs,"")?=="https://local.invalid/ok"
+    let none = desktop_start_call(h,"l","client","other","list","{}")?
+    assert scalar(h,"SELECT json_array_length(?,'$.sessions')",none,"")?=="0"
+    let action = r#"{"action":"select","locator":"aria-ref=e3","values":["Blue"]}"#
+    assert desktop_start_call(h,"stale","client","t","act",scalar(h,"SELECT json_set(?,'$.tabId','tab')",action,"")?)?==""
+    run_sql(local,"UPDATE desktop_owned SET observed=1 WHERE tab='tab'",[])?
+    let result = preview_control_roundtrip(h,now,"choose","act",action,r#"{"selected":["blue"]}"#)?
+    assert result.contains("blue") && first(local,"SELECT 1 FROM desktop_owned WHERE observed IS NOT NULL",[],"")?==""
+    assert preview_control_roundtrip(h,now,"answer","dialog",r#"{"dialogId":"9","accept":true}"#,r#"{"answered":true}"#)?.contains("answered")
+    assert preview_control_roundtrip(h,now,"size","resize",r#"{"mode":"preset","preset":"phone"}"#,
+        r#"{"viewport":{"width":390,"height":844,"extra":"secret"}}"#)?.contains("390")
+    assert preview_control_roundtrip(h,now,"theme","set_appearance",r#"{"colorScheme":"dark"}"#,
+        r#"{"colorScheme":"dark"}"#)?.contains("dark")
+    let waited = preview_control_roundtrip(h,now,"wait","wait_for",r#"{"text":"ready","timeoutMs":500}"#,
+        r#"{"matched":false,"timedOut":true}"#)?
+    assert waited.contains(r#""matched":false"#) && waited.contains(r#""timedOut":true"#)
+    let id = "88888888-8888-4888-8888-888888888888"
+    assert preview_control_roundtrip(h,now,id,"recording_start","{}",r#"{"recording":true}"#)?.contains("recording")
+    assert !desktop_recording_claim(h,id,"one","tab")?
+    assert desktop_start_call(h,"stale","client","t","recording_stop",r#"{"tabId":"tab"}"#)?==""
+    let file = r#"{"id":"88888888-8888-4888-8888-888888888888","path":"/tmp/Tot Recordings/88888888-8888-4888-8888-888888888888.mov","sizeBytes":4999,"createdAt":"2026-01-01T00:00:00Z","mimeType":"video/quicktime","durationMs":1000,"frames":5}"#
+    assert desktop_recording_file(h,"tab",id,std.json.decode<std.json.Value>(scalar(h,"SELECT json_set(?,'$.sizeBytes',52428801)",file,"")?)?)?==""
+    assert preview_control_roundtrip(h,now,"end","recording_stop","{}",file)?.contains("requesting-desktop")
+    assert first(local,"SELECT count(*) FROM desktop_recordings",[],"")?=="0"
+    let _ = preview_control_roundtrip(h,now,"manual","recording_start","{}",r#"{"recording":true}"#)?
+    let stopped = std.json.decode<std.json.Value>(r#"{"type":"recording-ended","threadId":"t","tabId":"tab","recordingId":"manual"}"#)?
+    assert desktop_event(h,"other",stopped)?
+    assert first(local,"SELECT count(*) FROM desktop_recordings",[],"")?=="1"
+    assert desktop_event(h,"one",stopped)?
+    assert first(local,"SELECT count(*) FROM desktop_recordings",[],"")?=="0"
+    run_sql(h,"INSERT INTO tot_browser_calls VALUES('late','w','t','r','recording_start','{\"tabId\":\"tab\"}',?,'queued',NULL)",["${now+100}"])?
+    desktop_provider_tick(h,h,now)?
+    assert first(local,"SELECT pending FROM desktop_recordings",[],"")?=="late"
+    desktop_provider_tick(h,h,now+101)?
+    assert first(local,"SELECT count(*) FROM desktop_recordings",[],"")?=="0"
+    assert first(local,"SELECT body->>'recordingId' FROM desktop_outbox WHERE body->>'type'='cancel-recording'",[],"")?=="late"
+    run_sql(local,"DELETE FROM desktop_outbox WHERE body->>'type'='cancel-recording'",[])?
+    let _ = preview_control_roundtrip(h,now,"another","recording_start","{}",r#"{"recording":true}"#)?
+    assert desktop_event(h,"one",stopped)?
+    assert first(local,"SELECT id FROM desktop_recordings",[],"")?=="another"
+    run_sql(h,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+    desktop_provider_tick(h,h,now+600)?
+    assert first(local,"SELECT count(*) FROM desktop_recordings",[],"")?=="0"
+    assert first(local,"SELECT body->>'recordingId' FROM desktop_outbox WHERE body->>'type'='cancel-recording'",[],"")?=="another"
+    run_sql(h,"UPDATE orchestration_v2_projection_runs SET status='running'",[])?
 }

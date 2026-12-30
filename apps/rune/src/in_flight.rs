@@ -1,6 +1,6 @@
 use crate::{
     Page, State,
-    host::{AttentionError, AttentionReceipt, AttentionSnapshot, Catalog, DismissAttention, RetryAttention, UnfinishedWork},
+    host::{AttentionError, AttentionReceipt, AttentionSnapshot, Catalog, DismissAttention, RetryAttention, UnfinishedWork, PlanDetail, WorkPlan},
 };
 use rune::{Latest, Waker};
 
@@ -43,12 +43,21 @@ pub(crate) struct Attention {
     pub action_error: Option<(String, String)>,
     pub confirm: Option<(String, String)>,
     pub acting: Option<(String, String)>,
+    pub step: Option<PlanDetail>,
+    pub plan_expanded: bool,
+    pub step_action: Option<(&'static str, String, String)>,
 }
 
 impl Attention {
     pub fn set_waker(&self, wake: Waker) {
         self.read.set_waker(wake.clone());
         self.write.set_waker(wake);
+    }
+
+    pub fn plan(&self, catalog: &Catalog) -> Option<&WorkPlan> {
+        let snapshot = self.snapshot.as_ref()?;
+        self.scope.as_ref().filter(|scope| scope.matches_catalog(catalog) && scope.matches(snapshot))?;
+        snapshot.work_plan.as_ref()
     }
 
     pub fn items<'a>(&'a self, catalog: &'a Catalog) -> Option<&'a [UnfinishedWork]> {
@@ -67,6 +76,8 @@ impl State {
 }
 
 pub(crate) fn refresh_on_open(s: &mut State) {
+    s.attention.step = None;
+    s.attention.step_action = None;
     s.attention.confirm = None;
     s.attention.action_error = None;
     if !s.attention.reading { refresh(s); }
@@ -88,7 +99,8 @@ fn refresh_due(s: &State, now: f64) -> bool {
     if s.attention.changed_while_reading { return true; }
     if now - s.attention.last_read < 5. { return false; }
     let quiet = s.attention.read_error.is_none()
-        && s.attention.snapshot.as_ref().is_some_and(|snap| snap.items.is_empty())
+        && s.attention.snapshot.as_ref().is_some_and(|snap| snap.items.is_empty()
+            && snap.work_plan.as_ref().is_none_or(|p| !p.has_open_steps()))
         && crate::quiet_with_live_feed(s);
     !quiet || now - s.attention.last_read >= crate::QUIET_FEED_READ_SECONDS
 }
@@ -101,7 +113,7 @@ fn quiet_hosts_recheck_empty_attention_on_events_and_recover_on_disconnect() {
     s.catalog.project_bots[0].workers.clear();
     s.chat_updates = Some(ChatUpdates::detached_for_test(true));
     s.attention.snapshot = Some(AttentionSnapshot {
-        environment_id: None, project_ids: Vec::new(), items: Vec::new(),
+        environment_id: None, project_ids: Vec::new(), items: Vec::new(), work_plan: None,
     });
     assert!(!refresh_due(&s, 5.));
     assert!(refresh_due(&s, crate::QUIET_FEED_READ_SECONDS));
@@ -120,6 +132,18 @@ fn quiet_hosts_recheck_empty_attention_on_events_and_recover_on_disconnect() {
 pub(crate) fn manage(s: &mut State, action: &'static str, id: &str, revision: &str) {
     if s.attention.acting.is_some() { return; }
     let Some(environment) = s.catalog.environment_id.clone() else { return; };
+    if action.starts_with("plan-") {
+        let Some(plan) = s.attention.plan(&s.catalog).filter(|p| p.revision == revision) else { return };
+        let Some(step) = plan.items.iter().find(|i| i.id == id) else { return };
+        if !s.flight_activity_shown() || !s.attention.plan_expanded || !s.can_operate || !s.can_chat { return }
+        if action != "plan-inspect" && (!step.actions.iter().any(|a| a == action) ||
+            !s.attention.step.as_ref().is_some_and(|d| d.id == id && d.revision == revision) ||
+            !s.attention.step_action.as_ref().is_some_and(|(a, i, r)| *a == action && i == id && r == revision)) { return }
+        s.attention.step_action = None;
+        s.attention.step = None;
+        start_action(s, action, id, revision, environment);
+        return;
+    }
     let Some(controls) = s.attention.items(&s.catalog).and_then(|items| items.iter()
         .find(|item| item.id == id && item.controls.as_ref().is_some_and(|c| c.revision == revision)))
         .and_then(|item| item.controls.as_ref()) else { return; };
@@ -129,6 +153,10 @@ pub(crate) fn manage(s: &mut State, action: &'static str, id: &str, revision: &s
         _ => false,
     };
     if !permitted { return; }
+    start_action(s, action, id, revision, environment);
+}
+
+fn start_action(s: &mut State, action: &'static str, id: &str, revision: &str, environment: String) {
     let host = s.host.clone();
     s.attention.acting = Some((id.into(), environment.clone()));
     s.attention.confirm = None;
@@ -153,6 +181,8 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
             if !s.attention.reading { refresh(s); }
         }
         s.attention.scope = Some(scope);
+        s.attention.step = None;
+        s.attention.step_action = None;
         changed |= s.flight_activity_shown();
         s.attention.confirm = None;
         s.attention.action_error = None;
@@ -165,6 +195,11 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 let cleared_error = s.attention.read_error.take().is_some();
                 changed |= (s.flight_activity_shown() || s.page == Page::Main)
                     && (s.attention.snapshot.as_ref() != Some(&snapshot) || cleared_error);
+                if s.attention.step.as_ref().is_some_and(|detail|
+                    snapshot.work_plan.as_ref().is_none_or(|p| p.revision != detail.revision)) {
+                    s.attention.step = None;
+                    s.attention.step_action = None;
+                }
                 s.attention.snapshot = Some(snapshot);
             }
             Ok(_) => {
@@ -184,6 +219,18 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         let (id, environment) = s.attention.acting.take().unwrap_or_default();
         let result = match result {
             _ if s.catalog.environment_id.as_deref() != Some(environment.as_str()) => Ok(()),
+            Ok(AttentionReceipt::PlanDetail(detail)) if detail.id == id => {
+                if !s.flight_activity_shown() || !s.attention.plan_expanded || !s.can_operate || !s.can_chat { return true; }
+                if s.attention.plan(&s.catalog).is_some_and(|p| p.revision == detail.revision) {
+                    s.attention.step = Some(detail);
+                    return true;
+                }
+                Err("The plan changed. Review the current step.".into())
+            }
+            Ok(AttentionReceipt::PlanUpdated { id: confirmed }) if confirmed == id => {
+                if let Some(snapshot) = &mut s.attention.snapshot { snapshot.work_plan = None; }
+                Ok(())
+            }
             Ok(AttentionReceipt::Dismissed { id: confirmed }) if confirmed == id => {
                 if let Some(snapshot) = &mut s.attention.snapshot {
                     snapshot.items.retain(|item| item.id != id);
@@ -201,7 +248,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                     }
                 } else { Ok(()) }
             }
-            Ok(_) => Err("The host did not confirm which item was dismissed.".into()),
+            Ok(_) => Err("The host did not confirm the requested change.".into()),
             Err(error) => Err(error),
         };
         if let Err(error) = result {
@@ -224,4 +271,57 @@ fn open_retry_draft(s: &mut State, bot_id: String, draft: &str) {
     let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
     s.editor.set_caret(s.editor.text.len());
     s.editor.insert(&format!("{prefix}{draft}"));
+}
+
+#[test]
+fn work_plan_scopes_rendered_steps_and_requires_a_current_confirmation() {
+    use crate::tests::{find, press, settle, state};
+    use rune::{Env, Runtime};
+    for width in [390., 1050.] {
+        let mut s = state("http://127.0.0.1:9", false);
+        s.can_operate = true;
+        s.can_chat = true;
+        s.show_flight_inspector = true;
+        s.catalog.environment_id = Some("home".into());
+        s.catalog.project_bots[0].project_id = Some("repo".into());
+        let scope = Scope::of(&s.catalog);
+        s.attention.snapshot = Some(serde_json::from_value(serde_json::json!({
+            "environmentId": "home", "projectIds": scope.projects,
+            "items": [{"id":"ordered:check","title":"Check","status":"On hold","reason":"Pending"}],
+            "workPlan": {"revision":"current","version":2,"items":[
+                {"id":"check","title":"Check","state":"paused","actions":["plan-resume","plan-cancel"],
+                 "workers":[{"threadId":"inspect","projectId":"repo","status":"completed","verdict":"verified"}],
+                 "dependencies":[],"waitingFor":[],"attempt":2},
+                {"id":"test","title":"Test","state":"waiting","actions":[],
+                 "workers":[],"dependencies":["check"],"waitingFor":["check"],"attempt":1}
+            ]}
+        })).unwrap());
+        s.attention.scope = Some(scope);
+        let mut rt = Runtime::new(s, crate::workspace_view::view, (width, 780.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "work-plan-toggle").is_some());
+        assert!(find(&rt, "unfinished/ordered:check").is_none());
+        press(&mut rt, "work-plan-toggle");
+        assert!(find(&rt, "plan/worker/check/inspect").is_some());
+        assert!(find(&rt, "plan/plan-resume/check").is_none());
+        let receipt: AttentionReceipt = serde_json::from_str(r#"{"kind":"plan-detail","id":"check",
+            "revision":"current","request":"Check this","criteria":"Verify this","projects":["Demo"]}"#).unwrap();
+        let AttentionReceipt::PlanDetail(detail) = receipt else { panic!("expected plan detail") };
+        rt.state.attention.step = Some(detail);
+        rt.invalidate();
+        settle(&mut rt);
+        manage(&mut rt.state, "plan-resume", "check", "current");
+        assert!(rt.state.attention.acting.is_none());
+        press(&mut rt, "plan/plan-resume/check");
+        assert!(find(&rt, "plan/confirm/check").is_some());
+        manage(&mut rt.state, "plan-resume", "check", "expired");
+        manage(&mut rt.state, "plan-continue", "check", "current");
+        rt.state.can_operate = false;
+        manage(&mut rt.state, "plan-resume", "check", "current");
+        rt.state.catalog.environment_id = Some("away".into());
+        rt.state.can_operate = true;
+        manage(&mut rt.state, "plan-resume", "check", "current");
+        assert!(rt.state.attention.acting.is_none());
+        assert!(rt.state.attention.plan(&rt.state.catalog).is_none());
+    }
 }

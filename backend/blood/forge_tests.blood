@@ -1,0 +1,407 @@
+namespace tot
+
+test "project forge catalog enforces target shapes, write grants and bounded input" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let all = forge_schemas(tx,true)?
+        assert scalar(tx,"SELECT json_array_length(?)",all,"")?=="24"
+        assert scalar(tx,"SELECT json_array_length(?)",forge_schemas(tx,false)?,"")?=="15"
+        let issue = std.json.decode<std.json.Value>(r#"{"title":"Report it","body":"one\ntwo","labels":["fix"],"clientRequestId":"abc","evidence":"File it"}"#)?
+        assert forge_arguments(tx,"create_issue",issue,true)?
+        assert !forge_arguments(tx,"create_issue",issue,false)?
+        assert forge_arguments(tx,"read_issue",std.json.decode<std.json.Value>(r#"{"number":2}"#)?,false)?
+        assert !forge_arguments(tx,"list_issues",std.json.decode<std.json.Value>(r#"{"limit":101}"#)?,true)?
+        assert !forge_arguments(tx,"list_issues",std.json.decode<std.json.Value>(r#"{"state":"draft"}"#)?,false)?
+        assert !forge_arguments(tx,"read_issue",std.json.decode<std.json.Value>(r#"{"number":2,"repo":"other"}"#)?,true)?
+        assert !forge_arguments(tx,"set_issue_state",std.json.decode<std.json.Value>(r#"{"state":"closed","number":1}"#)?,true)?
+        assert !forge_arguments(tx,"list_thread_issues",std.json.decode<std.json.Value>(r#"{"threadId":true}"#)?,false)?
+        assert !forge_arguments(tx,"unlink_pull_requests",std.json.decode<std.json.Value>(r#"{"states":["open","all"]}"#)?,true)?
+        assert !forge_arguments(tx,"ci_logs",std.json.decode<std.json.Value>(r#"{"tailLines":0}"#)?,false)?
+        assert !forge_arguments(tx,"unsupported",std.json.decode<std.json.Value>("{}")?,true)?
+    }
+}
+
+priv fn forge_fixture(root: str, domain: str) -> ForgeScope {
+    ForgeScope { environment:"env", project:"p", thread:"t", root:root.clone(), cwd:root.clone(), domain:domain.clone(), repo:"acme/demo",
+        program:if domain=="github.com" { "$root/gh" } else { "$root/src" } }
+}
+
+priv fn forge_peer(root: str, program: str, script: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$root/$program"
+    std.sys.write_text(file,script)?
+    let chmod = std.sys.command("/bin/chmod")
+    std.sys.arg(mut chmod,"700")
+    std.sys.arg(mut chmod,file)
+    assert std.sys.run_bytes(chmod,1024)?.status is .Code { code:0 }
+}
+
+test "project forge issues bind tracker results, paging, comments and lifecycle to the origin" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-issues", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            for domain in ["source.tanstack.com","github.com"] {
+                let f = forge_fixture(root,domain)
+                let program = if domain=="github.com" { "gh" } else { "src" }
+                let url = forge_url(f,"issues","1")
+                let url2 = forge_url(f,"issues","2")
+                let user = r#"{"title":"Build","body":"line 1\n--label bad","labels":["hot fix"],"assignees":["sam"]}"#
+                let args = std.json.decode<std.json.Value>(user)?
+                let peer = r#"#!/bin/sh
+set -eu
+test "$1" = issue
+case "$*" in *"--repo acme/demo") ;; *) exit 2;; esac
+case "$2" in
+    list) printf '%s\n' '[{"number":1,"title":"Build","url":"FIRST","state":"OPEN","updatedAt":"2026-10-20"},{"number":2,"title":"Fix","url":"SECOND","state":"OPEN","updatedAt":"2026-10-18"}]';;
+    view) test "$3" = 1; printf '%s\n' '{"number":1,"title":"Build","url":"FIRST","state":"OPEN","body":"ok","comments":[{"body":"hello"}],"closedByPullRequestsReferences":[{"number":2}]}';;
+    create) test "$3 $4 $5 $6 $7 $8 $9 ${10}" = "--title Build --body-file - --label hot fix --assignee sam"
+        cat > body; printf '%s\n' 'FIRST';;
+    comment) test "$3 $4 $5" = "1 --body-file -"; cat > posted;;
+    close|reopen) test "$3" = 1; echo "$2" > changed;;
+    *) exit 3;;
+esac
+"#.replace("FIRST",url).replace("SECOND",url2)
+                forge_peer(root,program,peer)?
+                let vars = std.sys.EnvMap.from([("PATH","$root:/usr/bin:/bin")])?
+                provide { std.sys.Env.Fixed(vars) } {
+                    let search = std.json.decode<std.json.Value>(r#"{"limit":1}"#)?
+                    let page = forge_issue_page(tx,f,search)?
+                    assert scalar(tx,"SELECT ?->>'$.issues[0].key'",page,"")?=="acme/demo#1"
+                    let more = scalar(tx,"SELECT json_object('limit',1,'cursor',?->>'nextCursor')",page,"")?
+                    let second = forge_issue_page(tx,f,std.json.decode<std.json.Value>(more)?)?
+                    assert scalar(tx,"SELECT ?->>'$.issues[0].key'",second,"")?=="acme/demo#2"
+                    assert scalar(tx,"SELECT ?->'nextCursor'",second,"")?=="null"
+                    let moved = std.json.decode<std.json.Value>(more.replace(":1:1",":1:2"))?
+                    assert (forge_issue_page(tx,f,moved) catch { GitHubError { status:409, .. } => "changed", _ => ? })=="changed"
+                    let read = forge_issue_read(tx,f,"1",true)?
+                    assert scalar(tx,"SELECT ?->>'$.issue.comments[0].body'",read,"")?=="hello"
+                    assert scalar(tx,"SELECT ?->>'$.issue.linkedPullRequests[0].number'",read,"")?=="2"
+                    let item = forge_issue_read(tx,f,"1",false)?
+                    let created = forge_issue_write(tx,f,"create_issue",args,"","")?
+                    assert scalar(tx,"SELECT ?->>'$.issue.url'",created,"")?==url
+                    assert std.sys.Fs.read_text("$root/body")?==attr(args,"body")
+                    let _ = forge_issue_write(tx,f,"comment_on_issue",args,"1",item)?
+                    assert std.sys.Fs.read_text("$root/posted")?==attr(args,"body")
+                    let closed = forge_issue_write(tx,f,"set_issue_state",std.json.decode<std.json.Value>(r#"{"state":"closed"}"#)?,"1",item)?
+                    assert std.sys.Fs.read_text("$root/changed")?=="close\n"
+                    let _ = forge_issue_write(tx,f,"set_issue_state",std.json.decode<std.json.Value>(r#"{"state":"open"}"#)?,"1",scalar(tx,"SELECT ?->'issue'",closed,"")?)?
+                    assert std.sys.Fs.read_text("$root/changed")?=="reopen\n"
+                    for bad in [r##"{"key":"other/app#3"}"##,r##"{"number":1,"key":"#2"}"##,r##"{"url":"https://github.com/acme/demo/pull/1"}"##,r##"{"key":"-x"}"##] {
+                        assert forge_number(f,"issues",std.json.decode<std.json.Value>(bad)?)==""
+                    }
+                    assert forge_number(f,"issues",std.json.decode<std.json.Value>(r##"{"key":"#1"}"##)?)=="1"
+                    assert forge_number(f,"issues",std.json.decode<std.json.Value>(r#"{"key":"Acme/Demo#1"}"#)?)=="1"
+                }
+            }
+        })?
+    }
+}
+
+priv fn forge_thread_fixture(db: u64) needs { SQLite, std.sys.Host } fails { DbError, std.Malformed, std.json.Bad, std.os.Errno } {
+    init_execution(db)?
+    let now = "2026-01-01T00:00:00.000Z"
+    let _ = dispatch_project(db,std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?, "project",now)?
+    let _ = dispatch_thread(db,std.json.decode<std.json.Value>(r#"{"type":"thread.create","commandId":"create","threadId":"t","projectId":"p",
+        "createdBy":"user","creationSource":"server","title":"Request","branch":"worker","worktreePath":"/dev/worker",
+        "runtimeMode":"full-access","interactionMode":"default","modelSelection":{"instanceId":"codex","model":"first"}}"#)?,now)?
+}
+
+test "project forge issue links survive replay and unlink locally once" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        forge_thread_fixture(db)?
+        let f = forge_fixture("/dev","github.com")
+        let issue = r#"{"number":1,"title":"One","url":"https://github.com/acme/demo/issues/1","state":"open"}"#
+        let link = forge_issue_link(tx,f,"1",issue,false)?
+        assert link==forge_issue_link(tx,f,"1",issue,false)?
+        assert scalar(tx,"SELECT ?->>'$.issues[0].key'",forge_linked_issues(tx,f)?,"")?=="acme/demo#1"
+        assert scalar(tx,"SELECT json_array_length(?,'$.issues')",forge_linked_issues(tx,forge_fixture("/dev","source.tanstack.com"))?,"")?=="0"
+        replay_thread(db,"t")?
+        assert scalar(tx,"SELECT json_array_length(?,'$.issues')",forge_linked_issues(tx,f)?,"")?=="1"
+        assert forge_issue_link(tx,f,"1","",true)?==r#"{"removed":true}"#
+        assert forge_issue_link(tx,f,"1","",true)?==r#"{"removed":false}"#
+        replay_thread(db,"t")?
+        assert scalar(tx,"SELECT json_array_length(?,'$.issues')",forge_linked_issues(tx,f)?,"")?=="0"
+        assert first(tx,"SELECT count(*) FROM orchestration_events WHERE event_type='thread.metadata-updated'",[],"")?=="2"
+    }
+}
+
+test "project forge receipts reject replay of uncertain or changed publication" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        let f = forge_fixture("/dev","github.com")
+        let args = std.json.decode<std.json.Value>(r#"{"clientRequestId":"abc","title":"One"}"#)?
+        let key = forge_write_key(f,"create_issue",args)
+        assert forge_prior(tx,key)?==""
+        assert forge_reserve(tx,key)?
+        assert !forge_reserve(tx,key)? && forge_prior(tx,key)?.contains("already")
+        let change = forge_write_key(f,"set_issue_state",args)
+        assert forge_prior(tx,change)?.contains("different")
+        forge_complete(tx,key,"{}")?
+        assert forge_prior(tx,key)?=="{}" && !forge_reserve(tx,key)?
+        let plan = CodexStart { thread:"tot-chat:1",run:"run",binding:"binding",native:"native",model:"first",
+            cwd:"/dev",message:"m",effort:"",mode:"full-access",interaction:"default",text:"",instance:"codex" }
+        let started = CodexStarted { native_thread:"native",native_turn:"turn" }
+        assert forge_scope(tx,plan,started,"list_thread_issues",std.json.decode<std.json.Value>("{}")?)?.is_none()
+        assert forge_tools(tx,plan,"[]")?=="[]"
+    }
+}
+
+test "project forge pull links honour state, explicit removals, refreshes and replay" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        initialize(db)?
+        forge_thread_fixture(db)?
+        init_reviews(db)?
+        let f = forge_fixture("/dev","github.com")
+        let pull = r#"{"number":1,"title":"First","url":"https://github.com/acme/demo/pull/1","state":"OPEN","headRefName":"worker"}"#
+        let second = pull.replace("1","2").replace("OPEN","MERGED")
+        let _ = forge_link_pull(tx,f,"1",pull)?
+        let _ = forge_link_pull(tx,f,"2",second)?
+        let _ = forge_link_pull(tx,f,"2",second)?
+        let before = thread_record(tx,"t")?
+        let unknown = scalar(tx,r#"SELECT json_insert(?,'$.pullRequests[#]',json_object('host','github.com','repository','acme/demo','number',3))"#,before,"")?
+        forge_save_links(tx,f,before,unknown,true)?
+        run_sql(tx,r#"INSERT INTO tot_review_pulls VALUES('github.com/acme/demo#4','p',
+            '{"ref":{"host":"github.com","repository":"acme/demo","number":4},"state":"closed","headBranch":"worker","url":"https://github.com/acme/demo/pull/4"}',
+            '[]','',123)"#,[])?
+        let listed = forge_linked_pulls(tx,f)?
+        assert scalar(tx,"SELECT json_array_length(?,'$.pullRequests')",listed,"")?=="4"
+        let result = forge_unlink_pulls(tx,f,"",r#"["closed","merged"]"#)?
+        assert scalar(tx,"SELECT ?->>'removed'",result,"")?=="2"
+        assert scalar(tx,"SELECT ?->>'removed'",forge_unlink_pulls(tx,f,"1","[]")?,"")?=="1"
+        assert scalar(tx,"SELECT ?->>'removed'",forge_unlink_pulls(tx,f,"1","[]")?,"")?=="0"
+        replay_thread(db,"t")?
+        let after = forge_linked_pulls(tx,f)?
+        assert scalar(tx,"SELECT json_array_length(?,'$.pullRequests')",after,"")?=="1"
+        assert scalar(tx,"SELECT ?->>'$.pullRequests[0].number'",after,"")?=="3"
+        let workers = review_workers(tx)?
+        assert first(tx,"WITH $REVIEW_ITEMS SELECT count(*) FROM helpers WHERE ?2=''",[workers.clone(),""],"")?=="0"
+        assert first(tx,"WITH $REVIEW_EVENTS SELECT count(*) FROM event_links WHERE link='github.com/acme/demo#4' AND ?2=''",
+            [workers,"","[]","env"],"")?=="0"
+        let _ = forge_link_pull(tx,f,"4",pull.replace("1","4"))?
+        let linked = forge_linked_pulls(tx,f)?
+        assert scalar(tx,"SELECT json_array_length(?,'$.pullRequests')",linked,"")?=="2"
+        assert scalar(tx,"SELECT ?->>'$.pullRequests[0].snapshot.state'",linked,"")?=="open"
+        assert first(tx,"WITH $REVIEW_ITEMS SELECT count(DISTINCT thread) FROM helpers WHERE ?2=''",[review_workers(tx)?,""],"")?=="1"
+    }
+}
+
+test "project forge review tours include exact deleted ranges and exclude sensitive paths" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let pull = std.json.decode<std.json.Value>(r#"{"title":"A review","headRefOid":"abc","baseRefOid":"def","number":2,
+            "changedFiles":4,"files":[{"path":"a.rs","additions":2,"deletions":3},{"path":"tests/old","deletions":6},
+            {"path":"../secrets.env"},{"path":"images/file.png"}]}"#)?
+        let patch = r#"diff --git a/a.rs b/a.rs
+--- a/a.rs
++++ b/a.rs
+@@ -2,3 +4,2 @@ sample
++++ b/fake.rs
+@@ -3 +4 @@
+diff --git a/tests/old b/tests/old
+--- a/tests/old
++++ /dev/null
+@@ -1,6 +0,0 @@
+"#
+        let guide = build_forge_guide(tx,pull,patch)?
+        assert !guide.contains("secrets") && !guide.contains("fake.rs")
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->'truncated'='true' AND ?1->>'covered'=3
+            AND ?1->>'$.stops[0].excerpts[0].start'=4 AND ?1->>'$.stops[0].excerpts[0].end'=5
+            AND ?1->>'$.stops[1].excerpts[0].side'='old' AND ?1->>'$.stops[1].excerpts[0].end'=6"#,guide,"")?=="1"
+    }
+}
+
+priv fn fake_pull(f: ForgeScope, head: str, base: str, fields: str="") -> str {
+    let url = forge_url(f,"pull","1")
+    "{\"number\":1,\"url\":\"$url\",\"title\":\"Change\",\"state\":\"OPEN\",\"headRefName\":\"worker\",\"baseRefName\":\"main\",\"headRefOid\":\"$head\",\"baseRefOid\":\"$base\"$fields}"
+}
+
+test "project forge guide storage joins revisions and detects head or base drift offline" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-guide",|dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            let c = "cccccccccccccccccccccccccccccccccccccccc"
+            let files = r#","files":[{"path":"src/file.rs","additions":2,"deletions":1}],"changedFiles":1"#
+            let f = forge_fixture(root,"source.tanstack.com")
+            forge_peer(root,"src",r#"#!/bin/sh
+set -eu
+test "$1" = pr
+test "$3" = 1
+case "$2" in
+ view) cat pull;;
+ diff) echo diff >> requests; echo 'diff --git a/src/file.rs b/src/file.rs';;
+ *) exit 3;;
+esac
+"#)?
+            std.sys.write_text("$root/pull",fake_pull(f,a,b,files))?
+            let first_run = forge_guide_one(tx,f,"1")?
+            let saved = forge_store_guides(tx,f,"[$first_run]")?
+            assert scalar(tx,"SELECT ?->>'$.guides[0].outcome'",saved,"")?=="ready"
+            assert scalar(tx,"SELECT ?->>'outcome'",forge_guide_one(tx,f,"1")?,"")?=="reused"
+            assert std.sys.Fs.read_text("$root/requests")?=="diff\n"
+            assert scalar(tx,"SELECT ?->'stale'",forge_read_guide(tx,f,"1")?,"")?=="false"
+            std.sys.write_text("$root/pull",fake_pull(f,a,c,files))?
+            assert scalar(tx,"SELECT ?->'stale'",forge_read_guide(tx,f,"1")?,"")?=="true"
+            let old = forge_guide_one(tx,f,"1")?
+            std.sys.write_text("$root/pull",fake_pull(f,c,b,files))?
+            assert scalar(tx,"SELECT ?->'stale'",forge_read_guide(tx,f,"1")?,"")?=="true"
+            let new = forge_guide_one(tx,f,"1")?
+            let _ = forge_store_guides(tx,f,"[$new]")?
+            assert forge_store_guides(tx,f,"[$old]")?.contains("failed")
+            std.sys.write_text("$root/pull","offline")?
+            let offline = forge_read_guide(tx,f,"1")?
+            assert scalar(tx,"SELECT ?->>'$.guide.headSha'",offline,"")?==c
+            assert scalar(tx,"SELECT ?->'verified'",offline,"")?=="false"
+        })?
+    }
+}
+
+test "project forge CI matches advertised jobs, masks secrets and reruns only confirmed targets" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-ci",|dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let base = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            for domain in ["source.tanstack.com","github.com"] {
+                let f = forge_fixture(root,domain)
+                let source = domain=="source.tanstack.com"
+                let run = if source { "42dc589a-580f-4d82-e802-82dea0678f5e" } else { "1122" }
+                let job = if source { "21873c5a-e680-4891-a82d-57d1bdc56db2" } else { "2233" }
+                let rid = if source { std.json.encode(run) } else { run.clone() }
+                let jid = if source { std.json.encode(job) } else { job.clone() }
+                let link = if source { forge_url(f,"jobs",job) } else { "${forge_url(f,"actions/runs",run)}/job/$job" }
+                let url = if source { "${forge_url(f,"ci",run)}?job=build%20one" } else { link.clone() }
+                let identity = "\"databaseId\":$rid,\"headSha\":\"$head\",\"headBranch\":\"worker\""
+                let item = "{\"name\":\"Build\",\"url\":\"$url\",\"databaseId\":$jid}"
+                let full = "{$identity,\"status\":\"completed\",\"jobs\":[$item]}"
+                let info = ",\"statusCheckRollup\":[{\"name\":\"Build\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"$link\"}]"
+                let pull = fake_pull(f,head,base,info)
+                std.sys.write_text("$root/pull",pull)?
+                std.sys.write_text("$root/list","[{$identity}]")?
+                std.sys.write_text("$root/detail",full)?
+                let peer = r#"#!/bin/sh
+set -eu
+case "$*" in *"--repo acme/demo") ;; *) exit 2;; esac
+case "$1 $2" in
+ 'pr view') cat pull;;
+ 'run list') test "$3" = --commit; cat list;;
+ 'run view') case "$*" in
+    *--log*) echo 'start'; echo 'access_token=do-not-share'; echo 'failure at line 7';;
+    *) cat detail;; esac;;
+ 'run rerun') echo "$*" > called;;
+ *) exit 4;;
+esac
+"#
+                forge_peer(root,if source { "src" } else { "gh" },peer)?
+                let args = std.json.decode<std.json.Value>("{\"number\":1,\"expectedHead\":\"$head\",\"tailLines\":2}")?
+                let logs = forge_prepare_ci(tx,f,"ci_logs",args,"1")?
+                assert logs.contains("failure at line 7") && logs.contains("[redacted]") && !logs.contains("do-not-share") && !logs.contains("start")
+                let jobs = forge_prepare_ci(tx,f,"ci_rerun",args,"1")?
+                std.sys.write_text("$root/called","")?
+                assert forge_retry_jobs(tx,f,jobs,|| -> bool { false })?.contains("skipped")
+                assert std.sys.Fs.read_text("$root/called")?==""
+                assert forge_retry_jobs(tx,f,jobs,|| -> bool { true })?.contains("requested")
+                let expected = if source { "run rerun $run --job build one" } else { "run rerun --job $job" }
+                assert std.sys.Fs.read_text("$root/called")?=="$expected --repo acme/demo\n"
+                std.sys.write_text("$root/detail",full.replace(head,base))?
+                assert (forge_prepare_ci(tx,f,"ci_rerun",args,"1") catch { GitHubError { .. } => "rejected", _ => ? })=="rejected"
+                std.sys.write_text("$root/detail",full)?
+                std.sys.write_text("$root/pull",pull.replace(link,"https://other.example/9"))?
+                assert (forge_prepare_ci(tx,f,"ci_rerun",args,"1") catch { GitHubError { .. } => "rejected", _ => ? })=="rejected"
+                std.sys.write_text("$root/pull",pull.replace(head,base))?
+                assert (forge_prepare_ci(tx,f,"ci_rerun",args,"1") catch { GitHubError { .. } => "rejected", _ => ? })=="rejected"
+                std.sys.write_text("$root/pull",pull.replace("FAILURE","SUCCESS"))?
+                assert !forge_prepare_ci(tx,f,"ci_logs",args,"1")?.contains("failure at line 7")
+                assert forge_prepare_ci(tx,f,"ci_logs",std.json.decode<std.json.Value>(r#"{"check":"Build"}"#)?,"1")?.contains("failure at line 7")
+            }
+        })?
+    }
+}
+
+test "project forge PR creation pins one branch, links the verified head and reuses its open PR" {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-forge-pr",|dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let remote = worktree_fixture_remote(dir,root)?
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            forge_thread_fixture(db)?
+            let tx = Tx { db }
+            let f = forge_fixture(root,"source.tanstack.com")
+            let args = std.json.decode<std.json.Value>(r#"{"title":"Change","draft":true,"body":"First\n--head nope","labels":["work"]}"#)?
+            let peer = r#"#!/bin/sh
+set -eu
+case "$1 $2" in
+    'repo view') echo '{"nameWithOwner":"acme/demo","defaultBranchRef":{"name":"main"}}';;
+    'pr list') if test -f existed && test ! -f private && ! echo "$*" | grep -q -- --visibility; then cat list; else echo '[]'; fi;;
+    'pr create') echo "$*" >> calls; cat > input; echo 'https://source.tanstack.com/@acme/demo/pull/1';;
+    'pr view') cat pull;;
+    *) exit 2;;
+esac
+"#
+            forge_peer(root,"src",peer)?
+            assert (forge_prepare_create(tx,f,args) catch { GitHubError { .. } => "denied", _ => ? })=="denied"
+            let _ = fixture_git(root,["switch","-qc","worker"])?
+            let base = integration_head(root)
+            let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","--allow-empty","-qm","ready"])?
+            let head = integration_head(root)
+            let item = fake_pull(f,head,base)
+            std.sys.write_text("$root/pull",item)?
+            std.sys.write_text("$root/list","[$item]")?
+            let prepared = forge_prepare_create(tx,f,args)?
+            let created = forge_create_pull(tx,f,args,prepared,|| -> bool { true })?
+            assert worktree_ref(remote,"refs/heads/worker")==head && worktree_ref(remote,"refs/heads/main")==base
+            assert scalar(tx,"SELECT ?->'reused'",created,"")?=="false"
+            assert std.sys.Fs.read_text("$root/input")?==attr(args,"body")
+            let calls = std.sys.Fs.read_text("$root/calls")?
+            assert calls.contains("--base main --head worker --draft --label work --repo acme/demo")
+            let _ = forge_link_pull(tx,f,"1",scalar(tx,"SELECT ?->'pull'",created,"")?)?
+            assert scalar(tx,"SELECT ?->>'$.pullRequests[0].snapshot.headSha'",thread_record(tx,"t")?,"")?==head
+            std.sys.write_text("$root/existed","yes")?
+            let again = forge_create_pull(tx,f,args,forge_prepare_create(tx,f,args)?,|| -> bool { true })?
+            assert scalar(tx,"SELECT ?->'reused'",again,"")?=="true"
+            assert std.sys.Fs.read_text("$root/calls")?==calls
+            let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","--allow-empty","-qm","changed"])?
+            assert (forge_create_pull(tx,f,args,prepared,|| -> bool { true }) catch { GitHubError { .. } => "denied", _ => ? })=="denied"
+            assert !forge_push(f,"worker",head)
+            let sha = integration_head(root)
+            let _ = fixture_git(root,["config","remote.origin.pushurl",root.clone()])?
+            assert !forge_push(f,"worker",sha)
+            assert worktree_ref(remote,"refs/heads/worker")==head
+            let hidden = std.json.decode<std.json.Value>(r#"{"title":"Private","private":true,"body":""}"#)?
+            assert (forge_prepare_create(tx,forge_fixture(root,"github.com"),hidden) catch { GitHubError { .. } => "denied", _ => ? })=="denied"
+            std.sys.write_text("$root/private","yes")?
+            std.sys.write_text("$root/pull",fake_pull(f,sha,base))?
+            let _ = forge_create_pull(tx,f,hidden,forge_prepare_create(tx,f,hidden)?,|| -> bool { true })?
+            assert std.sys.Fs.read_text("$root/calls")?.contains("--private")
+            assert worktree_ref(remote,"refs/heads/worker")==head
+        })?
+    }
+}

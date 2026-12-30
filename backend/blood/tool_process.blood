@@ -1,16 +1,19 @@
 namespace tot
 
-struct ToolResult { found: bool, timed_out: bool, code: i32, out: str, error: str }
+struct ToolResult { found: bool, timed_out: bool, code: i32, out: str, error: str, truncated: bool = false }
 
 // Runs one program to completion. Stopping Tot or passing the deadline ends it
 // and everything it started.
-fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(str, str)], timeout_ns: u64, limit: u64) -> ToolResult
+fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(str, str)], timeout_ns: u64, limit: u64, log_tail: bool = false, inherit_env: bool = true) -> ToolResult
     needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
+    // The process budget also covers a blocked stdin write, before we can poll.
+    cmd.timeout_ns = timeout_ns
     for arg in args { std.sys.arg(mut cmd,arg) }
     let env: Vec<str> = Vec.new()
     for pair in std.sys.Env.vars() {
+        if !inherit_env { break }
         let replaced = false
         for item in extra { if item.0==pair.0 { replaced = true } }
         if !replaced { env.push("${pair.0}=${pair.1}") }
@@ -21,39 +24,74 @@ fn run_tool(program: str, args: [str], cwd: str, input: Option<str>, extra: [(st
     options.stdin = if input.is_some() { .Pipe } else { .Null }
     options.own_group = true
     let failed = ToolResult { found: true, timed_out: false, code: -1, out: "", error: "" }
+    let late = ToolResult { found: true, timed_out: true, code: -1, out: "", error: "" }
+    if timeout_ns==0 { return late }
+    let deadline = std.sys.Clock.now() + timeout_ns
     let child = match (try std.sys.spawn_io(cmd,options)) {
         .Ok(child) => move child,
-        .Err(error) => { return ToolResult { found: error.kind!=.NotFound, ..failed } }
+        .Err(error) => { return ToolResult { found: error.kind!=.NotFound, timed_out: error.kind==.TimedOut, ..failed } }
     }
-    let deadline = std.sys.Clock.now() + timeout_ns
+    defer std.sys.IoChild.abort(move child)
+    let sent = true
     if input is .Some(text) {
-        let _ = try child.write_all(std.bytes.of_str(text).view_of())
+        if (try child.write_all(std.bytes.of_str(text).view_of())) is .Err(e) {
+            if e.kind==.TimedOut { return late }
+            sent = false
+        }
         child.close_stdin()
     }
+
+    // IoChild drains the other pipe into an internal buffer while waiting.
+    // Collect it frequently and keep just the diagnostic prefix. A single
+    // buffered read can be much larger than the prefix.
     let out = std.bytes.Bytes.new()
     let error = std.bytes.Bytes.new()
-    let done = false
-    while !done {
+    let truncated = false
+    let stdout_done = false
+    let stderr_done = false
+    while !stdout_done || !stderr_done {
         let now = std.sys.Clock.now()
-        if now>=deadline || out.len()>limit { break }
-        match (try child.read_stdout_within(mut out,std.num.min(deadline-now,250000000))) {
-            .Ok(n) => if n==0 { done = true },
-            .Err(e) => if e.kind!=.TimedOut { break }
+        if now>=deadline { return late }
+        if !stdout_done {
+            match (try child.read_stdout_within(mut out,std.num.min(deadline-now,50000000))) {
+                .Ok(n) => { stdout_done = n==0 },
+                .Err(e) => if e.kind!=.TimedOut { return failed }
+            }
+            if out.len()>limit {
+                if !log_tail || limit<2 { return failed }
+                // Only CI log reads opt in. Drop the incomplete first line
+                // before disclosure, including any split UTF-8 character.
+                let tail = std.bytes.Bytes.new()
+                tail.push_bytes(out.view_of()[out.len()-limit/2..out.len()])
+                out = move tail
+                truncated = true
+            }
+        }
+        if !stderr_done {
+            let at = std.sys.Clock.now()
+            if at>=deadline { return late }
+            let wait = if stdout_done { deadline-at } else { 0u64 }
+            match (try child.read_stderr_within(mut error,wait)) {
+                .Ok(n) => { stderr_done = n==0 },
+                .Err(e) => if e.kind!=.TimedOut { return failed }
+            }
+            if error.len()>65536 { error.truncate(65536) }
         }
     }
-    if !done {
-        let late = std.sys.Clock.now()>=deadline
-        std.sys.IoChild.abort(move child)
-        return ToolResult { timed_out: late, ..failed }
-    }
-    while error.len()<65536 {
-        let .Ok(n) = try child.read_stderr_within(mut error,1000000000) else { break }
-        if n==0 { break }
-    }
-    let code: i32 = match (try child.wait_within(5000000000)) {
+    let now = std.sys.Clock.now()
+    if now>=deadline { return late }
+    let code: i32 = match (try child.wait_within(deadline-now)) {
         .Ok(.Some(.Code { code })) => code.to_i32(),
+        .Ok(.None) => { return if std.sys.Clock.now()>=deadline { late } else { failed } },
+        .Err(e) => { return if e.kind==.TimedOut { late } else { failed } },
         _ => -1i32
     }
-    std.sys.IoChild.abort(move child)
-    ToolResult { code, out: out.to_str() ?? "", error: error.to_str() ?? "", ..failed }
+    if !sent && code==0 { return failed }
+    let output = if truncated {
+        let bytes = out.view_of()
+        let start = 0u64
+        while start<bytes.len && bytes[start]!=10 { start += 1 }
+        if start<bytes.len { std.text.from_utf8_lossy(bytes[start+1..bytes.len]) } else { "" }
+    } else { out.to_str() ?? "" }
+    ToolResult { code, out:output, truncated, error: error.to_str() ?? "", ..failed }
 }

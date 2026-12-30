@@ -1,0 +1,160 @@
+namespace tot
+
+priv struct ForgeScope {
+    environment: str, project: str, thread: str, root: str, cwd: str, domain: str, repo: str, program: str
+}
+
+priv fn forge_write(op: str) -> bool {
+    op=="create_issue" || op=="comment_on_issue" || op=="set_issue_state" ||
+        op.starts_with("pull_request_") || op=="ci_rerun"
+}
+
+priv fn forge_target_thread(tx: Tx, plan: CodexStart, args: std.json.Value, project: str, env: str) -> str
+    needs { SQLite } fails { DbError } {
+    let thread = attr(args,"threadId")
+    if thread=="" || thread==plan.thread { return plan.thread.clone() }
+    if !plan.thread.starts_with("tot-project-bot:") || !valid_id(thread) ||
+       marked(tx,"closed-worker:$env:$thread")? || marked(tx,"dismissed-worker:$env:$thread")? { return "" }
+    first(tx,r#"SELECT d.thread_id FROM tot_delegations d JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE d.thread_id=?1 AND d.parent_thread=?2 AND d.environment_id=?3 AND t.project_id=?4
+          AND d.binding->>'projectId'=?4 AND d.binding->>'route'='child'
+          AND t.payload_json->>'$.lineage.parentThreadId'=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,
+        [thread.clone(),plan.thread.clone(),env.clone(),project.clone()],"")?
+}
+
+// A project handoff carries the user's actual request in the lead's input.
+// Text in a worker brief, a review, an issue or a tool result is never proof
+// that the user asked to post, file or close an issue.
+priv fn forge_evidence(tx: Tx, plan: CodexStart, evidence: str) -> bool needs { SQLite } fails { DbError } {
+    if evidence.trim()=="" || units(evidence)>2000 { return false }
+    first(tx,r#"SELECT 1 FROM tot_delegations d JOIN orchestration_v2_projection_messages m
+        ON m.thread_id=d.parent_thread AND m.run_id=d.parent_run
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=m.thread_id AND r.run_id=m.run_id
+        LEFT JOIN tot_project_chat b ON b.thread_id=m.thread_id AND b.run_id=m.run_id AND b.message_id=m.message_id
+        WHERE d.thread_id=?1 AND r.payload_json->>'userMessageId'=m.message_id
+          AND m.role='user' AND m.payload_json->>'createdBy'='user'
+          AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
+          AND ((b.source_id=d.binding->>'originId' AND b.project_id=d.binding->>'projectId'
+            AND b.environment_id=d.environment_id AND d.binding->>'route'='child')
+            OR (d.binding->>'route'='worker' AND m.message_id=d.binding->>'originId'
+            AND m.payload_json->>'creationSource'='web'))
+          AND (instr(m.payload_json->>'text',?2)>0 OR EXISTS(SELECT 1 FROM tot_confirmed_steers s
+            WHERE s.thread_id=m.thread_id AND s.run_id=m.run_id AND instr(s.text,?2)>0))"#,
+        [plan.thread.clone(),evidence.clone()],"")?=="1"
+}
+
+// Called under the same transaction as a local change. Process and network
+// operations happen outside the transaction and revalidate before returning.
+priv fn forge_live(tx: Tx, plan: CodexStart, started: CodexStarted, op: str, args: std.json.Value, f: ForgeScope) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let _ = active_provider_run(tx,plan,started)?
+    if plan.interaction!="default" || plan.cwd!=f.cwd || f.environment=="" || !local_work_enabled(tx)? ||
+       connected_environment(tx)?!=f.environment || f.root=="" || main_project_root(tx,tx,f.project)?!=f.root ||
+       !decision_authorized(tx,tx,plan)? || forge_target_thread(tx,plan,args,f.project,f.environment)?!=f.thread { return false }
+    let lead = plan.thread.starts_with("tot-project-bot:")
+    if lead {
+        return !forge_write(op) && plan.cwd==f.root && lead_request(tx,tx,plan)?!="" &&
+            stored_json(tx,"persona-request-kind:${plan.thread}:${plan.message}")?.as_str()!=.Some("room-peer")
+    }
+    if plan.thread.starts_with("tot-") || first(tx,r#"SELECT 1 FROM tot_delegations d
+        JOIN orchestration_v2_projection_threads t USING(thread_id) WHERE d.thread_id=?1 AND d.environment_id=?2
+          AND t.project_id=?3 AND d.binding->>'projectId'=?3 AND t.runtime_mode=?4 AND t.interaction_mode='default'
+          AND coalesce(t.payload_json->>'worktreePath',?5)=?6"#,
+        [plan.thread.clone(),f.environment.clone(),f.project.clone(),plan.mode.clone(),f.root.clone(),f.cwd.clone()],"")?!="1" { return false }
+    if !forge_write(op) { return true }
+    if plan.mode!="full-access" || chat_access_mode(tx)?!="full-access" { return false }
+    if op=="ci_rerun" || op=="pull_request_create" { return true }
+    forge_evidence(tx,plan,attr(args,"evidence"))?
+}
+
+priv fn forge_scope(tx: Tx, plan: CodexStart, started: CodexStarted, op: str, args: std.json.Value) -> Option<ForgeScope>
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let lead = plan.thread.starts_with("tot-project-bot:")
+    if plan.thread.starts_with("tot-") && !lead || !forge_arguments(tx,op,args,!lead && plan.mode=="full-access")? { return .None }
+    if !lead && !verify_delegation(tx,plan)? { return .None }
+    let environment = connected_environment(tx)?
+    let project = scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",plan.thread,"")?
+    let thread = forge_target_thread(tx,plan,args,project,environment)?
+    let root = main_project_root(tx,tx,project)?
+    if thread=="" || root=="" || checkout_repository(root).is_none() { return .None }
+    let (domain,repo) = parse_pull_origin(worktree_origin(root))
+    if domain=="" || worktree_origin(root)!=worktree_origin(plan.cwd) { return .None }
+    let f = ForgeScope { environment, project, thread, root, cwd:plan.cwd.clone(),
+        program:if domain=="source.tanstack.com" { "src" } else { "gh" }, domain, repo }
+    if !forge_live(tx,plan,started,op,args,f)? { return .None }
+    .Some(f)
+}
+
+priv fn forge_same(f: ForgeScope) -> bool needs { std.sys.Process } {
+    let url = worktree_origin(f.root)
+    parse_pull_origin(url)==(f.domain.clone(),f.repo.clone()) && (f.cwd==f.root || worktree_origin(f.cwd)==url)
+}
+
+priv fn forge_key(f: ForgeScope, number: str) -> str { std.text.lower("${f.domain}/${f.repo}#$number") }
+
+priv fn forge_url(f: ForgeScope, kind: str, number: str) -> str {
+    let prefix = if f.domain=="source.tanstack.com" { "@" } else { "" }
+    "https://${f.domain}/$prefix${f.repo}/$kind/$number"
+}
+
+priv fn forge_number(f: ForgeScope, kind: str, args: std.json.Value) -> str {
+    let number = ""
+    let url = std.text.lower(attr(args,"url"))
+    let key = std.text.lower(attr(args,"key"))
+    if args.get_view("number").is_some() {
+        let n = member(args,"number").as_i64() ?? 0i64
+        if n<=0 { return "" }
+        number = "$n"
+    }
+    if url!="" {
+        if number!="" || key!="" { return "" }
+        let canonical = std.text.lower(forge_url(f,kind,""))
+        number = std.text.strip_prefix(url,canonical) ?? ""
+        if number=="" && f.domain=="source.tanstack.com" {
+            number = std.text.strip_prefix(url,canonical.replace("/@","/")) ?? ""
+        }
+    }
+    if key!="" {
+        if number!="" || kind!="issues" { return "" }
+        number = std.text.strip_prefix(key,"${std.text.lower(f.repo)}#") ?? (std.text.strip_prefix(key,"#") ?? key)
+    }
+    if number.len()>15 || number=="" || number.starts_with("0") { return "" }
+    for c in number.chars() { if c<'0' || c>'9' { return "" } }
+    number
+}
+
+priv fn forge_cli(f: ForgeScope, args: [str], input: Option<str> = .None, write: bool = false, limit: u64 = 8388608) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let program = f.program
+    let argv: Vec<str> = []
+    for arg in args { argv.push(arg.clone()) }
+    argv.push("--repo")
+    argv.push(f.repo.clone())
+    let result = run_tool(program,argv.view_of(),f.cwd,input,
+        [("NO_COLOR","1"),("GH_PROMPT_DISABLED","1"),("GH_NO_UPDATE_NOTIFIER","1")],20000000000,limit)
+    if !result.found { fail GitHubError { status:503, error:"Install $program on the Tot host." } }
+    if result.code!=0 || result.timed_out || (!write && result.out=="") {
+        if write { fail GitHubError { status:502, error:"Could not confirm this change. Check the forge before retrying." } }
+        fail GitHubError { status:502, error:"Cannot read this item. Check the repository, $program sign-in and response size." }
+    }
+    result.out
+}
+
+priv fn forge_json(f: ForgeScope, args: [str]) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let out = forge_cli(f,args)?
+    let .Ok(value) = try std.json.decode<std.json.Value>(out) else {
+        fail GitHubError { status:502, error:"The forge returned an unreadable response." }
+    }
+    value
+}
+
+priv fn forge_names(mut argv: Vec<str>, args: std.json.Value) {
+    for field_name in ["labels","assignees"] {
+        let names = member(args,field_name)
+        for i in 0..names.len() {
+            argv.push(if field_name=="labels" { "--label" } else { "--assignee" })
+            argv.push((names.at(i) ?? .Null).as_str() ?? "")
+        }
+    }
+}

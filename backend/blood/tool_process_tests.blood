@@ -1,0 +1,36 @@
+namespace tot
+
+test "tool deadline includes blocked input and exit after the pipes close" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.resize(2097152,97)
+        let text = bytes.to_str() ?? ""
+        assert text!=""
+        // These commands would finish successfully outside the call's budget.
+        for blocked in [true,false] {
+            let cmd = if blocked { "sleep 1; exit 0" } else { "printf partial; exec 1>&- 2>&-; sleep 1; exit 0" }
+            let input: Option<str> = if blocked { .Some(text.clone()) } else { .None }
+            let result = run_tool("/bin/sh",["-c",cmd],"/",input,[],100000000,1024)
+            assert result.found && result.timed_out && result.code!=0 && result.out=="" && result.error==""
+        }
+    }
+}
+
+test "tool output limits keep errors separate and never return partial stdout" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let result = run_tool("/bin/sh",["-c","printf warning >&2; cat; exit 7"],"/",.Some("response"),[],3000000000,8)
+        assert result.found && !result.timed_out && result.code==7 && result.out=="response" && result.error=="warning"
+        let many = run_tool("/bin/sh",["-c","printf too-long"],"/",.None,[],3000000000,3)
+        assert !many.timed_out && many.code!=0 && many.out==""
+        let noisy = run_tool("/bin/sh",["-c","head -c 200000 /dev/zero | tr '\\000' x >&2; printf done"],"/",.None,[],3000000000,10)
+        assert noisy.code==0 && noisy.out=="done" && noisy.error.len()==65536
+    }
+}
+
+test "CI log tails retain complete final lines without changing ordinary command limits" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let cmd = "head -c 200000 /dev/zero | tr '\\000' x; printf '\\nlast line\\n'"
+        let result = run_tool("/bin/sh",["-c",cmd],"/",.None,[],3000000000,1024,true)
+        assert result.code==0 && result.truncated && result.out=="last line\n"
+    }
+}

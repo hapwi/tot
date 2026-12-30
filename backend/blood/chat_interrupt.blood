@@ -15,12 +15,13 @@ fn chat_interrupt(host: Tx, execution: u64, req: http.Request) -> http.Response
     let bot = field(input,"projectBotId")
     let requested = field(input,"runId")
     let selected = field(input,"threadId")
-    let expected = if submitted {
+    let force = field(input,"stopMode")=="force"
+    let expected = if force && !submitted { if project { "4" } else { "5" } } else if submitted {
         if project { "2" } else { "1" }
     } else {
         if project { "3" } else { "4" }
     }
-    if scalar(host,"SELECT count(*) FROM json_each(?)",std.json.encode(input.to_value()),"")? != expected ||
+    if (force && submitted) || scalar(host,"SELECT count(*) FROM json_each(?)",std.json.encode(input.to_value()),"")? != expected ||
        (submitted && !intake_id(source)) || (project && !bot.starts_with("project-bot-")) ||
        (!submitted && (!valid_id(requested) || !valid_id(selected))) {
         return denied(400,"Choose an exact chat message or turn.")
@@ -34,6 +35,8 @@ fn chat_interrupt(host: Tx, execution: u64, req: http.Request) -> http.Response
         let run = requested.clone()
         if project {
             thread = stored_json(host,"act-as-thread:$bot")?.as_str() ?? ""
+            let candidate = if submitted { attr(stored_json(host,"act-as-delivered:$source")?,"threadId") } else { selected.clone() }
+            if candidate!="" && marked(host,"project-conversation:$candidate")? { thread=candidate }
             let id = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
             if !thread.starts_with("tot-project-bot:") || bot != bot_id(host,env,id)? ||
                !authorized(host,id)? || id == WORKSPACE || !project_conversation(host,tx,env,id,thread)? ||
@@ -94,6 +97,11 @@ fn chat_interrupt(host: Tx, execution: u64, req: http.Request) -> http.Response
             }
         }
         if run != active || active == "" { return denied(409,"The active chat turn changed.") }
+        if force {
+            let result = force_local_turn(tx,thread,run)?
+            if !result.starts_with("{") { return denied(409,result) }
+            return chat_stop_reply(false)?
+        }
         if state == "starting" || state == "preparing" { return chat_stop_reply(true)? }
         if !request_interrupt(tx,thread,run,worker_now(tx)?)? {
             return denied(409,"No matching active local provider turn.")

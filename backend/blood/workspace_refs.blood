@@ -1,0 +1,89 @@
+namespace tot
+
+// Read refs in one bounded Git invocation. Paths may contain spaces, tabs or
+// newlines. NUL is the only separator that can't be part of a checkout path.
+priv fn workspace_refs(tx: Tx, cwd: str, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process } fails { DbError } {
+    let .Some(raw) = checkout_read(cwd,["for-each-ref","--sort=refname",
+        "--format=%(refname)%00%(worktreepath)%00%(upstream)%00%(symref)%00%(HEAD)%00",
+        "refs/heads","refs/remotes"],8388608) else { return "Unable to read the branch list within the size limit." }
+    let cols = raw.split("\0")
+    let local: Set<str> = Set.new()
+    let default_ref = ""
+    let i = 0u64
+    while i+4<cols.len() {
+        let name = cols[i].trim()
+        if name=="refs/remotes/origin/HEAD" { default_ref=cols[i+3].clone() }
+        if name.starts_with("refs/heads/") { let _ = local.insert(name[11..name.len()].clone()) }
+        i+=5
+    }
+    let primary = std.text.strip_prefix(default_ref,"refs/remotes/origin/") ?? ""
+    if primary=="" { primary=if local.contains("main") { "main" } else if local.contains("master") { "master" } else { "" } }
+    let search = std.text.lower(attr(args,"query").trim())
+    let kind = attr(args,"refKind")
+    let cursor = member(args,"cursor").as_i64() ?? 0i64
+    let limit = member(args,"limit").as_i64() ?? 50i64
+    let remote_all = flag(args,"includeMatchingRemoteRefs")
+    let page: Vec<str> = []
+    let count = 0i64
+    // Prioritize current and default branches before the alphabetic lists.
+    for rank in 0..5 {
+        i=0
+        while i+4<cols.len() {
+            let j = i
+            i+=5
+            if cols[j+3]!="" { continue }
+            let full = cols[j].trim()
+            let remote = full.starts_with("refs/remotes/")
+            if remote && kind=="local" || !remote && kind=="remote" { continue }
+            let name = if remote { std.text.strip_prefix(full,"refs/remotes/") ?? "" } else { std.text.strip_prefix(full,"refs/heads/") ?? "" }
+            if name=="" { continue }
+            let current = cols[j+4]=="*"
+            let main = if remote { name=="origin/$primary" } else { name==primary }
+            let priority = if current { 0 } else if remote { if main { 3 } else { 4 } } else if main { 1 } else { 2 }
+            if priority!=rank || search!="" && !std.text.lower(name).contains(search) { continue }
+            if remote && !remote_all && ((kind!="remote" && local.contains(name)) ||
+                (name.starts_with("origin/") && local.contains(name[7..name.len()]))) { continue }
+            count+=1
+            if count<=cursor || count>cursor+limit { continue }
+            let extra = if remote { ",\"remoteName\":${std.json.encode(name.split("/")[0])}" } else { "" }
+            if cols[j+2]!="" { extra.push(",\"upstreamRef\":${std.json.encode(cols[j+2])}") }
+            let path = if cols[j+1]=="" { "null" } else { std.json.encode(cols[j+1]) }
+            page.push("{\"name\":${std.json.encode(name)},\"current\":$current,\"isDefault\":$main,\"isRemote\":$remote,\"worktreePath\":$path$extra}")
+        }
+    }
+    let more = if count>cursor+limit { "${cursor+limit}" } else { "null" }
+    let origin = worktree_origin(cwd)!=""
+    "{\"isRepo\":true,\"isAtRepositoryRoot\":true,\"hasPrimaryRemote\":$origin,\"refs\":[${std.text.join(page,",")}],\"nextCursor\":$more,\"totalCount\":$count}"
+}
+
+priv fn workspace_checkout(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let thread = attr(c.args,"threadId")
+    let record = workspace_thread(tx,c,thread)?
+    if record=="" { return "" }
+    let project = scalar(tx,"SELECT ?->>'projectId'",record,"")?
+    let requested = attr(c.args,"projectId")
+    let main = c.role=="m" && (thread=="" || thread==c.plan.thread)
+    if main && requested!="" { project=requested.clone() }
+    if requested!="" && project!=requested { return "" }
+    let root = if main && requested=="" { c.plan.cwd.clone() } else { main_project_root(tx,tx,project)? }
+    if root=="" || !is_folder(root) || !canonical(root) || (!(main && requested=="") && !authorized(tx,project)?) { return "" }
+    let path = scalar(tx,"SELECT coalesce(?->>'worktreePath','')",record,"")?
+    let cwd = if path=="" { root.clone() } else { path.clone() }
+    if path!="" {
+        let branch = scalar(tx,"SELECT ?->>'branch'",record,"")?
+        let id = scalar(tx,"SELECT ?->>'id'",record,"")?
+        if !verify_worker_checkout(root,id,path,branch) { return "The thread's checkout has changed." }
+    }
+    let repo = checkout_repository(cwd).is_some()
+    if c.tool=="tot_worktree_list" {
+        if !repo { return r#"{"isRepo":false,"isAtRepositoryRoot":false,"refs":[],"hasPrimaryRemote":false,"nextCursor":null,"totalCount":0}"# }
+        return workspace_refs(tx,cwd,c.args)?
+    }
+    let branch = if repo { (checkout_git(cwd,["symbolic-ref","--short","-q","HEAD"]) ?? "").trim() } else { "" }
+    let attached = path!="" || (repo && (try std.sys.Fs.lstat("$cwd/.git")) is .Ok(file) && file.kind==.File)
+    first(tx,r#"SELECT json_object('attached',json(?1),'worktreePath',CASE WHEN ?1='true' THEN ?2 END,
+        'branch',nullif(?3,''),'projectWorkspaceRoot',?4,'defaultStartFromOrigin',json(?5),'isRepo',json(?6))"#,
+        ["$attached",cwd,branch,root,"${refresh_worktree(tx,project)?}","$repo"],"")?
+}

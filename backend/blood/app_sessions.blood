@@ -4,6 +4,7 @@ namespace tot
 linear struct AppSessions {
     local: Vec<LocalApp> = Vec.new_linear<LocalApp>(),
     remote: Vec<RemoteApp> = [],
+    prepared: bool = false,
     serial: u64 = 1
 }
 
@@ -14,12 +15,12 @@ linear struct LocalApp {
     offset: u64 = 0
 }
 
-struct RemoteApp { binding: str, url: str, token: str, sid: str }
+struct RemoteApp { binding: str, url: str, token: str, sid: str, headers: Vec<(str,str)> }
 
 fn close_apps(move apps: AppSessions) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
     let AppSessions { local, remote, .. } = apps
     for session in move local { stop_app_child(move session) }
-    for session in remote { app_end_remote(session.url,session.token,session.sid) }
+    for session in remote { app_end_remote(session.url,session.token,session.sid,session.headers.view_of()) }
 }
 
 fn stop_app_child(move session: LocalApp) needs { std.sys.Process } {
@@ -172,7 +173,18 @@ fn app_codex_text(raw: str) -> str {
     std.json.encode(with_member(without_member(result,"content"),"messages",values))
 }
 
+fn image_result_tool(tool: str) -> bool {
+    tool=="tot_html_preview" || tool=="tot_device_screenshot"
+}
+
 fn app_native_response(tool: str, text: str, ok: bool, id: str) -> Option<str> {
+    if ok && image_result_tool(tool) {
+        let .Ok(info) = try std.json.decode<std.json.Value>(text) else { return .None }
+        let png = member(info,"screenshot")
+        let message = std.json.encode(with_member(info,"screenshot",with_member(png,"data",.Null)))
+        let data = std.json.encode(member(png,"data"))
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":$data}]}}")
+    }
     if !tool.starts_with("app_") || tool=="app_search" { return .None }
     let .Ok(value) = try std.json.decode<std.json.Value>(text) else { return .None }
     if !value.get_view("content").is_some() { return .None }
@@ -189,4 +201,53 @@ fn app_structured_reply(tx: Tx, frame: std.json.Value, ok: bool, text: str, advi
         return first(tx,r#"SELECT json_object('id',json(?1),'result',json_object('success',json('false'),'errorMessage',?2))"#,[id,detail],"")?
     }
     first(tx,r#"SELECT json_object('id',json(?1),'result',json_object('success',json('true'),'structuredContent',json(?2)))"#,[id,text.clone()],"")?
+}
+
+priv fn start_app_command(cmd: std.sys.Command, binding: str, deadline: u64) -> Option<LocalApp>
+    needs { std.sys.Process, std.sys.Clock } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    options.own_group = true
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return .None }
+    let fresh = LocalApp { binding:binding.clone(),child: move child }
+    if app_stdio_rpc(mut fresh.child, mut fresh.buf, mut fresh.offset, 1, "initialize",
+        r#"{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tot-connections","version":"1.0.0"}}"#, deadline).is_err() ||
+        app_stdio_send(mut fresh.child, r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#, deadline).is_err() {
+        stop_app_child(move fresh)
+        return .None
+    }
+    .Some(move fresh)
+}
+
+// Eager startup belongs to a provider turn, just like lazy tool calls.
+// Share one deadline and the existing four-process budget across servers.
+fn start_eager_apps(mut apps: AppSessions, tx: Tx, plan: CodexStart, started: CodexStarted)
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if apps.prepared { return }
+    apps.prepared=true
+    let rows = app_saved_raw(tx) ?? return
+    if !rows.contains("\"eager\":true") { return }
+    if (try active_provider_run(tx,plan,started)) is .Err { return }
+    if direct_bot_thread(plan.thread) && (stored_json(tx,"persona-request-kind:${plan.thread}:${plan.message}") ?? .Null).as_str()==.Some("room-peer") { return }
+    let env = connected_environment(tx) ?? return
+    if env=="" { return }
+    let _ = load_eager_apps(mut apps,tx,rows,env,plan.thread,plan.instance,std.sys.Env.var("HOME") ?? "") ?? ()
+}
+
+priv fn load_eager_apps(mut apps: AppSessions, tx: Tx, rows: str, env: str, thread: str, instance: str, home: str)
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } fails { DbError } {
+    let key = app_session_key(tx,env,thread,instance)?
+    let deadline = std.sys.Clock.now()+APP_STDIO_TIMEOUT_NS
+    let pending = first(tx,r#"SELECT json_group_array(json(value)) FROM json_each(?1) c
+        WHERE value->'local'='true' AND value->>'status'='connected' AND value->'$.mcpSettings.eager'='true'
+          AND EXISTS(SELECT 1 FROM json_each(c.value,'$.grants') g WHERE g.value=?2)"#,[rows.clone(),key.clone()],"[]")?
+    let .Ok(list) = try std.json.decode<std.json.Value>(pending) else { return }
+    for i in 0..list.len() {
+        if apps.local.len_linear()>=4 || std.sys.Clock.now()>=deadline || std.tasks.scope_cancelled() { return }
+        let rec = std.json.encode(list.at(i) ?? .Null)
+        if !mcp_session_allows(tx,rows,rec,env,thread)? || app_saved_raw(tx)?!=rows { continue }
+        let .Ok(cmd) = app_build_local_command(tx,rec,home)? else { continue }
+        let .Some(fresh) = start_app_command(cmd,digest("$key:$rec"),deadline) else { continue }
+        apps.local.push_linear(move fresh)
+    }
 }

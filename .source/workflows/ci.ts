@@ -111,7 +111,7 @@ export default defineWorkflow('ci', {
       },
       { name: 'Build the document viewers', run: `${asUser} ${client('bun run build')}` },
       {
-        name: 'Package the Blood host and run delivery, recovery and integration tests',
+        name: 'Package the Blood host, check startup, memory and transfer budgets, and test integration',
         // Each integration test launches a host with its own worker pool.
         run: `${asUser} BLOOD_OBJ_CACHE="${bloodObjects}" PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19 BLOOD_JOBS=4 bash scripts/ci-blood.sh scripts/tot check-host --suite`,
       },

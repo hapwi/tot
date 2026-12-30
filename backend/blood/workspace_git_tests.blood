@@ -1,0 +1,90 @@
+namespace tot
+
+test "workspace Git tools clone once, refuse occupied targets and page local and remote refs" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-git", |dir: str| -> () { wh_case(dir,"workspace_git")? })?
+    }
+}
+
+priv fn workspace_git_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let source = h.repo.clone()
+    let path = "${h.root}/new checkout"
+    let evidence = "Clone $source to $path"
+    let args = "{\"remoteUrl\":\"$source\",\"destinationPath\":\"$path\",\"evidence\":\"$evidence\",\"clientRequestId\":\"clone\"}"
+    let result = wh_tool(mut h,evidence,"tot_project_clone",args,true)?
+    assert attr(result,"cwd")==path && !flag(result,"registered")
+    assert worktree_ref(source,"HEAD")==worktree_ref(path,"HEAD") && worktree_origin(path)==source
+    assert wh_tool(mut h,evidence,"tot_project_clone",args,true)?==result
+    let _ = wh_tool(mut h,evidence,"tot_project_clone",args.replace("\"clone\"","\"again\""),false)?
+    assert !clone_destination(path)
+    assert clone_source(wh_json(r#"{"remoteUrl":"https://user:pass@example.org/org/repo"}"#)?)==("","","")
+    assert clone_source(wh_json(r#"{"remoteUrl":"ext::command"}"#)?)==("","","")
+    let (kind,remote,_) = clone_source(wh_json(r#"{"repository":"org/example","provider":"source","protocol":"ssh"}"#)?)
+    assert kind=="ssh" && remote=="git@source.tanstack.com:org/example.git"
+    let _ = fixture_git(source,["branch","feature/topic"])?
+    let _ = fixture_git(source,["remote","add","origin",path.clone()])?
+    let _ = fixture_git(source,["update-ref","refs/remotes/origin/main","HEAD"])?
+    let _ = fixture_git(source,["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"])?
+    let project = "\"projectId\":\"${h.project}\""
+    let status = wh_tool(mut h,"Check checkout","tot_worktree_status","{$project}",true)?
+    assert attr(status,"branch")=="main" && attr(status,"projectWorkspaceRoot")==source && !flag(status,"attached")
+    let list = wh_tool(mut h,"Branches","tot_worktree_list","{$project,\"limit\":1}",true)?
+    assert member(list,"totalCount").as_i64()==.Some(2) && member(list,"nextCursor").as_i64()==.Some(1)
+    let item = list.get("refs")?.at(0)?
+    assert flag(item,"current") && flag(item,"isDefault") && attr(item,"worktreePath")==source
+    let page = wh_tool(mut h,"More","tot_worktree_list","{$project,\"cursor\":1}",true)?
+    assert attr(page.get("refs")?.at(0)?,"name")=="feature/topic" && member(page,"nextCursor").is_null()
+    let refs = wh_tool(mut h,"Remote","tot_worktree_list","{$project,\"includeMatchingRemoteRefs\":true,\"refKind\":\"remote\",\"query\":\"MAIN\"}",true)?
+    assert member(refs,"totalCount").as_i64()==.Some(1) && attr(refs.get("refs")?.at(0)?,"name")=="origin/main"
+}
+
+test "workspace handoff resumes one worker at the requested base without moving uncommitted changes" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-move", |dir: str| -> () { wh_case(dir,"workspace_move")? })?
+    }
+}
+
+priv fn workspace_move_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let branch = "feature/new-place"
+    let base = worktree_ref(h.repo,"HEAD")
+    let _ = fixture_git(h.repo,["branch","base"])?
+    let _ = fixture_git(h.repo,["commit","-qm","newer","--allow-empty"])?
+    let current = worktree_ref(h.repo,"HEAD")
+    std.sys.write_text("${h.repo}/unsaved","mine")?
+    let task = r#"Move this assignment. TOOL::{"tool":"tot_worktree_handoff","arguments":{"branch":"main","evidence":"new worktree"},"then":[{"tool":"tot_worktree_handoff","arguments":{"branch":"feature/new-place","baseRef":"base","startFromOrigin":false,"runSetupScript":false,"evidence":"new worktree"}},{"tool":"tot_worktree_handoff","arguments":{"branch":"feature/new-place","baseRef":"base","startFromOrigin":false,"runSetupScript":false,"evidence":"new worktree"}}]}"#
+    let w = wh_assign(mut h,"{\"task\":${std.json.encode(task)},\"title\":\"Move\",\"clientRequestId\":\"move\",\"readOnly\":false,\"isolation\":\"shared\"}",
+        "Start the worker and continue its task in a new worktree.")?
+    let last = wh_event(h,"tool",4)?
+    assert !flag(wh_event(h,"tool",2)?,"ok")
+    assert flag(last,"ok") && attr(last,"text")==attr(wh_event(h,"tool",3)?,"text")
+    let result = wh_json(attr(last,"text"))?
+    assert attr(result,"branch")==branch && attr(result,"baseCommit")==base && !flag(result,"startedFromOrigin")
+    let path = attr(result,"worktreePath")
+    let runs = wh_settled(h,w.thread,2)?
+    assert attr(runs.at(1)?,"status")=="completed"
+    assert writable_checkout(h.repo,w.thread,path,branch) && !writable_checkout(h.repo,w.thread,path,"tot/${w.thread}")
+    assert worktree_ref(h.repo,"HEAD")==current && clean_head(path)==base
+    assert std.sys.Fs.read_text("${h.repo}/unsaved")?=="mine" && !std.sys.Fs.exists("$path/unsaved")?
+    let record = wh_json(thread_record(h.tx,w.thread)?)?
+    assert attr(record,"worktreePath")==path && attr(record,"runtimeMode")=="full-access"
+    assert scalar(h.tx,r#"SELECT count(DISTINCT provider_thread_id) FROM orchestration_v2_projection_runs WHERE thread_id=?"#,w.thread,"")?=="2"
+    assert first(h.tx,r#"SELECT count(*) FROM orchestration_v2_projection_checkpoint_scopes s
+        WHERE s.thread_id=?1 AND s.run_id!=?2 AND s.payload_json->>'cwd'=?3"#,[w.thread.clone(),w.run.clone(),path],"")?=="1"
+    assert named_checkout(h.repo,w.thread,"../../main").is_none()
+}
+
+test "workspace handoff fetches only the selected branch and rejects an unverified remote base" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-move-base", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let remote = worktree_fixture_remote(dir,root)?
+            let .Some(base) = move_base(root,wh_json(r#"{"baseRef":"origin/trunk","startFromOrigin":true}"#)?,false) else { assert false; return }
+            assert base.head==clean_head(remote) && base.source=="origin" && base.branch=="trunk"
+            assert move_base(root,wh_json(r#"{"baseRef":"missing","startFromOrigin":true}"#)?,true).is_none()
+            let .Some(local) = move_base(root,wh_json(r#"{"startFromOrigin":false}"#)?,true) else { assert false; return }
+            assert local.head==clean_head(root) && local.branch=="main" && local.source=="requested"
+        })?
+    }
+}

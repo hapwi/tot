@@ -1,0 +1,30 @@
+namespace tot
+
+// A direct, user-submitted batch is always a comment. It cannot also approve,
+// merge or change the state of the pull. The work:manage route checks origin
+// and registration. Bind every draft and retry to this precise checkout.
+priv fn workbench_review(host: Tx, tx: Tx, f: ForgeScope, n: str, input: std.json.Value) -> ()
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { DbError, GitHubError, std.json.Bad } {
+    let invalid = GitHubError { status:400,error:"Choose one to fifty inline comments on this revision." }
+    let changed = GitHubError { status:409,error:"The pull request or checkout changed. Refresh before posting." }
+    let head = attr(input,"headSha")
+    let base = attr(input,"baseSha")
+    let request = attr(input,"clientRequestId")
+    let count = member(input,"comments").len()
+    if f.domain=="" || attr(input,"forge")!=f.domain || attr(input,"repository")!=f.repo ||
+       !full_commit(head) || !full_commit(base) || request.trim()=="" || request.len()>128 ||
+       count==0 || count>50 || scalar(host,"SELECT json_type(?,'$.comments')",std.json.encode(input),"")?!="array" { fail invalid }
+    let args = with_member(with_member(input,"verdict",json_text("comment")),"body",json_text(""))
+    let payload = forge_review_payload(host,f,args,head)?
+    let key = forge_write_key(f,"workbench_inline_review",args)
+    let prior = forge_prior(host,key)?
+    if prior=="posted" { return }
+    if prior!="" { fail GitHubError { status:409,error:prior } }
+    let pull = forge_pull_view(f,n)?
+    if attr(pull,"headRefOid")!=head || attr(pull,"baseRefOid")!=base || std.text.lower(attr(pull,"state"))!="open" ||
+       channel_environment(host,tx)?!=f.environment || main_project_root(host,tx,f.project)?!=f.root ||
+       bench_workspace(host,tx,f.project,"")?=="" || pull_origin(f.root)!=(f.domain.clone(),f.repo.clone()) { fail changed }
+    if !forge_reserve(host,key)? { fail GitHubError { status:409,error:"This review is already being posted. Check the pull request." } }
+    let _ = forge_api(host,f,"pulls/$n/reviews",payload,true)?
+    forge_complete(host,key,"posted")?
+}

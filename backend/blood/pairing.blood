@@ -277,9 +277,9 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 80 | 81 | 103 | 105 | 114 | 129 | 134 | 141 | 166 | 167 | 168 | 182 | 183 | 190 | 191 | 192 | 193 | 196 => d.scopes.contains("read"),
                 57 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
-                    if field(doc.root(),"action") == "dismiss" {
+                    if field(doc.root(),"action") == "dismiss" || field(doc.root(),"action").starts_with("plan-") {
                         for scope in scopes(true) {
-                            if !d.scopes.contains(scope) { return .Some(denied(403,"Dismissal requires full control of Tot.")) }
+                            if !d.scopes.contains(scope) { return .Some(denied(403,"Managing work requires full control of Tot.")) }
                         }
                     }
                     d.scopes.contains("chat:write")
@@ -307,7 +307,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                 120 | 373 | 374 => d.scopes.contains("t3:connect"),
                 340 | 341 | 123 | 124 | 125 | 126 | 127 | 128 | 153 => d.scopes.contains("work:manage"),
                 390 | 384 | 351 | 353 | 380 | 381 => d.scopes.contains("read"),
-                352 | 370 | 371 | 330 | 331 | 360 | 362 | 223 | 224 | 239 | 240 | 7 | 8 | 24 | 25 | 26 | 48 | 49 | 78 | 82 | 83 | 100 | 101 | 102 | 104 | 110 | 111 | 112 | 113 | 121 | 122 | 131 | 143 | 157 | 164 | 165 | 169 | 170 | 172 | 173 | 174 | 175 | 176 | 177 | 178 | 179 | 180 | 194 | 195 | 197 | 198 | 199 | 200 => {
+                352 | 370 | 371 | 330 | 331 | 360 | 362 | 223 | 224 | 239 | 240 | 7 | 8 | 24 | 25 | 26 | 48 | 49 | 78 | 392 | 393 | 82 | 83 | 100 | 101 | 102 | 104 | 110 | 111 | 112 | 113 | 121 | 122 | 131 | 143 | 157 | 164 | 165 | 169 | 170 | 172 | 173 | 174 | 175 | 176 | 177 | 178 | 179 | 180 | 194 | 195 | 197 | 198 | 199 | 200 => {
                     for scope in scopes(true) {
                         if !d.scopes.contains(scope) { return .Some(http.Response.status(403)) }
                     }

@@ -1,0 +1,67 @@
+namespace tot
+
+// Keep the registered repository explicit. Never fall back to a mirror or
+// reuse its write permissions, even when both have the same owner and name.
+priv fn source_read(root: str, args: [str]) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let result = run_tool("src",args,root,.None,[("NO_COLOR","1")],15000000000,25165824)
+    if !result.found { fail GitHubError { status:503, error:"Install the Source CLI on the Tot host." } }
+    if result.timed_out { fail GitHubError { status:504, error:"Source did not reply in time. Try refreshing." } }
+    if result.code!=0 || result.out=="" {
+        fail GitHubError { status:502, error:"Could not read this pull request. Check the Source sign-in on the Tot host." }
+    }
+    result.out
+}
+
+// The list and detail commands expose different fields. A single view supplies
+// file stats, the exact revisions and checks. Fetch discussion only on demand.
+fn source_view(host: Tx, root: str, repo: str, number: str, discussion: bool) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let fields = "number,title,url,state,isDraft,author,headRefName,baseRefName,baseRefOid,headRefOid,createdAt,mergedAt,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,body,mergeable,mergeStateStatus"
+    if discussion { fields.push(",files,commits,reviewRequests") }
+    let raw = source_read(root,["pr","view",number.clone(),"--repo",repo.clone(),"--json",fields])?
+    let invalid = GitHubError { status:502, error:"Source returned an unrecognized pull request. Refresh the project." }
+    if scalar(host,"SELECT json_valid(?)",raw,"")? != "1" { fail invalid }
+    let view = first(host,r#"SELECT json_set(?1,'$.updatedAt',coalesce(
+            (SELECT data->>'updatedAt' FROM tot_review_pulls WHERE key='source.tanstack.com/'||lower(?2)||'#'||?3),
+            ?1->>'createdAt',''))
+        WHERE json_type(?1,'$.number')='integer' AND ?1->>'number'=CAST(?3 AS INTEGER)
+        AND upper(?1->>'state') IN ('OPEN','CLOSED','MERGED')
+        AND length(?1->>'headRefOid') IN (40,64) AND ?1->>'headRefOid' NOT GLOB '*[^0-9a-f]*'
+        AND lower(?1->>'url') IN ('https://source.tanstack.com/@'||lower(?2)||'/pull/'||?3,
+          'https://source.tanstack.com/'||lower(?2)||'/pull/'||?3)"#,[raw,repo.clone(),number.clone()],"")?
+    if view=="" { fail invalid }
+    if !discussion { return view }
+    // Only the public, visible comments on this exact pull belong in its
+    // timeline. Keep the detail usable if discussion is unavailable.
+    let thread = source_read(root,["api","repos/$repo/issues/$number"]) ?? ""
+    if scalar(host,"SELECT json_valid(?)",thread,"")? != "1" { return view }
+    first(host,r#"SELECT CASE WHEN ?2->>'kind'='pull' AND ?2->>'number'=?1->>'number'
+          AND lower(?2->>'htmlUrl')=lower(?1->>'url') AND json_type(?2,'$.timeline')='array'
+        THEN json_set(?1,'$.updatedAt',coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',(?2->>'updatedAt')/1000.0,'unixepoch'),?1->>'updatedAt'),
+          '$.comments',json((SELECT json_group_array(json_object('id',CAST(value->>'id' AS TEXT),
+            'body',coalesce(value->>'comment',''),'author',json(value->'author'),
+            'createdAt',strftime('%Y-%m-%dT%H:%M:%fZ',(value->>'at')/1000.0,'unixepoch')) ORDER BY key)
+            FROM json_each(?2,'$.timeline') WHERE type='object' AND json_type(value,'$.id')='integer'
+            AND coalesce(value->>'moderation','visible')='visible' AND coalesce(value->>'comment','')!='')))
+        ELSE ?1 END"#,[view,thread],"")?
+}
+
+fn source_patch(host: Tx, root: str, repo: str, number: str, head: str, base: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    if head=="" { fail GitHubError { status:400, error:"Open the pull request before reading its diff." } }
+    let raw = source_read(root,["api","repos/$repo/pulls/$number/diff"])?
+    if scalar(host,"SELECT json_valid(?)",raw,"")? != "1" {
+        fail GitHubError { status:502, error:"Source returned an unreadable diff." }
+    }
+    if first(host,r#"SELECT 1 WHERE ?1->>'headSha'=?2 AND (?3='' OR ?1->>'baseSha'=?3)"#,[raw.clone(),head.clone(),base.clone()],"")?!="1" {
+        fail GitHubError { status:409, error:"This pull request changed. Refresh before reviewing the diff." }
+    }
+    if scalar(host,"SELECT 1 WHERE ?1->'truncated'='true' OR ?1->'tooLarge'='true'",raw,"")?=="1" {
+        fail GitHubError { status:413, error:"Source returned an incomplete diff. Open the pull request on Source." }
+    }
+    let data = scalar(host,r#"SELECT json_object('patch',?1->>'patch') WHERE ?1->'available'='true'
+        AND json_type(?1,'$.patch')='text'"#,raw,"")?
+    if data=="" { fail GitHubError { status:502, error:"The diff is unavailable on Source." } }
+    data
+}

@@ -1,0 +1,136 @@
+namespace tot
+
+priv struct ForgeWrite { id: str, identity: str }
+
+priv fn forge_write_key(f: ForgeScope, op: str, args: std.json.Value) -> ForgeWrite {
+    let id = digest("${f.environment}\n${f.project}\n${f.thread}\n${attr(args,"clientRequestId")}")
+    let identity = digest("${f.domain}/${f.repo}\n${tool_input(op,args)}")
+    ForgeWrite { id, identity }
+}
+
+priv fn forge_prior(tx: Tx, key: ForgeWrite) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT CASE WHEN identity_hash!=?2 THEN 'This clientRequestId belongs to a different change.'
+        ELSE coalesce(result,'The operation may already have run. Inspect the forge before taking any further action.') END
+        FROM tot_forge_writes WHERE id=?1"#,[key.id.clone(),key.identity.clone()],"")?
+}
+
+priv fn forge_reserve(tx: Tx, key: ForgeWrite) -> bool needs { SQLite } fails { DbError } {
+    first(tx,"INSERT INTO tot_forge_writes(id,identity_hash) VALUES(?,?) ON CONFLICT(id) DO NOTHING RETURNING id",
+        [key.id.clone(),key.identity.clone()],"")?==key.id
+}
+
+priv fn forge_complete(tx: Tx, key: ForgeWrite, result: str) needs { SQLite } fails { DbError } {
+    if first(tx,"UPDATE tot_forge_writes SET result=? WHERE id=? AND identity_hash=? AND result IS NULL RETURNING id",
+        [result.clone(),key.id.clone(),key.identity.clone()],"")?!=key.id { fail DbError { code:19 } }
+}
+
+// Never hold the host transaction across a remote request. Recheck the
+// checkout, accepted grant and owner after a read and before every mutation.
+fn provider_forge_call(tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Fs }
+    fails { DbError, std.json.Bad, std.os.Errno, GitHubError } {
+    if attr(params,"threadId")!=started.native_thread || attr(params,"turnId")!=started.native_turn ||
+       attr(params,"namespace")!="" || !valid_id(attr(params,"callId")) { return "" }
+    let op = std.text.strip_prefix(attr(params,"tool"),"tot_forge_") ?? ""
+    let args = member(params,"arguments")
+    let .Some(f) = forge_scope(tx,plan,started,op,args)? else { return "" }
+    let write = forge_write(op)
+    let key = forge_write_key(f,op,args)
+    if write {
+        let prior = forge_prior(tx,key)?
+        if prior!="" { return prior }
+    }
+    let issue = op.contains("issue")
+    let n = forge_number(f,if issue { "issues" } else { "pull" },args)
+    if n=="" && (op=="read_issue" || op=="comment_on_issue" || op=="set_issue_state" ||
+        op=="link_issue" || op=="unlink_issue" || op=="link_pull_request" || op=="unlink_pull_request" ||
+        op=="read_pull_request_guide" || op.starts_with("ci_") || op=="watch_pull_request" ||
+        op=="unwatch_pull_request" || (op.starts_with("pull_request_") && op!="pull_request_create")) { return "Choose one matching number or URL in this project." }
+    let data = if op=="list_issues" { forge_issue_page(tx,f,args)? }
+        else if op=="read_issue" || op=="link_issue" || op=="comment_on_issue" || op=="set_issue_state" {
+            forge_issue_read(tx,f,n,op=="read_issue")?
+        } else if !issue { forge_prepare_pull(tx,f,plan,started,op,args,n)? }
+        else { "" }
+    if !forge_same(f) { return "The registered origin changed." }
+    if write {
+        if !verify_delegation(tx,plan)? { return "" }
+        if op=="pull_request_merge" && !confirm_action(tx,plan,started,key.id,scalar(tx,"SELECT ?->>'approval'",data,"")?)? {
+            return "This merge was not approved. Leave the PR open."
+        }
+        let locked = transaction(tx.db,true,|mut t: Tx| -> bool {
+            forge_live(t,plan,started,op,args,f)? && forge_reserve(t,key)?
+        })?
+        if !locked { return "The grant changed or a matching request already started. Check the forge." }
+        data = if issue { forge_issue_write(tx,f,op,args,n,data)? }
+            else { forge_publish_pull(tx,f,plan,started,op,args,n,data)? }
+        if !forge_same(f) { return "The origin changed after publication. Check the original repository before retrying." }
+    }
+    transaction(tx.db,write || op.starts_with("link_") || op.starts_with("unlink_") || op=="write_pull_request_guides" ||
+        op=="watch_pull_request" || op=="unwatch_pull_request",|mut current: Tx| -> str {
+        if !forge_live(current,plan,started,op,args,f)? { return "" }
+        let result = if op=="list_thread_issues" { forge_linked_issues(current,f)? }
+            else if op=="link_issue" || op=="unlink_issue" { forge_issue_link(current,f,n,data,op=="unlink_issue")? }
+            else if issue && write {
+                let item = scalar(current,"SELECT ?->'issue'",data,"")?
+                let number = scalar(current,"SELECT ?->>'number'",item,"")?
+                let link = forge_issue_link(current,f,number,item,false)?
+                first(current,"SELECT json_set(?,'$.action',?)",[link,op.clone()],"")?
+            } else if !issue { forge_finish_pull(current,f,op,args,n,data)? }
+            else { data.clone() }
+        if write { forge_complete(current,key,result)? }
+        result
+    })?
+}
+
+priv fn forge_prepare_pull(tx: Tx, f: ForgeScope, plan: CodexStart, started: CodexStarted, op: str,
+    args: std.json.Value, n: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad, GitHubError } {
+    match op {
+        "link_pull_request" => std.json.encode(forge_pull_view(f,n)?),
+        "link_pull_requests" => forge_batch_read(tx,f,plan,started,args)?,
+        "watch_pull_request" => forge_watch_read(tx,f,n,true)?,
+        "pull_request_update" | "pull_request_respond" | "pull_request_review" | "pull_request_merge" =>
+            forge_prepare_change(tx,f,op,args,n)?,
+        "write_pull_request_guides" => forge_guide_batch(tx,f,args,plan,started)?,
+        "read_pull_request_guide" => forge_read_guide(tx,f,n)?,
+        "pull_request_create" => forge_prepare_create(tx,f,args)?,
+        "ci_logs" | "ci_rerun" => forge_prepare_ci(tx,f,op,args,n)?,
+        _ => ""
+    }
+}
+
+priv fn forge_publish_pull(tx: Tx, f: ForgeScope, plan: CodexStart, started: CodexStarted, op: str,
+    args: std.json.Value, n: str, data: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad, GitHubError } {
+    if op=="ci_rerun" { return forge_rerun(tx,f,plan,started,args,n,data)? }
+    if op!="pull_request_create" {
+        return forge_change(tx,f,op,args,n,data,|| -> bool {
+            forge_same(f) && verify_delegation(tx,plan)? && forge_live(tx,plan,started,op,args,f)?
+        })?
+    }
+    forge_create_pull(tx,f,args,data,|| -> bool {
+        forge_same(f) && verify_delegation(tx,plan)? && forge_live(tx,plan,started,op,args,f)?
+    })?
+}
+
+priv fn forge_finish_pull(tx: Tx, f: ForgeScope, op: str, args: std.json.Value, n: str, data: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    match op {
+        "list_thread_pull_requests" => forge_pull_page(tx,f,args)?,
+        "link_pull_requests" => forge_batch_link(tx,f,data)?,
+        "watch_pull_request" | "unwatch_pull_request" => forge_watch_change(tx,f,op,args,n,data)?,
+        "pull_request_update" | "pull_request_respond" | "pull_request_review" | "pull_request_merge" =>
+            forge_change_receipt(tx,f,n,data)?,
+        "link_pull_request" => forge_link_pull(tx,f,n,data)?,
+        "unlink_pull_request" => forge_unlink_pulls(tx,f,n,"[]")?,
+        "unlink_pull_requests" => forge_unlink_pulls(tx,f,"",std.json.encode(member(args,"states")))?,
+        "write_pull_request_guides" => forge_store_guides(tx,f,data)?,
+        "pull_request_create" => {
+            let pull = scalar(tx,"SELECT ?->'pull'",data,"")?
+            let number = scalar(tx,"SELECT ?->>'number'",pull,"")?
+            let result = forge_link_pull(tx,f,number,pull)?
+            first(tx,"SELECT json_set(?,'$.reused',json(?->'reused'))",[result,data.clone()],"")?
+        },
+        _ => data.clone()
+    }
+}

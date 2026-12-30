@@ -40,9 +40,15 @@ struct ConversationSnapshot: Codable, Sendable {
         return state.instanceId == instance ? saved : nil
     }
 
+    // Submit saves directly from the UI actor. A foreground save or a removal
+    // must follow every queued save, including ones still encoding their rows.
+    private static let writes = DispatchQueue(label: "dev.tot.conversation-snapshots", qos: .utility)
+
     static func remove(_ instance: String) throws {
-        let url = try file(instance)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try writes.sync {
+            let url = try file(instance)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
         // Worker thread reading copies (WorkerThreadCache) leave with this host's conversation.
         let workers = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appending(path: "WorkerThreads").appending(path: instance)
@@ -50,10 +56,19 @@ struct ConversationSnapshot: Codable, Sendable {
     }
 
     static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = [],
-                     speakerDevice: String? = nil, speakers: [SpeakerIdentity] = []) throws {
+                     speakerDevice: String? = nil, speakers: [SpeakerIdentity] = [], immediately: Bool = true) throws {
+        let write: @Sendable () throws -> Void = {
+            try persist(data, instance: instance, messages: messages, order: order, speakerDevice: speakerDevice, speakers: speakers)
+        }
+        if immediately { try writes.sync(execute: write) }
+        else { writes.async { try? write() } }
+    }
+
+    private static func persist(_ data: Data, instance: String, messages: [ChatMessage]?, order: [String],
+                                speakerDevice: String?, speakers: [SpeakerIdentity]) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
-        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "service", "routineRuns"]
+        let allowed = ["instanceId", "rev", "messages", "history", "hasOlder", "cursor", "preferences", "service", "routineRuns"]
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
         if let messages {
@@ -91,14 +106,5 @@ struct ConversationSnapshot: Codable, Sendable {
         try JSONEncoder().encode(copy).write(to: url, options: options)
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try url.setResourceValues(values)
-    }
-}
-
-actor ConversationSnapshotWriter {
-    static let shared = ConversationSnapshotWriter()
-    func save(_ data: Data, instance: String, messages: [ChatMessage], order: [String],
-              speakerDevice: String, speakers: [ConversationSnapshot.SpeakerIdentity]) throws {
-        try ConversationSnapshot.save(data, instance: instance, messages: messages, order: order,
-                                      speakerDevice: speakerDevice, speakers: speakers)
     }
 }

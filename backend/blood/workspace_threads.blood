@@ -1,0 +1,222 @@
+namespace tot
+
+// Ignore imported execution references. A worker can address only itself,
+// a project lead its own project, and the main chat its current host.
+priv fn workspace_thread(tx: Tx, c: WorkspaceCall, requested: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = if requested=="" { c.plan.thread.clone() } else { requested.clone() }
+    if !valid_id(id) || (c.role=="w" && id!=c.plan.thread) || marked(tx,"closed-worker:${c.env}:$id")? ||
+       marked(tx,"dismissed-worker:${c.env}:$id")? { return "" }
+    let data = scalar(tx,r#"SELECT t.payload_json FROM orchestration_v2_projection_threads t
+        JOIN projection_projects p USING(project_id) WHERE thread_id=? AND p.deleted_at IS NULL AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+        AND t.payload_json->>'settledOverride' IS NOT 'settled'"#,id,"")?
+    if data=="" || id==c.plan.thread { return data }
+    let project = scalar(tx,"SELECT ?->>'projectId'",data,"")?
+    if project=="" || !authorized(tx,project)? || main_project_root(tx,tx,project)?=="" { return "" }
+    if c.role=="l" && scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",c.plan.thread,"")?!=project { return "" }
+    if id.starts_with("tot-project-bot:") {
+        if marked(tx,"group-member-thread:$id")? || !project_conversation(tx,tx,c.env,project,id)? { return "" }
+        return data
+    }
+    if id.starts_with("tot-") { return "" }
+    let owner = first(tx,r#"SELECT 1 FROM tot_delegations d JOIN tot_worker_results w
+        ON w.worker_run=d.run_id WHERE d.thread_id=?1 AND d.environment_id=?2 AND d.binding->>'projectId'=?3
+        AND w.chat_thread=?4->>'threadId' AND w.epoch=?4->>'epoch' AND (?5='' OR d.parent_thread=?5)"#,
+        [id.clone(),c.env.clone(),project.clone(),c.session.clone(),if c.role=="l" { c.plan.thread.clone() } else { "" }],"")?
+    if owner=="" { return "" }
+    data
+}
+
+priv fn thread_label(value: str, max: u64) -> bool {
+    if value.trim()=="" || units(value)>max { return false }
+    for ch in value.chars() { if ch<' ' || ch=='\u{7f}' { return false } }
+    true
+}
+
+priv fn thread_group_value(tx: Tx, group: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    let id = attr(group,"id")
+    let name = attr(group,"name").trim()
+    if id=="" || id.len()>64 || !thread_label(name,80) { return "" }
+    for ch in id.chars() {
+        if !(ch>='0' && ch<='9' || ch>='A' && ch<='Z' || ch>='a' && ch<='z' || ch=='-' || ch=='_') { return "" }
+    }
+    let raw = first(tx,"SELECT json_object('id',?,'name',?)",[id.clone(),name],"")?
+    if group.get_view("icon").is_some() {
+        let icon = member(group,"icon")
+        let kind = attr(icon,"kind")
+        let field_name = match kind { "emoji" => "emoji", "lucide" => "name", "monogram" => "text", _ => return "" }
+        if !thread_label(attr(icon,field_name),80) || (kind!="emoji" && !thread_label(attr(icon,"color"),32)) ||
+           icon.len()!=(if kind=="emoji" { 2 } else { 3 }) { return "" }
+        raw = first(tx,"SELECT json_set(?,'$.icon',json(?))",[raw,std.json.encode(icon)],"")?
+    }
+    if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND
+        payload_json->>'$.group.id'=?1 AND (payload_json->>'$.group.name' IS NOT ?2->>'name'
+        OR payload_json->'$.group.icon' IS NOT ?2->'icon') LIMIT 1"#,[id,raw.clone()],"")?=="1" { return "" }
+    raw
+}
+
+priv fn workspace_event(tx: Tx, record: str, kind: str, payload: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = scalar(tx,"SELECT ?->>'id'",record,"")?
+    let command = first(tx,"SELECT json_object('threadId',?,'commandId',?)",
+        [thread,"tot:workspace:${std.Uuid.v4()?.text()}"],"")?
+    let _ = emit_thread(tx,std.json.decode<std.json.Value>(command)?,kind,payload,
+        scalar(tx,"SELECT ?->>'providerInstanceId'",record,"")?,"",now)?
+}
+
+priv fn workspace_metadata(tx: Tx, c: WorkspaceCall, record: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let id = scalar(tx,"SELECT ?->>'id'",record,"")?
+    let action = attr(c.args,"action")
+    let next = record.clone()
+    if c.tool=="tot_thread_update" {
+        if (action=="rename")!=c.args.get_view("title").is_some() { return "Only rename accepts and requires a title." }
+        let title = attr(c.args,"title").trim()
+        if action=="regenerate_title" {
+            let opening = scalar(tx,r#"SELECT substr(payload_json->>'text',1,500) FROM orchestration_v2_projection_messages
+                WHERE thread_id=? AND role='user' AND payload_json->>'notification' IS NULL AND trim(payload_json->>'text')!=''
+                ORDER BY created_at,message_id LIMIT 1"#,id,"")?
+            let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return "" }
+            if opening=="" || regex.is_match(secrets,opening) { return "Supply a title for this conversation." }
+            title = clip(opening.trim().split("\n")[0].trim().replace("\t"," "),92)
+        }
+        if !thread_label(title,512) { return "Choose a single-line thread title." }
+        next = first(tx,"SELECT json_set(?,'$.title',?)",[record.clone(),title],"")?
+    } else if action=="group" {
+        let group = thread_group_value(tx,member(c.args,"group"))?
+        if group=="" { return "Use a valid group with the existing id, name and icon, or choose a new id." }
+        next = first(tx,"SELECT json_set(?,'$.group',json(?))",[record.clone(),group],"")?
+    } else {
+        if c.args.get_view("group").is_some() { return "Omit group when ungrouping." }
+        next = scalar(tx,"SELECT json_remove(?,'$.group')",record,"")?
+    }
+    if next!=record {
+        let now = worker_now(tx)?
+        next = first(tx,"SELECT json_set(?,'$.updatedAt',?)",[next,now.clone()],"")?
+        workspace_event(tx,record,"thread.metadata-updated",next,now)?
+    }
+    first(tx,r#"SELECT json_object('threadId',?1->>'id','action',?2,'title',?1->>'title',
+        'group',json(?1->'group'),'updatedAt',?1->>'updatedAt')"#,[next,action],"")?
+}
+
+priv fn workspace_search(tx: Tx, c: WorkspaceCall) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let query = attr(c.args,"query").trim()
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return "" }
+    if units(query)<2 || regex.is_match(secrets,query) { return "Use at least two non-secret characters." }
+    let filter = attr(c.args,"projectId")
+    if c.role=="l" {
+        let own = scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",c.plan.thread,"")?
+        if filter!="" && filter!=own { return "" }
+        filter=own
+    }
+    let limit = member(c.args,"limit").as_i64() ?? 20i64
+    let ids: Vec<str> = []
+    for p in local_projects(tx,tx,filter)? { ids.push(p.entry.id.clone()) }
+    let wanted = std.json.encode(ids)
+    // Rank the inexpensive fields first. Only the latest conversations and
+    // bounded recent message text participate in the fallback.
+    let rows = statement(tx,r#"WITH candidates AS (
+        SELECT t.thread_id id,t.project_id project,t.title title,t.updated_at updated,t.payload_json data,
+            coalesce(t.payload_json->>'branch','') branch,p.title project_title
+        FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+        WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND t.payload_json->>'$.lineage.relationshipToParent' IS NOT 'subagent'
+          AND ((t.thread_id=?1 AND (?2='' OR t.project_id=?2)) OR
+              (t.project_id IN (SELECT value FROM json_each(?3)) AND
+              (t.thread_id GLOB 'tot-project-bot:*' OR EXISTS(SELECT 1 FROM tot_delegations d WHERE d.thread_id=t.thread_id
+                  AND d.environment_id=?4 AND (?5='' OR d.parent_thread=?5)))))
+        ORDER BY t.updated_at DESC LIMIT 500)
+        SELECT id,json_object('threadId',id,'projectId',project,'title',title,'projectTitle',project_title,
+           'group',json(data->'group'),'branch',branch,'source','title','updatedAt',updated),
+           CASE WHEN instr(lower(title),lower(?6))>0 THEN 0 WHEN instr(lower(branch),lower(?6))>0 THEN 1
+           WHEN EXISTS(SELECT 1 FROM json_each(data,'$.pullRequests') l WHERE instr(lower(coalesce(l.value->>'url','')||' #'
+             ||(l.value->>'number')||' '||coalesce(l.value->>'$.snapshot.title','')),lower(?6))>0) THEN 2
+           WHEN instr(lower(project_title),lower(?6))>0 THEN 3 ELSE 4 END score
+        FROM candidates ORDER BY score,updated DESC,id"#,
+        [c.plan.thread.clone(),filter,wanted,c.env.clone(),if c.role=="l" { c.plan.thread.clone() } else { "" },query.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let matches: Vec<str> = []
+    let remaining: Vec<str> = []
+    while matches.len().to_i64()<limit && next_row(rows)? {
+        if column(rows,2)?=="4" { remaining.push(column(rows,1)?); continue }
+        if regex.is_match(secrets,column(rows,1)?) || workspace_thread(tx,c,column(rows,0)?)?=="" { continue }
+        matches.push(column(rows,1)?)
+    }
+    if remaining.len()>0 && matches.len().to_i64()<limit {
+        let hits = statement(tx,r#"WITH targets AS MATERIALIZED (SELECT value->>'threadId' id,value FROM json_each(?1)),
+            recent AS MATERIALIZED (SELECT thread_id,message_id,role,created_at,substr(payload_json->>'text',1,4000) content
+                FROM orchestration_v2_projection_messages WHERE thread_id IN (SELECT id FROM targets)
+                  AND role IN ('assistant','user') AND streaming=0 AND run_id IS NOT ?2
+                  AND payload_json->>'notification' IS NULL AND payload_json->>'delegatedCompletion' IS NULL
+                  AND coalesce(payload_json->>'createdBy','user')!='system' ORDER BY rowid DESC LIMIT 1200)
+            SELECT r.thread_id,json_set(t.value,'$.source',r.role,'$.messageId',r.message_id,'$.messageCreatedAt',r.created_at,
+                '$.snippet',substr(r.content,max(1,instr(lower(r.content),lower(?3))-80),280)),r.content
+              FROM recent r JOIN targets t ON t.id=r.thread_id WHERE instr(lower(r.content),lower(?3))>0
+                AND NOT EXISTS(SELECT 1 FROM settings f WHERE f.key GLOB 'memory-forgotten:*'
+                    AND f.value!='null' AND instr(lower(r.content),lower(json_extract(f.value,'$')))>0)
+              ORDER BY r.created_at DESC"#,["[${std.text.join(remaining,",")}]",c.plan.run.clone(),query])?
+        defer { let _ = SQLite.finish(hits) }
+        let seen: Vec<str> = []
+        while matches.len().to_i64()<limit && next_row(hits)? {
+            let id = column(hits,0)?
+            if seen.contains(id) || regex.is_match(secrets,column(hits,2)?) ||
+               regex.is_match(secrets,column(hits,1)?) || workspace_thread(tx,c,id)?=="" { continue }
+            seen.push(id)
+            matches.push(column(hits,1)?)
+        }
+    }
+    first(tx,"SELECT json_object('currentThreadId',?,'matches',json(?))",
+        [c.plan.thread.clone(),"[${std.text.join(matches,",")}]"],"")?
+}
+
+priv fn workspace_reply(tx: Tx, response: http.Response) -> str needs { SQLite } fails { DbError } {
+    let .Text(body) = response.body else { return "" }
+    if response.status==200 || response.status==202 { return body.clone() }
+    scalar(tx,"SELECT ?->>'error'",body,"The thread changed. Read its state again.")?
+}
+
+priv fn workspace_configure(tx: Tx, c: WorkspaceCall, record: str) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = scalar(tx,"SELECT ?->>'id'",record,"")?
+    let mode = scalar(tx,"SELECT ?->>'runtimeMode'",record,"")?
+    let model = scalar(tx,"SELECT ?->'modelSelection'",record,"")?
+    let pending = false
+    let main = thread.starts_with("tot-chat:")
+    let lead = thread.starts_with("tot-project-bot:")
+    if c.args.get_view("modelSelection").is_some() {
+        if !workspace_evidence(tx,c)? { return "Quote the user's instruction to change this model." }
+        let requested = std.json.encode(member(c.args,"modelSelection"))
+        model = worker_model(tx,c.env,requested,mode)?
+        if model=="" { return "Choose an available model and options that support the thread's current access." }
+        let selection = public_model(tx,model)?
+        if main {
+            let id = scalar(tx,"SELECT ?->>'id'",c.session,"")?
+            let next = first(tx,"SELECT json_set(?,'$.environmentId',?,'$.runtimeMode',?)",[selection,c.env.clone(),mode.clone()],"")?
+            let response = choose_chat_model(tx,tx,id,next,model,false,true)?
+            if response.status!=200 { return workspace_reply(tx,response)? }
+            pending = setting(tx,"chat-pending-selection:$id","null")?!="null"
+        } else if lead {
+            let bot = stored_json(tx,"project-bot-thread:$thread")?.as_str() ?? ""
+            if bot=="" { return "" }
+            let override = stored_json(tx,"act-as-thread:$bot")?.as_str()!=.Some(thread.clone())
+            let key = if override { "project-thread-model:$thread" } else { "project-bot-model:$bot" }
+            save_setting(tx,key,scalar(tx,"SELECT json_object('selection',json(?))",selection,"")?)?
+            pending = !thread_idle_for_provider_switch(tx,thread)?
+            if !pending { set_worker_model(tx,thread,model,"tot:set:${std.Uuid.v4()?.text()}",worker_now(tx)?)? }
+        } else {
+            let run = scalar(tx,r#"SELECT coalesce(c.run_id,d.run_id) FROM tot_delegations d
+                LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id WHERE d.thread_id=?"#,thread,"")?
+            let change = WorkerAsk { thread:thread.clone(),run,action:"set-model",active:"",parent:"",enabled:true,
+                followup:FollowupAsk { action:"set-model",mode:"auto",message:"",request:attr(c.args,"clientRequestId"),
+                    selection:requested,sender:c.plan.thread.clone() } }
+            let result = workspace_reply(tx,worker_action(tx,tx,c.env,change)?)?
+            if !result.starts_with("{") { return result }
+            return first(tx,r#"SELECT json_set(?1,'$.runtimeMode',?2->>'runtimeMode',
+                '$.interactionMode',?2->>'interactionMode','$.modelSelection',json(?3))"#,[result,record.clone(),model],"")?
+        }
+    }
+    first(tx,r#"SELECT json_object('environmentId',?1,'threadId',?2->>'id','runtimeMode',?2->>'runtimeMode',
+        'interactionMode',?2->>'interactionMode','modelSelection',json(?3),'pending',json(?4))"#,
+        [c.env.clone(),record.clone(),model,"$pending"],"")?
+}

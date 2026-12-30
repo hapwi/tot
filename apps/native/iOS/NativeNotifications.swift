@@ -18,17 +18,7 @@ final class NativeNotifications {
     private(set) var route: Route?
     private var heartbeat: Task<Void, Never>?
 
-    struct Route: Identifiable, Equatable, Sendable {
-        let instanceId: String
-        let environmentId: String
-        let threadId: String
-        let workId: String?
-        let requestKey: String?
-        let kind: String
-        let routineId: String?
-        let routineRunId: String?
-        var id: String { [instanceId, environmentId, threadId, kind, routineRunId ?? "", requestKey ?? "", workId ?? ""].joined(separator: "|") }
-    }
+    typealias Route = NotificationRoute
     private struct Status: Decodable, Sendable {
         struct Delivery: Decodable, Sendable { let state: String; let statusCode: Int? }
         let configured: Bool
@@ -42,12 +32,7 @@ final class NativeNotifications {
     func received(token: Data) { self.token = token.map { String(format: "%02x", $0) }.joined() }
     func failed(_ error: Error) { message = "Apple registration failed. \(error.localizedDescription)" }
     nonisolated static func openedRoute(_ values: [AnyHashable: Any]) -> Route? {
-        guard let value = values["tot"] as? [String: Any], let instance = value["instanceId"] as? String,
-              let environment = value["environmentId"] as? String, let thread = value["threadId"] as? String,
-              let kind = value["kind"] as? String else { return nil }
-        return Route(instanceId: instance, environmentId: environment, threadId: thread,
-                     workId: value["workId"] as? String, requestKey: value["requestKey"] as? String, kind: kind,
-                     routineId: value["routineId"] as? String, routineRunId: value["routineRunId"] as? String)
+        Route(values)
     }
     func opened(_ route: Route) { self.route = route }
     func clearRoute() { route = nil }

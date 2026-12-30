@@ -14,6 +14,7 @@ struct UserMessageView: View {
     let sendMotion: MessageSendTransitionCoordinator
     @State private var expanded = false
     @State private var launch = false
+    @State private var copyingPrompt = false
     private static let leadingClearance: CGFloat = 48
     // Keep the entrance stable through optimistic-to-saved reconciliation.
     @State private var animatesEntrance: Bool
@@ -94,6 +95,27 @@ struct UserMessageView: View {
             guard store.claimSendEntrance(message.id) else { return }
             launch = true
             store.markSendVisible(message.id)
+        }
+        .contextMenu {
+            if store.connection?.canChat == true, !message.isAgentMessage, message.localEcho != true,
+               message.questionAnswers == nil, presentation.recipient == nil {
+                Button("Edit and retry", systemImage: "pencil") {
+                    Task {
+                        guard !copyingPrompt else { return }
+                        copyingPrompt = true
+                        defer { copyingPrompt = false }
+                        do {
+                            try await store.copySentPrompt(photos: message.photos ?? []) { files in
+                                let reply = message.reply_to_message_id.map {
+                                    ComposerDraft.ReplyReference(messageId: $0, excerpt: store.durableMessage($0)?.visibleText ?? "Earlier message",
+                                                                 personaID: nil, sourceID: nil)
+                                }
+                                try store.restoreDraft(presentation.text, photos: files, records: nil, reply: reply)
+                            }
+                        } catch { store.error = error.localizedDescription }
+                    }
+                }.disabled(copyingPrompt)
+            }
         }
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
@@ -529,26 +551,30 @@ struct MessageAttachments: View {
         if !photos.isEmpty {
             VStack(alignment: trailingImages ? .trailing : .leading, spacing: 8) {
                 ForEach(photos) { photo in
-                    Button { preview = photo } label: {
-                        if compact || photo.isFile {
-                            Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
-                                .truncationMode(.middle)
-                                .padding(.horizontal, 10).frame(minHeight: 44)
-                                .background(theme.card, in: .rect(cornerRadius: 10))
-                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
-                        } else {
-                            AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, linkedImage: linkedImage)
-                                .frame(maxWidth: published ? 320 : 220)
-                                .frame(height: published ? 220 : 180)
-                                .background(theme.muted)
-                                .clipShape(.rect(cornerRadius: 14))
-                                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
-                                .contentShape(.rect(cornerRadius: 14))
+                    if published, !compact, let visual = photo.htmlRender, visual.attachmentId == photo.id {
+                        InlineHTMLVisual(reference: visual, storedArtifact: true)
+                    } else {
+                        Button { preview = photo } label: {
+                            if compact || photo.isFile {
+                                Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, 10).frame(minHeight: 44)
+                                    .background(theme.card, in: .rect(cornerRadius: 10))
+                                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
+                            } else {
+                                AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, linkedImage: linkedImage)
+                                    .frame(maxWidth: published ? 320 : 220)
+                                    .frame(height: published ? 220 : 180)
+                                    .background(theme.muted)
+                                    .clipShape(.rect(cornerRadius: 14))
+                                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
+                                    .contentShape(.rect(cornerRadius: 14))
+                            }
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open \(photo.name)")
+                        .accessibilityIdentifier("tot.attachment.\(photo.id)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(photo.name)")
-                    .accessibilityIdentifier("tot.attachment.\(photo.id)")
                 }
             }
             .frame(maxWidth: .infinity, alignment: trailingImages ? .trailing : .leading)

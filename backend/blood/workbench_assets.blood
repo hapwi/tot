@@ -27,7 +27,7 @@ fn workbench_assets_request(req: http.Request) -> bool {
 }
 
 fn workbench_assets_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
-    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let host = Tx { db }
     let id = req.route_id()
     if id>=347 { return viewer_asset(host,req)? }
@@ -68,7 +68,7 @@ priv fn viewer_allowed(host: Tx, device: str, endpoint: str, instance: str, now:
     false
 }
 
-priv fn viewer_asset(host: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs } fails { DbError } {
+priv fn viewer_asset(host: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError } {
     let name = std.text.strip_prefix(std.bytes.to_str(req.path()) ?? "","/") ?? ""
     if req.route_id()==350 {
         if query_arg(req,"pdf-preview","absent")=="absent" { return http.Response.status(404) }

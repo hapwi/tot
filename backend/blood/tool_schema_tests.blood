@@ -1,0 +1,13 @@
+namespace tot
+
+test "workspace tools validate nested results, exact types and unknown fields" {
+    let schema = std.json.decode<std.json.Value>(r#"{"type":"object","additionalProperties":false,"properties":{
+        "rows":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}},
+        "one":{"anyOf":[{"type":"null"},{"type":"boolean"}]}},"required":["rows"]}"#)?
+    for example in [r#"{"rows":[1,2]}"#,r#"{"rows":[5],"one":null}"#,r#"{"rows":[3],"one":true}"#] {
+        assert validate_value(schema,std.json.decode<std.json.Value>(example)?)==""
+    }
+    for example in ["{}",r#"{"rows":[]}"#,r#"{"rows":[0]}"#,r#"{"rows":[1.2]}"#,r#"{"rows":[1],"unknown":true}"#,r#"{"rows":[2],"one":1}"#] {
+        assert validate_value(schema,std.json.decode<std.json.Value>(example)?)!=""
+    }
+}

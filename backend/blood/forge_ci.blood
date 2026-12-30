@@ -1,0 +1,199 @@
+namespace tot
+
+// Use the PR's current rollup, not a branch search or a user-supplied run.
+// In particular a red external status link is not a rerunnable workflow.
+priv fn forge_checks(tx: Tx, pull: std.json.Value, check: str) -> str needs { SQLite } fails { DbError, GitHubError } {
+    let result = first(tx,"""
+        WITH ${pull_rows_sql()} SELECT json_group_array(json_object('name',name,'workflow',workflow,'url',url,
+            'status',status) ORDER BY first) FROM runs WHERE (?2='' AND status='failure') OR
+            (?2!='' AND (name=?2 OR workflow||' / '||name=?2))
+        """,["[${std.json.encode(pull)}]",check.clone()],"[]")?
+    let count = std.num.parse_u64(scalar(tx,"SELECT json_array_length(?)",result,"0")?) ?? 0u64
+    if check!="" && count!=1 { fail GitHubError { status:400,error:"Choose one current check by its exact name or workflow / name." } }
+    if count>20 { fail GitHubError { status:400,error:"More than 20 failing jobs. Choose a specific check." } }
+    result
+}
+
+priv fn forge_run_id(item: std.json.Value, source: bool) -> str {
+    if source {
+        let uuid = attr(item,"databaseId")
+        if (try std.Uuid.parse(uuid)).is_ok() { return uuid }
+    } else {
+        let id = member(item,"databaseId").as_i64() ?? 0i64
+        if id>0 { return "$id" }
+    }
+    ""
+}
+
+priv fn forge_job_key(f: ForgeScope, job: std.json.Value, run: str, check: std.json.Value) -> str {
+    let source = f.domain=="source.tanstack.com"
+    let id = forge_run_id(job,source)
+    let name = attr(job,"name")
+    if name=="" || name!=attr(check,"name") || name.len()>255 || name.contains("\n") || name.contains("\0") { return "" }
+    let link = attr(check,"url").split("?")[0].clone()
+    if source {
+        // Reused jobs have no databaseId of their own. The link is the
+        // original job, but the command must stay on this head's run.
+        let original = attr(member(job,"reusedFrom"),"jobId")
+        let key = if id=="" && (try std.Uuid.parse(original)).is_ok() { original } else { id }
+        if key=="" || std.text.lower(link)!=std.text.lower(forge_url(f,"jobs",key)) { return "" }
+        let prefix = "${forge_url(f,"ci",run)}?job="
+        let encoded = std.text.strip_prefix(attr(job,"url"),prefix) ?? ""
+        let decoded = ""
+        if (try std.enc.push_percent_decode(mut decoded,encoded.replace("+"," "))) is .Err ||
+           decoded=="" || decoded.starts_with("-") || decoded.len()>255 || decoded.contains("\n") ||
+           decoded.contains("\r") || decoded.contains("\0") || decoded.contains(",") { return "" }
+        return decoded
+    }
+    if id=="" || std.text.lower(link)!=std.text.lower("${forge_url(f,"actions/runs",run)}/job/$id") { return "" }
+    id
+}
+
+priv fn forge_ci_jobs(tx: Tx, f: ForgeScope, pull: std.json.Value, checks: str, rerun: bool) -> str
+    needs { SQLite, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad, GitHubError } {
+    let head = attr(pull,"headRefOid")
+    let branch = attr(pull,"headRefName")
+    let chosen = std.json.decode<std.json.Value>(checks)?
+    let source = f.domain=="source.tanstack.com"
+    let jobs: Vec<std.json.Value> = []
+    let found = std.Set.new<u64>()
+    let deadline = std.sys.Clock.now()+30000000000
+    if chosen.len()>0 {
+        let runs = forge_json(f,["run","list","--commit",head.clone(),"--limit","50","--json","databaseId,headSha,headBranch"])?
+        let inspected = 0u64
+        for i in 0..runs.len() {
+            if found.len()==chosen.len() || inspected>=12 || std.sys.Clock.now()>deadline { break }
+            let entry = runs.at(i) ?? continue
+            let id = forge_run_id(entry,source)
+            if id=="" || attr(entry,"headSha")!=head || attr(entry,"headBranch")!=branch { continue }
+            inspected += 1
+            let run = forge_json(f,["run","view",id.clone(),"--json","databaseId,headSha,headBranch,status,jobs"]) ?? continue
+            if forge_run_id(run,source)!=id || attr(run,"headSha")!=head || attr(run,"headBranch")!=branch ||
+               (rerun && std.text.lower(attr(run,"status"))!="completed") { continue }
+            let items = member(run,"jobs")
+            for j in 0..items.len() {
+                let job = items.at(j) ?? continue
+                for k in 0..chosen.len() {
+                    if found.contains(k) { continue }
+                    let check = chosen.at(k) ?? continue
+                    let key = forge_job_key(f,job,id,check)
+                    if key=="" { continue }
+                    let _ = found.insert(k)
+                    let row = first(tx,"SELECT json_object('run',?,'job',?,'name',?,'url',?)",
+                        [id.clone(),key,attr(check,"name"),attr(check,"url")],"")?
+                    jobs.push(std.json.decode<std.json.Value>(row)?)
+                }
+            }
+        }
+    }
+    let missing: Vec<str> = []
+    for i in 0..chosen.len() {
+        if !found.contains(i) { missing.push(attr(chosen.at(i) ?? .Null,"name")) }
+    }
+    if rerun && missing.len()>0 { fail GitHubError { status:409,error:"A selected check has no verified completed job for this head. Nothing was rerun." } }
+    first(tx,r#"SELECT json_object('headSha',?1,'jobs',json(?2),'unavailable',json(?3),'selection',?4)"#,
+        [head,std.json.encode(jobs),std.json.encode(missing),digest(checks)],"")?
+}
+
+priv fn forge_log_tail(raw: str, count: u64, limit: u64) -> (str,bool) fails { DbError } {
+    let lines = raw.lines()
+    let start = if lines.len()>count { lines.len()-count } else { 0u64 }
+    let filter = activity_filter()?
+    let text = ""
+    let clipped = start>0
+    for i in start..lines.len() {
+        let line = lines[i]
+        if line.len()>8192 || line.contains("tsp_") || regex.is_match(filter,line) { text.push("[redacted]\n") }
+        else { text.push("$line\n") }
+        if text.len()>limit {
+            let begin = text.find_from("\n",text.len()-limit) ?? text.len()-1
+            text = text[begin+1..text.len()].clone()
+            clipped = true
+        }
+    }
+    (text,clipped)
+}
+
+priv fn forge_ci_logs(tx: Tx, f: ForgeScope, data: str, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let rows = member(std.json.decode<std.json.Value>(data)?,"jobs")
+    let count = (member(args,"tailLines").as_i64() ?? 200i64).to_u64()
+    let budget = 98304u64/std.num.max(rows.len(),1u64)
+    let logs: Vec<std.json.Value> = []
+    let deadline = std.sys.Clock.now()+30000000000
+    for i in 0..rows.len() {
+        let row = rows.at(i) ?? continue
+        let argv: Vec<str> = ["run","view"]
+        if f.domain=="source.tanstack.com" { argv.push(attr(row,"run")) }
+        for arg in ["--job",attr(row,"job"),"--log","--repo",f.repo.clone()] { argv.push(arg.clone()) }
+        let now = std.sys.Clock.now()
+        let result = run_tool(f.program,argv.view_of(),f.cwd,.None,
+            [("NO_COLOR","1"),("GH_PROMPT_DISABLED","1"),("GH_NO_UPDATE_NOTIFIER","1")],
+            if now<deadline { std.num.min(deadline-now,15000000000) } else { 0u64 },524288,true)
+        let (tail,clipped) = forge_log_tail(result.out,count,budget)?
+        let item = if result.code==0 && tail!="" {
+            first(tx,"SELECT json_set(?,'$.log',?,'$.truncated',json(?))",[std.json.encode(row),tail,"${clipped || result.truncated}"],"")?
+        } else { scalar(tx,"SELECT json_set(?,'$.detail','Log unavailable or timed out.')",std.json.encode(row),"")? }
+        logs.push(std.json.decode<std.json.Value>(item)?)
+    }
+    first(tx,"SELECT json_set(json_remove(?,'$.selection'),'$.jobs',json(?))",[data.clone(),std.json.encode(logs)],"")?
+}
+
+priv fn forge_prepare_ci(tx: Tx, f: ForgeScope, op: str, args: std.json.Value, n: str) -> str
+    needs { SQLite, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad, GitHubError } {
+    let pull = forge_pull_view(f,n,",statusCheckRollup")?
+    let rerun = op=="ci_rerun"
+    if !member(pull,"statusCheckRollup").is_array() || (rerun && (attr(args,"expectedHead")!=attr(pull,"headRefOid")
+        || std.text.lower(attr(pull,"state"))!="open")) {
+        fail GitHubError { status:409,error:"Refresh the PR and its checks. The head or state changed." }
+    }
+    let checks = forge_checks(tx,pull,attr(args,"check"))?
+    let jobs = forge_ci_jobs(tx,f,pull,checks,rerun)?
+    if rerun { return jobs }
+    forge_ci_logs(tx,f,jobs,args)?
+}
+
+// Source accepts several exact job keys in a run. GitHub takes one job ID.
+// Report each confirmed group independently. A lost acknowledgement must
+// never cause Tot to repeat a previously accepted job.
+priv fn forge_retry_jobs(tx: Tx, f: ForgeScope, jobs: str, allow: || -> bool fails E) -> str
+    needs { SQLite, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad, E } {
+    let source = f.domain=="source.tanstack.com"
+    let grouped = first(tx,r#"SELECT json_group_array(json(batch)) FROM (
+        SELECT json_object('run',value->>'run','keys',json_group_array(value->>'job'),'names',json_group_array(value->>'name')) batch
+        FROM json_each(?1,'$.jobs') GROUP BY value->>'run',CASE WHEN ?2='true' THEN '' ELSE value->>'job' END)"#,
+        [jobs.clone(),"$source"],"[]")?
+    let batches = std.json.decode<std.json.Value>(grouped)?
+    let results: Vec<std.json.Value> = []
+    let proceed = true
+    for i in 0..batches.len() {
+        let batch = batches.at(i) ?? continue
+        let cmd: Vec<str> = ["run","rerun"]
+        if source { cmd.push(attr(batch,"run")) }
+        let keys = member(batch,"keys")
+        for k in 0..keys.len() {
+            cmd.push("--job")
+            cmd.push((keys.at(k) ?? .Null).as_str() ?? "")
+        }
+        let state = "skipped"
+        if proceed && allow()? {
+            if (try forge_cli(f,cmd.view_of(),.None,true)).is_ok() { state = "requested" }
+            else { state = "unconfirmed"; proceed = false }
+        } else { proceed = false }
+        let result = first(tx,"SELECT json_set(json_remove(?,'$.keys'),'$.status',?)",[std.json.encode(batch),state],"")?
+        results.push(std.json.decode<std.json.Value>(result)?)
+    }
+    first(tx,"SELECT json_object('headSha',?->>'headSha','reruns',json(?))",[jobs.clone(),std.json.encode(results)],"")?
+}
+
+priv fn forge_rerun(tx: Tx, f: ForgeScope, plan: CodexStart, started: CodexStarted, args: std.json.Value, n: str, jobs: str) -> str
+    needs { SQLite, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { DbError, std.json.Bad, GitHubError } {
+    let latest = forge_pull_view(f,n,",statusCheckRollup")?
+    if attr(latest,"headRefOid")!=attr(args,"expectedHead") || std.text.lower(attr(latest,"state"))!="open" ||
+       digest(forge_checks(tx,latest,attr(args,"check"))?)!=scalar(tx,"SELECT ?->>'selection'",jobs,"")? {
+        fail GitHubError { status:409,error:"The PR or selected checks changed. Nothing was rerun." }
+    }
+    forge_retry_jobs(tx,f,jobs,|| -> bool {
+        forge_same(f) && verify_delegation(tx,plan)? && forge_live(tx,plan,started,"ci_rerun",args,f)?
+    })?
+}

@@ -1,0 +1,130 @@
+namespace tot
+
+priv const EMU_STATE: str = r#"{"hostStatus":"ready","hostStatuses":{"local":{"status":"ready"},"other":{"status":"disabled"}},
+    "agentAccessEnabled":true,"hosts":[{"id":"local","label":"Desktop","kind":"local","platforms":[{"platform":"android","available":true}]}],
+    "devices":[{"platform":"android","hostId":"local","id":"Pixel","name":"Pixel","physical":false,"booted":false},
+    {"platform":"android","hostId":"local","id":"physical-phone","physical":true}],"sessions":[]}"#
+
+priv const EMU_SESSION: str = r#"{"platform":"android","hostId":"local","deviceId":"emulator-5556","openedAs":"Pixel","openedAt":"now","threadId":"tot-chat:s"}"#
+
+priv layer EmulatorFixture(db: u64): SimulatorBackend needs { SQLite } {
+    fn rpc(tag: str, payload: str, seconds: u64) -> str {
+        let tx = Tx { db }
+        if tag=="subscribeDeviceState" { return setting(tx,"fixture-state",EMU_STATE) ?? "" }
+        let _ = save_setting(tx,tag,payload) ?? ()
+        if tag=="device.open" {
+            let state = scalar(tx,"SELECT json_set(?,'$.sessions[0]',json('$EMU_SESSION'),'$.devices[0].id','emulator-5556','$.devices[0].booted',json('true'))",EMU_STATE,"") ?? ""
+            let _ = save_setting(tx,"fixture-state",state) ?? ()
+            return EMU_SESSION
+        }
+        if tag=="device.close" { let _ = save_setting(tx,"fixture-state",EMU_STATE) ?? () }
+        "{}"
+    }
+    fn input(session: str, command: str) -> bool { false }
+    fn media(session: str, stream: bool) -> http.Response {
+        if session!=EMU_SESSION || stream { return http.Response.status(404) }
+        let .Ok(bytes) = try std.enc.base64_decode_vec(std.bytes.of_str(PHONE_PNG),.Standard) else { return http.Response.status(500) }
+        http.Response.bytes(200,move bytes).with_content_type("image/png")
+    }
+}
+
+test "device tool sessions bind boot aliases screenshots launchers and closure to the active owner" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        init_workbench_simulator(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        run_sql(tx,"UPDATE settings SET value=replace(value,'approval-required','full-access') WHERE key IN ('chat-access-ceiling','chat-selection','chat-session:s')",[])?
+        run_sql(tx,"UPDATE tot_chat_origin SET selection_json=json_set(selection_json,'$.runtimeMode','full-access')",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='full-access'",[])?
+        let owner = chat_owner(tx,tx)?
+        assert owner!="" && chat_access_mode(tx)?=="full-access"
+        let adapter = SimAdapter { port:4321,token:"fixture",environment:"local",agent:"",configs:.Null }
+        let access = device_access("env","http://127.0.0.1:4317",adapter)
+        let scope = DeviceOwner { owner:upload_owner(tx,owner,"tot-chat:s")?,access:access.clone(),thread:"tot-chat:s",run:"run",turn:"native-turn",origin:"input-00000000001" }
+        let foreign = scope.clone()
+        foreign.owner=upload_owner(tx,owner,"other")?
+        foreign.thread="other"
+        provide { EmulatorFixture(db) } {
+            let state = sim_state(tx,access)?
+            let host = device_host(tx,state,"Desktop")?
+            assert host=="local"
+            let list = device_inventory(tx,state,host,access,scope.owner)?
+            assert list.contains("Pixel") && !list.contains("physical-phone") && !list.contains("other")
+            let device = device_pick(tx,state,"","","android","")?
+            assert device!="" && device_pick(tx,state,host,"physical-phone","","")?==""
+            assert device_start(tx,scope,state.replace("\"agentAccessEnabled\":true","\"agentAccessEnabled\":false"),device)?==""
+            let session = device_start(tx,scope,state,device)?
+            assert session==EMU_SESSION && setting(tx,"device.open","")?.contains("\"boot\":true")
+            let current = sim_state(tx,access)?
+            let running = device_pick(tx,current,host,"","","")?
+            assert running.contains("emulator-5556")
+            assert device_start(tx,scope,current,running)?==session
+            assert device_start(tx,foreign,current,running)?==""
+            assert device_sessions(tx,access,scope.owner,host,"Pixel")?.contains("emulator-5556")
+            assert device_sessions(tx,access,foreign.owner,"","")?=="[]"
+            assert !device_end(tx,foreign,session,false)?
+            let cmd = DeviceCommand { binary:"/bin/echo",config:"",curl:"/bin/true" }
+            let result = device_finish(tx,scope,current,session,cmd)?
+            let command = scalar(tx,"SELECT ?->>'$.agentDevice.command'",result,"")?
+            assert command!="" && !command.contains("fixture")
+            let launch = run_tool("/bin/sh",["-c","$command tap 1 2"],".",.None,[],2000000000,4096)
+            assert launch.code==0 && launch.out.starts_with("tap 1 2 --platform android --serial emulator-5556 --session tot-")
+            assert run_tool("/bin/sh",["-c","$command tap --serial=other"],".",.None,[],2000000000,4096).code==64
+            let hash = first(tx,"SELECT token FROM tot_agent_devices",[],"")?
+            assert hash!="" && device_granted(tx,access,hash)?==session
+            let target = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('kind','device','viewId',?->>'viewId')",result,"")?)?
+            assert action_source(tx,tx,scope.origin,"run",target)?==owner
+            init_windows(tx)?
+            run_sql(tx,"CREATE TABLE tot_window_runtime(endpoint TEXT)",[])?
+            run_sql(tx,"INSERT INTO tot_window_runtime VALUES('http://127.0.0.1:4317')",[])?
+            let now = window_now(tx)?
+            let registration = window_register(tx,r#"{"visible":true,"nativePreview":true}"#,"local",now)?
+            assert bind_window(tx,scope.origin,registration,"local",now)?
+            let query = scalar(tx,r#"SELECT json_object('tool','tot_open','arguments',
+                json_object('requestId','device-00000000001','target',json(?)))"#,std.json.encode(target),"")?
+            let action = window_open(tx,tx,scope.origin,"run",std.json.decode<std.json.Value>(query)?)?
+            assert action!="" && action.contains("emulator-5556") && !action.contains(hash)
+            let .Text(pending) = window_action_request(tx,tx,63,registration,"local",now)?.body else { assert false; return }
+            assert pending.contains("emulator-5556")
+            assert action_source(tx,tx,"other","run",target)?==""
+            run_sql(tx,"UPDATE orchestration_v2_projection_provider_turns SET status='interrupted'",[])?
+            assert device_granted(tx,access,hash)?==""
+            run_sql(tx,"UPDATE orchestration_v2_projection_provider_turns SET status='running'",[])?
+            let picture = device_capture(tx,scope,current,session)?
+            assert picture.contains(PHONE_PNG) && picture.contains("\"height\":1")
+            assert device_capture(tx,foreign,current,session)?==""
+            assert sim_media_url(adapter,session,false)?.contains("/serve-emu/api/screenshot?")
+            let view = scalar(tx,"SELECT ?->>'viewId'",result,"")?
+            let raw = "{\"action\":\"open\",\"hostId\":\"local\",\"deviceId\":\"emulator-5556\",\"viewId\":\"$view\"}"
+            let open = native_browser_req(352,"/api/workbench/simulator","Origin: http://127.0.0.1:4317\r\n",raw)?
+            let .Text(opened) = sim_request(tx,tx,open,access)?.body else { assert false; return }
+            let viewer = scalar(tx,"SELECT ?->>'sessionId'",opened,"")?
+            assert viewer!="" && sim_viewer(tx,access,viewer)?==session
+            assert device_end(tx,scope,session,false)?
+            assert setting(tx,"device.close","")?.contains("\"shutdown\":false")
+            assert sim_viewer(tx,access,viewer)?=="" && device_granted(tx,access,hash)?==""
+        }
+    }
+}
+
+test "device tool targets disambiguate hosts and platforms and validate Android input" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let many = scalar(tx,r#"SELECT json_insert(?,'$.devices[#]',json('{"platform":"ios","hostId":"local","id":"ios","physical":false,"booted":true}'))"#,EMU_STATE,"")?
+        assert device_pick(tx,many,"","","","")?==""
+        assert device_pick(tx,many,"","","ios","")?.contains("ios")
+        assert device_opened(tx,EMU_SESSION,"android","Phone","local","tot-chat:s")?==""
+        assert device_opened(tx,EMU_SESSION,"android","Pixel","local","other")?==""
+        assert emu_control(tx,r#"{"type":"touch","phase":"end","x":0.4,"y":0.5,"extra":true}"#)?==r#"{"type":"touch","action":"up","x":0.4,"y":0.5}"#
+        assert emu_control(tx,r#"{"type":"touch","phase":"begin","x":-1,"y":1}"#)?==""
+        assert emu_control(tx,r#"{"type":"key","keycode":66}"#)?.contains("66")
+        assert emu_control(tx,r#"{"type":"key","keycode":116}"#)?==""
+        assert emu_control(tx,r#"{"type":"text","text":"Hello"}"#)?.contains("Hello")
+    }
+}

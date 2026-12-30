@@ -55,17 +55,7 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
             let meta = first(tx,r#"SELECT json_object('id',?1,'type',?5,'name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))"#,
                 [id.clone(),reply_excerpt(name,180),mime,"$size",if image { "image" } else { "file" }],"")?
             run_sql(tx,"DELETE FROM tot_photos WHERE message_id IS NULL AND uploaded<=unixepoch()-82800",[])?
-            let insert = prepare(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,?,unixepoch(),?,?)")?
-            defer { let _ = SQLite.finish(insert) }
-            check_db(SQLite.bind(insert,1,std.bytes.of_str(id)))?
-            check_db(SQLite.bind(insert,2,std.bytes.of_str(owner)))?
-            check_db(SQLite.bind(insert,3,std.bytes.of_str(meta)))?
-            if image {
-                check_db(SQLite.bind(insert,4,std.bytes.of_str(std.enc.base64_str(bytes,.Standard))))?
-            } else {
-                check_db(SQLite.bind_blob(insert,4,bytes))?
-            }
-            if next_row(insert)? { fail DbError { code: 19 } }
+            store_photo(tx,id,owner,meta,image,bytes)?
             let view = scalar(tx,"SELECT json_set(?1,'$.url','/api/photo?id='||(?1->>'id'))",meta,"")?
             return http.Response.json(201,std.json.decode<std.json.Value>(view)?)
         }
@@ -152,4 +142,18 @@ priv fn attachment_response(req: http.Request, stmt: u64) -> http.Response needs
     }
     if !image_type(bytes.view_of(),mime) { fail DbError { code: 11 } }
     http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+}
+
+fn store_photo(tx: Tx, id: str, owner: str, meta: str, image: bool, bytes: [u8]) needs { SQLite } fails { DbError } {
+    let insert = prepare(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,?,unixepoch(),?,?)")?
+    defer { let _ = SQLite.finish(insert) }
+    check_db(SQLite.bind(insert,1,std.bytes.of_str(id)))?
+    check_db(SQLite.bind(insert,2,std.bytes.of_str(owner)))?
+    check_db(SQLite.bind(insert,3,std.bytes.of_str(meta)))?
+    if image {
+        check_db(SQLite.bind(insert,4,std.bytes.of_str(std.enc.base64_str(bytes,.Standard))))?
+    } else {
+        check_db(SQLite.bind_blob(insert,4,bytes))?
+    }
+    if next_row(insert)? { fail DbError { code: 19 } }
 }

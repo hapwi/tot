@@ -17,7 +17,7 @@ fn window_open(host: Tx, tx: Tx, work: str, run: str, params: std.json.Value) ->
     let read = attr(params,"tool")=="tot_open_receipt"
     if !intake_id(request) || scalar(host,"SELECT count(*) FROM json_each(?)",std.json.encode(args),"")? !=
         (if read { "1" } else { "2" }) { return "" }
-    let source = window_authority(host,tx,work,run)?
+    let source = action_source(host,tx,work,run,member(args,"target"))?
     if source=="" { return "" }
     let now = window_now(host)?
     if now<=0 { return "" }

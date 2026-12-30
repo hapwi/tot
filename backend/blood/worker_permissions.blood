@@ -11,7 +11,7 @@ priv fn live_worker_permissions(host: Tx, tx: Tx, target: str) -> str
         'allowedDecisions',json(coalesce((SELECT choices FROM tot_permission_choices x WHERE x.key=q.key),
             '["accept","decline","cancel"]')),
         'live',json('true'),'blocking',json('true'),'summary',q.title,'environmentId',q.environment_id,
-        'projectId',t.project_id,'threadId',q.thread_id,'runId',q.run_id,'title',t.title,'projectTitle',p.title)
+        'projectId',t.project_id,'threadId',q.thread_id,'runId',q.run_id,'title',t.title,'projectTitle',p.title),EXISTS(SELECT 1 FROM tot_action_approvals a WHERE a.key=q.key)
         FROM tot_pending_inputs q LEFT JOIN tot_delegations d USING(environment_id,thread_id)
         LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
         JOIN orchestration_v2_projection_threads t ON t.thread_id=q.thread_id
@@ -28,7 +28,8 @@ priv fn live_worker_permissions(host: Tx, tx: Tx, target: str) -> str
         let thread = column(rows,0)?
         let run = column(rows,1)?
         if pending_visible(host,tx,thread,run)? &&
-           (direct_bot_thread(thread) || worker_edit_authorized(host,tx,env,thread,run)?) {
+           (direct_bot_thread(thread) || (column(rows,3)?=="1" && chat_access_mode(host)?=="full-access") ||
+            worker_edit_authorized(host,tx,env,thread,run)?) {
             entries.push(std.json.decode<std.json.Value>(column(rows,2)?)?)
         }
     }

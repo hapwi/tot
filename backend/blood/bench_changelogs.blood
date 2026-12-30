@@ -3,7 +3,7 @@ namespace tot
 priv struct BenchDirectory { path: str, depth: u64 }
 
 fn bench_changelogs(host: Tx, workspace: str, preferred: str, include: bool) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let pattern = r#"^(change[-_ ]?logs?|history|release[-_ ]?notes)([._-][a-z0-9._-]+)?\.(md|markdown|mdown)$"#
     let .Ok(conventional) = try regex.Matcher.compile(pattern,.{}) else { fail DbError { code: 20 } }
     let root = scalar(host,"SELECT ?->>'root'",workspace,"")?

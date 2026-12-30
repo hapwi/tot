@@ -1160,6 +1160,47 @@ fn chat_updates_sse_recovers_from_silent_hang_using_read_timeout() {
 }
 
 #[test]
+fn main_chat_stream_resubscribes_on_a_missing_append_without_applying_bad_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (release, done) = mpsc::channel();
+    thread::spawn(move || {
+        // Keep the first socket open. Recovery must be triggered by the gap,
+        // not a disconnect or a read timeout.
+        let mut sockets = Vec::new();
+        for text in ["Hi", "Hi again"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() { break; }
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+            write!(stream, "event: thread\ndata: {}\n\n", json!({"type":"snapshot",
+                "replies":[{"id":"reply","text":text,"streaming":true}]})).unwrap();
+            if sockets.is_empty() {
+                write!(stream, "event: thread\ndata: {}\n\n",
+                    json!({"type":"append","id":"reply","base":8,"text":"bad suffix"})).unwrap();
+            }
+            sockets.push(stream);
+        }
+        let _ = done.recv_timeout(Duration::from_secs(5));
+    });
+    let host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {}), true).unwrap();
+    let mut messages = [serde_json::from_value(
+        json!({"role":"assistant","id":"reply","text":"Hi","streaming":true})).unwrap()];
+    let start = Instant::now();
+    loop {
+        updates.overlay(&mut messages, false);
+        assert!(!messages[0].text.contains("bad suffix"));
+        if messages[0].text == "Hi again" { break; }
+        assert!(start.elapsed() < Duration::from_secs(3), "missing base did not reopen the feed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(updates.take(host::chat_updates::MAIN), "a gap must also refresh durable history");
+    release.send(()).unwrap();
+}
+
+#[test]
 fn main_chat_stream_carries_live_reply_text_without_a_refetch() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -1169,7 +1210,7 @@ fn main_chat_stream_carries_live_reply_text_without_a_refetch() {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request = String::new();
         reader.read_line(&mut request).unwrap();
-        let _ = asked.send(request.contains("chatUpdates=1") && request.contains("live=1"));
+        let _ = asked.send(request.contains("chatUpdates=1") && request.contains("live=1") && request.contains("delta=1"));
         let mut line = String::new();
         while let Ok(n) = reader.read_line(&mut line) {
             if n <= 2 { break; }
@@ -1177,7 +1218,7 @@ fn main_chat_stream_carries_live_reply_text_without_a_refetch() {
         }
         let id = "tot-chat-message:env:m1";
         let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ready\n\n");
-        let _ = write!(stream, "event: thread\ndata: {}\n\n", json!({"type":"snapshot","threadId":"t","runs":[],"activity":[],
+        let _ = write!(stream, "event: thread\ndata: {}\n\n", json!({"type":"snapshot","threadId":"t","runs":[],"activity":[{"title":"a".repeat(140_000)}],
             "replies":[{"id":id,"runId":"r","workId":null,"text":"Launch","streaming":true,"createdAt":""}]}));
         for (base, text) in [(6, " plan: freeze"), (19, " the branch"), (30, ", then ship.")] {
             thread::sleep(Duration::from_millis(30));
@@ -1189,15 +1230,13 @@ fn main_chat_stream_carries_live_reply_text_without_a_refetch() {
     let host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
     let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {}), true).unwrap();
     assert!(asked_live.recv_timeout(Duration::from_secs(3)).unwrap(), "the main stream asks for live frames");
-    let mut live = crate::live_replies::LiveReplies::default();
     let mut messages: Vec<crate::transcript::Message> = vec![serde_json::from_value(
         json!({"role":"assistant","id":"tot-chat-message:env:m1","text":"Launch","streaming":true})).unwrap()];
     let start = Instant::now();
     while messages[0].text != "Launch plan: freeze the branch, then ship." {
         assert!(start.elapsed() < Duration::from_secs(3), "live text never arrived: {:?}", messages[0].text);
-        live.apply(updates.live_frames());
-        live.overlay(&mut messages);
+        updates.overlay(&mut messages, false);
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(messages[0].streaming && live.flowing());
+    assert!(messages[0].streaming && updates.flowing());
 }

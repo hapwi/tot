@@ -18,6 +18,7 @@ pub enum DeliveryTarget {
     Main,
     Addressed(crate::workspace_view::composer_commands::Recipient),
     Project(String),
+    ProjectThread { id: String, thread: String },
     Persona { id: String, thread: Option<String> },
 }
 
@@ -364,7 +365,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     pub fn confirm_receipt(&mut self, page: &P, id: &str) -> bool {
         let Some(entry) = self.pages.get_mut(page).and_then(|queue| {
             queue.entries.iter_mut().find(|entry| {
-                entry.id == id && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_))
+                entry.id == id && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_) | DeliveryTarget::ProjectThread { .. })
             })
         }) else { return false; };
         if entry.status == EntryStatus::Confirmed { return false; }
@@ -388,7 +389,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 match result {
                     Ok(()) => entry.status = EntryStatus::Confirmed,
                     Err(_) if entry.status == EntryStatus::Confirmed
-                        && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_)) => {}
+                        && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_) | DeliveryTarget::ProjectThread { .. }) => {}
                     Err(error) => entry.status = EntryStatus::Failed(error),
                 }
             }
@@ -435,7 +436,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             if sent_or_confirmed
                 && entry.attachments.is_empty()
                 && !matches!(entry.target, DeliveryTarget::Addressed(_))
-                && !(matches!(entry.target, DeliveryTarget::Project(_))
+                && !(matches!(entry.target, DeliveryTarget::Project(_) | DeliveryTarget::ProjectThread { .. })
                     && identified_text.contains(entry.text.as_str()))
                 && user_counts.get(entry.text.as_str()).copied().unwrap_or(0) > entry.baseline
             {
@@ -452,7 +453,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let ordered_delivery = self.ordered_delivery;
         let ordered_persona_delivery = self.ordered_persona_delivery;
         let supports_ordering = |target: &DeliveryTarget| match target {
-            DeliveryTarget::Main | DeliveryTarget::Project(_) => ordered_delivery,
+            DeliveryTarget::Main | DeliveryTarget::Project(_) | DeliveryTarget::ProjectThread { .. } => ordered_delivery,
             DeliveryTarget::Persona { .. } => ordered_persona_delivery,
             _ => false,
         };
@@ -498,6 +499,10 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                     DeliveryTarget::Persona { id, thread } => {
                         host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, crate::host::DeliveryOptions { reply: reply_id, ordered, after: after.as_deref() })
                     }
+                    DeliveryTarget::ProjectThread { id, thread } => host.send_to_thread(
+                        Some(&id), Some(&thread), &text, &req_id, &photos,
+                        crate::host::DeliveryOptions { reply: reply_id, ordered, after: after.as_deref() },
+                    ),
                     DeliveryTarget::Project(channel) => {
                         host.send_ordered(Some(&channel), &text, &req_id, &photos, crate::host::DeliveryOptions { reply: reply_id, ordered, after: after.as_deref() })
                     }

@@ -1,7 +1,7 @@
 namespace tot
 
 priv fn viewer_test_call(db: u64, route: u32, extra: str, body: str, now: i64) -> http.Response
-    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, http.Rejected } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, http.Rejected } {
     let rx = std.bytes.Bytes.new()
     let method = if route==39 { "GET" } else { "POST" }
     rx.push_str("$method /api/photo?id=fixture HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\nX-Tot-Request: 1\r\nContent-Length: ${body.len()}\r\n$extra\r\n")
@@ -13,7 +13,7 @@ priv fn viewer_test_call(db: u64, route: u32, extra: str, body: str, now: i64) -
 }
 
 test "viewer PDF grants expire and are consumed only once" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
@@ -36,7 +36,7 @@ test "viewer PDF grants expire and are consumed only once" {
 }
 
 test "viewer Office validates archives and rotates tickets before selection" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
@@ -81,7 +81,7 @@ test "viewer Office fallback recognizes only declared Office or generic extensio
 }
 
 test "viewer conversion runs only on its worker and returns a one-use PDF" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-preview",|root: str| -> () {
             let dir = std.sys.Fs.resolve(root)?
             let command = "$dir/soffice"

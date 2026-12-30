@@ -32,7 +32,7 @@ priv fn worktree_transport(root: str, url: str) -> str needs { std.sys.Process }
     ""
 }
 
-priv fn origin_command(root: str, protocol: str, args: [str]) -> Option<str>
+priv fn origin_command(root: str, protocol: str, args: [str], timeout: u64 = 8000000000) -> Option<str>
     needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let argv: Vec<str> = ["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
         "-c","submodule.recurse=false","-c","maintenance.auto=false","-c","gc.auto=0","-c","fetch.writeCommitGraph=false"]
@@ -45,7 +45,7 @@ priv fn origin_command(root: str, protocol: str, args: [str]) -> Option<str>
     provide { std.sys.Env.Fixed(fixed) } {
         let result = run_tool("/usr/bin/git",argv.view_of(),root,.None,
             [("GIT_ALLOW_PROTOCOL",protocol.clone()),("GIT_TERMINAL_PROMPT","0"),("GIT_OPTIONAL_LOCKS","0"),
-             ("GIT_NO_LAZY_FETCH","1"),("GIT_SSH_COMMAND","ssh -oBatchMode=yes -oConnectTimeout=5")],8000000000,4096)
+             ("GIT_NO_LAZY_FETCH","1"),("GIT_SSH_COMMAND","ssh -oBatchMode=yes -oConnectTimeout=5")],timeout,4096)
         if result.code!=0 || result.timed_out { return .None }
         .Some(result.out)
     }

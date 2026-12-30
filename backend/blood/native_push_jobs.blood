@@ -15,12 +15,14 @@ fn poll_push(host: Tx, tx: Tx, push: ApplePush, now: i64) needs { SQLite, std.sy
     collect_push(host,tx,now)?
     for _ in 0u64..16 {
         if std.tasks.scope_cancelled() { return }
-        let raw = claim_alert(host,now)?
+        // A previous network send may have taken seconds. Recheck grants at dispatch.
+        let dispatch_at = std.sys.Clock.wall().ns/1000000
+        let raw = claim_alert(host,dispatch_at)?
         if raw=="" { break }
         let claim = std.json.decode<std.json.Value>(raw)?
         let token = attr(claim,"token")
         let row = scalar(host,"SELECT ?->>'row'",raw,"")?
-        let code = send_apple(push,token,attr(claim,"payload"),false,true,now)
+        let code = if token=="" { 0i64 } else { send_apple(push,token,attr(claim,"payload"),false,true,dispatch_at) }
         transaction(host.db,true,|mut h: Tx| -> () { finish_alert(h,row,token,code)? })?
     }
 }
@@ -44,7 +46,7 @@ fn queue_push(host: Tx, event: std.json.Value, now: i64) needs { SQLite } fails 
     let at = member(event,"at").as_i64() ?? now
     run_sql(host,"INSERT OR IGNORE INTO push_events VALUES(?,?,?,?,?)",[id.clone(),kind.clone(),env,thread,"$at"])?
     run_sql(host,r#"INSERT OR IGNORE INTO native_push_deliveries(event_id,device_id,state,payload)
-        SELECT e.id,s.device_id,CASE WHEN s.focused_at>0 AND ?2-s.focused_at<45000 THEN 'focused' ELSE 'queued' END,
+        SELECT e.id,s.device_id,CASE WHEN s.focused_at>0 AND ?2-s.focused_at BETWEEN 0 AND 44999 THEN 'focused' ELSE 'queued' END,
           json_object('aps',json_object('alert',json_object('title','Tot','body',?3),'sound','default','thread-id',?4),
           'tot',json_set(json_remove(?5,'$.at','$.id'),'$.instanceId',(SELECT value->>'$' FROM settings WHERE key='pairing:instanceId')))
         FROM push_events e JOIN native_push_subscriptions s ON s.created_at<=e.observed_at
@@ -127,6 +129,11 @@ fn claim_alert(host: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
             WHERE s.device_id=d.device_id AND c.value->>'revokedAt' IS NULL
               AND coalesce(c.value->>'expiresAt',9223372036854775807)>CAST(?1 AS INTEGER)
               AND c.value->>'instanceId'=d.payload->>'$.tot.instanceId'
+              AND c.value->>'instanceId'=(SELECT value->>'$' FROM settings WHERE key='pairing:instanceId')
+              AND EXISTS(SELECT 1 FROM json_each(c.value,'$.scopes') WHERE value='read')
+              AND s.created_at<=(SELECT observed_at FROM push_events WHERE id=d.event_id)
+              AND NOT EXISTS(SELECT 1 FROM settings m,json_each(m.value) j
+                WHERE m.key='push-muted-kinds' AND j.value=d.payload->>'$.tot.kind')
               AND (p.categories IS NULL OR CASE d.payload->>'$.tot.kind' WHEN 'completed' THEN 'projects' WHEN 'failed' THEN 'projects'
                 WHEN 'reply' THEN 'replies' WHEN 'routine-failed' THEN 'routines' WHEN 'routine-succeeded' THEN 'routines'
                 ELSE 'attention' END IN (SELECT value FROM json_each(p.categories)))))

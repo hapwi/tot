@@ -33,7 +33,7 @@ struct BackendState: Decodable, Sendable {
     let routineRuns: [ConversationRoutineRun]
 
     private enum Key: String, CodingKey {
-        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, browserSignIns, service, agents, hapstack, routineRuns
+        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, cursor, hasOlder, preferences, work, coordinator, pendingInputs, browserSignIns, service, agents, hapstack, routineRuns
     }
 
     init(from decoder: Decoder) throws {
@@ -45,7 +45,15 @@ struct BackendState: Decodable, Sendable {
         personasRevision = try? container.decodeIfPresent(String.self, forKey: .personasRevision)
         messages = try container.decode([Lossy<ChatMessage>].self, forKey: .messages).compactMap(\.value)
         preferences = try container.decode(Preferences.self, forKey: .preferences)
-        history = try? container.decodeIfPresent(History.self, forKey: .history)
+        // Older hosts return the public paging fields directly on the state object.
+        if let nested = try? container.decode(History.self, forKey: .history) {
+            history = nested
+        } else if let hasOlder = try? container.decode(Bool.self, forKey: .hasOlder) {
+            let cursor = try? container.decode(String.self, forKey: .cursor)
+            history = History(hasOlder: hasOlder, cursor: hasOlder ? cursor : nil)
+        } else {
+            history = nil
+        }
         work = ((try? container.decodeIfPresent([Lossy<Work>].self, forKey: .work)) ?? []).compactMap(\.value)
         coordinator = try? container.decodeIfPresent(Coordinator.self, forKey: .coordinator)
         pendingInputs = ((try? container.decodeIfPresent([Lossy<PendingRequest>].self, forKey: .pendingInputs)) ?? [])

@@ -180,3 +180,25 @@ test "host and execution changes share rollback including nested session writes"
         assert first(tx,"SELECT group_concat(id) FROM runs",[],"")?=="2"
     }
 }
+
+test "startup caches clear rows without retaining obsolete layouts or triggers" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        reset_launch_table(db,"tot_cache","id INTEGER PRIMARY KEY,value TEXT")?
+        let before = first(tx,"SELECT rootpage FROM sqlite_schema WHERE name='tot_cache'",[],"")?
+        run_sql(tx,"INSERT INTO tot_cache VALUES(1,'stale')",[])?
+        reset_launch_table(db,"tot_cache","id INTEGER PRIMARY KEY,value TEXT")?
+        assert first(tx,"SELECT count(*) FROM tot_cache",[],"")?=="0"
+        assert first(tx,"SELECT rootpage FROM sqlite_schema WHERE name='tot_cache'",[],"")?==before
+        reset_launch_table(db,"tot_cache","id INTEGER PRIMARY KEY,new_value TEXT")?
+        run_sql(tx,"INSERT INTO tot_cache(id,new_value) VALUES(2,'new')",[])?
+        run_sql(tx,"CREATE TABLE touched(id INTEGER)",[])?
+        run_sql(tx,"CREATE TRIGGER unexpected AFTER DELETE ON tot_cache BEGIN INSERT INTO touched VALUES(old.id); END",[])?
+        reset_launch_table(db,"tot_cache","id INTEGER PRIMARY KEY,new_value TEXT")?
+        assert first(tx,"SELECT count(*) FROM tot_cache",[],"")?=="0"
+        assert first(tx,"SELECT count(*) FROM touched",[],"")?=="0"
+        assert first(tx,"SELECT count(*) FROM sqlite_schema WHERE name='unexpected'",[],"")?=="0"
+    }
+}

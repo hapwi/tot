@@ -1277,6 +1277,8 @@ pub struct DiscoveredServer {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConnectionView {
+    pub allowed_thread_ids: Option<Vec<String>>,
+    pub configuration_enabled: Option<bool>,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]

@@ -8,6 +8,11 @@ test "workbench pull lists stay on the registered origin and expose a bounded co
             assert checkout_git(root,["remote","add","github","git@github.com:mirror/app.git"]).is_some()
             let origin = pull_origin(root)
             assert origin.0=="source.tanstack.com" && origin.1=="team/app"
+            assert review_origin(root)==origin
+            assert checkout_git(root,["remote","set-url","origin","git@github.com:fork/app.git"]).is_some()
+            assert review_origin(root)==("github.com","mirror/app")
+            assert checkout_git(root,["config","remote.origin.gh-resolved","base"]).is_some()
+            assert review_origin(root)==("github.com","fork/app")
             let host = Tx { db: SQLite.open(":memory:") }
             defer { let _ = SQLite.close(host.db) }
             let item = LocalProject { entry: MainProject { id:"project",title:"Project" }, root }

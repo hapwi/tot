@@ -216,15 +216,16 @@ struct ChannelsDrawer: View {
         let workersOnly = query.hasPrefix("@")
         let toolsOnly = query.hasPrefix(">")
         let term = String(query.dropFirst(workersOnly || toolsOnly ? 1 : 0)).trimmingCharacters(in: .whitespaces)
+        let search = MessageQuery(term)
         let channels = workersOnly || toolsOnly ? [] : store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders)
-            .filter { term.isEmpty || $0.title.localizedStandardContains(term) }
+            .filter { term.isEmpty || search.contains($0.title) }
         let pinned = channels.filter(\.pinned)
         let others = channels.filter { !$0.pinned }
         let workers = query.isEmpty || toolsOnly ? [] : store.searchableWorkers.filter {
-            term.isEmpty || $0.title.localizedStandardContains(term) || $0.projectTitle?.localizedStandardContains(term) == true
+            term.isEmpty || search.contains($0.title) || $0.projectTitle.map(search.contains) == true
         }
         let people = query.isEmpty || workersOnly || toolsOnly ? [] : store.phonePersonas.filter {
-            $0.title.localizedStandardContains(query)
+            search.contains($0.title)
         }
         let messages = searched == query ? matches : []
         if toolsOnly {
@@ -510,12 +511,10 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
     }
 }
 
-private struct MessageMatch: Identifiable, Sendable {
-    let id: String
-    let excerpt: String
-
+private extension MessageMatch {
     nonisolated static func find(_ query: String, in rows: [ConversationRow]) -> [Self] {
         var results: [Self] = []
+        let search = MessageQuery(query)
         for row in rows.reversed() {
             guard !Task.isCancelled else { return [] }
             let messages: [ChatMessage]
@@ -525,17 +524,10 @@ private struct MessageMatch: Identifiable, Sendable {
             case .day, .workLog, .visual: continue
             }
             for message in messages.reversed() {
-                if let match = match(message.id, text: message.text, query: query) { results.append(match) }
+                if let match = search.match(message.id, text: message.text) { results.append(match) }
             }
         }
         return results
-    }
-
-    nonisolated static func match(_ id: String, text: String, query: String) -> Self? {
-        guard let range = text.localizedStandardRange(of: query) else { return nil }
-        let start = text.index(range.lowerBound, offsetBy: -32, limitedBy: text.startIndex) ?? text.startIndex
-        let snippet = text[start...].prefix(180).replacingOccurrences(of: "\n", with: " ")
-        return Self(id: id, excerpt: (start == text.startIndex ? "" : "…") + snippet)
     }
 }
 
@@ -544,31 +536,62 @@ struct ThreadMessageSearch: View {
         case main([ConversationRow])
         case thread([WorkerTranscript.Row])
     }
-    let source: Source
+    let source: () -> Source
+    let cursor: () -> MessageSearchCursor?
+    let readEarlier: @MainActor () async -> Bool
     let select: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var matches: [MessageMatch] = []
     @State private var searched = ""
+    @State private var batch: UUID?
+    @State private var notice: String?
+    @State private var nearest: String?
     @FocusState private var focused: Bool
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
-            List {
-                if query.isEmpty {
-                    Text("Search loaded messages in this conversation.").foregroundStyle(.secondary)
-                } else if searched != query {
-                    ProgressView("Searching…")
-                } else if matches.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                } else {
-                    Section("Loaded messages (\(matches.count))") {
-                        ForEach(matches) { match in
-                            Button { select(match.id) } label: {
-                                Text(verbatim: match.excerpt).lineLimit(4)
+            ScrollViewReader { proxy in
+                List {
+                    if term.isEmpty {
+                        Text("Search messages in this conversation.").foregroundStyle(.secondary)
+                    } else if searched != term {
+                        ProgressView("Searching…")
+                    } else {
+                        if batch != nil {
+                            HStack {
+                                ProgressView("Searching earlier messages…")
+                                Spacer()
+                                Button("Stop") { batch = nil }
+                            }
+                        } else if cursor() != nil {
+                            Button("Search earlier messages", systemImage: "clock.arrow.circlepath") {
+                                notice = nil
+                                batch = UUID()
+                            }
+                        }
+                        if let notice { Text(notice).foregroundStyle(.secondary) }
+                        if matches.isEmpty {
+                            if batch == nil {
+                                Text(cursor() == nil ? "No matches in this conversation." : "No matches in loaded messages.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Section("Loaded messages (\(matches.count))") {
+                                ForEach(matches) { match in
+                                    Button { select(match.id) } label: {
+                                        Text(verbatim: match.excerpt).lineLimit(4)
+                                    }
+                                    .id(match.id)
+                                }
                             }
                         }
                     }
+                }
+                .onChange(of: nearest) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
                 }
             }
             .navigationTitle("Find in conversation")
@@ -579,35 +602,67 @@ struct ThreadMessageSearch: View {
             .searchFocused($focused)
             .onAppear { focused = true }
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-            .task(id: query) {
-                let term = query
-                guard !term.isEmpty else { return }
+            .task(id: term) {
+                batch = nil
+                notice = nil
+                nearest = nil
+                let value = term
+                guard !value.isEmpty else { searched = ""; matches = []; return }
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                let search: Task<[MessageMatch], Never>
-                switch source {
-                case .main(let rows):
-                    search = Task.detached(priority: .userInitiated) { MessageMatch.find(term, in: rows) }
-                case .thread(let rows):
-                    let messages = rows.compactMap { row -> WorkerTranscript.Item? in
-                        guard case .message(let item) = row else { return nil }
-                        return item
-                    }
-                    search = Task.detached(priority: .userInitiated) {
-                        var results: [MessageMatch] = []
-                        for item in messages.reversed() {
-                            if Task.isCancelled { break }
-                            if let text = item.text, let match = MessageMatch.match(item.id, text: text, query: term) {
-                                results.append(match)
-                            }
-                        }
-                        return results
-                    }
-                }
-                let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
-                guard !Task.isCancelled, query == term else { return }
+                let result = await find(value)
+                guard !Task.isCancelled, term == value else { return }
                 matches = result
-                searched = term
+                searched = value
+            }
+            .task(id: batch) {
+                guard let id = batch else { return }
+                await searchEarlier(id: id, value: term)
             }
         }
+    }
+
+    private func searchEarlier(id: UUID, value: String) async {
+        defer { if batch == id { batch = nil } }
+        var scan = EarlierMessageSearch(matches: matches)
+        while !Task.isCancelled, batch == id, term == value {
+            switch scan.step(matches: matches, cursor: cursor()) {
+            case .end: return
+            case .found(let hit): nearest = hit; return
+            case .limit: notice = "Searched eight pages. Search again to continue."; return
+            case .stalled: notice = "Earlier messages couldn’t be loaded. Try again."; return
+            case .read: break
+            }
+            let success = await readEarlier()
+            guard !Task.isCancelled, batch == id, term == value else { return }
+            let result = await find(value)
+            guard !Task.isCancelled, batch == id, term == value else { return }
+            matches = result
+            if !success { notice = "Earlier messages couldn’t be loaded. Try again."; return }
+        }
+    }
+
+    private func find(_ value: String) async -> [MessageMatch] {
+        let search: Task<[MessageMatch], Never>
+        switch source() {
+        case .main(let rows):
+            search = Task.detached(priority: .userInitiated) { MessageMatch.find(value, in: rows) }
+        case .thread(let rows):
+            let messages = rows.compactMap { row -> WorkerTranscript.Item? in
+                guard case .message(let item) = row else { return nil }
+                return item
+            }
+            search = Task.detached(priority: .userInitiated) {
+                var results: [MessageMatch] = []
+                let query = MessageQuery(value)
+                for item in messages.reversed() {
+                    if Task.isCancelled { break }
+                    if let text = item.text, let match = query.match(item.id, text: text) {
+                        results.append(match)
+                    }
+                }
+                return results
+            }
+        }
+        return await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
     }
 }

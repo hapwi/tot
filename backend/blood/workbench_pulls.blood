@@ -3,7 +3,10 @@ namespace tot
 // Never redirect a Source project to a GitHub mirror. Only use the registered
 // checkout's origin, and explicitly name the repository on every CLI call.
 priv fn pull_origin(root: str) -> (str,str) needs { std.sys.Process } {
-    let origin = (checkout_git(root,["config","--get","remote.origin.url"]) ?? "").trim()
+    parse_pull_origin((checkout_git(root,["config","--get","remote.origin.url"]) ?? "").trim())
+}
+
+priv fn parse_pull_origin(origin: str) -> (str,str) {
     for domain in ["source.tanstack.com","github.com"] {
         for prefix in ["https://$domain/","git@$domain:","ssh://git@$domain/"] {
             let .Ok(tail) = try std.text.strip_prefix(origin,prefix) else { continue }

@@ -146,3 +146,19 @@ fn first(tx: Tx, query: str, args: [str], fallback: str) -> str needs { SQLite }
     if next_row(stmt)? { return column(stmt, 0)? }
     fallback.clone()
 }
+
+// Static host-owned cache definitions only. Drop obsolete layouts and extra
+// triggers as before. On a repeat start avoid rewriting the schema for every
+// cache, which otherwise reparses the entire persistent catalog each time.
+fn reset_launch_table(db: u64, name: str, columns: str) needs { SQLite } fails { DbError } {
+    let tx = Tx { db }
+    let ddl = "CREATE TABLE $name($columns)"
+    if first(tx,r#"SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1 AND sql=?2
+        AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE tbl_name=?1
+            AND (type='trigger' OR (type='index' AND sql IS NOT NULL AND sql!='')))"#,
+        [name.clone(),ddl.clone()],"")?=="1" {
+        run_sql(tx,"DELETE FROM $name",[])?
+    } else {
+        check_db(SQLite.exec(db,"DROP TABLE IF EXISTS $name; $ddl"))?
+    }
+}

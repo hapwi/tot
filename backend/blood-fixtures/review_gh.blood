@@ -4,9 +4,19 @@ namespace review_gh
 priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.Malformed } {
     let root = std.path.parent(std.sys.Process.self_path()?)?
     let args = std.os.args()
-    if std.sys.Process.self_path()?.ends_with("/src") && args[0]=="pr" && args[1]=="list" {
-        if args[2]!="--repo" || args[3]!="acme/demo" || !args.contains("--json") || std.json.encode(args).contains("mergedAt") { return 1 }
-        std.sys.Stdio.write_out(std.sys.Fs.read_text("$root/source-prs")?)?
+    if std.sys.Process.self_path()?.ends_with("/src") {
+        let file = ""
+        if args[0]=="pr" && args[1]=="list" {
+            if args[2]!="--repo" || args[3]!="acme/demo" || !args.contains("--json") || std.json.encode(args).contains("mergedAt") { return 1 }
+            file = "source-prs"
+        } else if args[0]=="pr" && args[1]=="view" && args[2]=="1" && args[3]=="--repo" && args[4]=="acme/demo" && args[5]=="--json" {
+            file = "source-view"
+        } else if args[0]=="api" && args.len()==2 && args[1]=="repos/acme/demo/pulls/1/diff" {
+            file = "source-patch"
+        } else if args[0]=="api" && args.len()==2 && args[1]=="repos/acme/demo/issues/1" {
+            file = "source-discussion"
+        } else { return 1 }
+        std.sys.Stdio.write_out(std.sys.Fs.read_text("$root/$file")?)?
         return 0
     }
     let input = "null"

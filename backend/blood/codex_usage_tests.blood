@@ -77,7 +77,7 @@ test "Codex turn token usage matches CodexTurnTokenUsage.ts semantics" {
 }
 
 test "Codex stream persists turnTokenUsage across complete, interrupted, disconnect and unavailable turns" {
-    provide { std.sys.Host, SQLite.Blood } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
         for scenario in ["complete", "interrupted", "disconnect", "unavailable"] {
             let db = SQLite.open(":memory:")
             assert db != 0

@@ -1,0 +1,225 @@
+namespace tot
+
+test "managed MCP servers validate local commands and enforce project overrides at grant launch and call" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let dir = std.r#test.TempDir.with_prefix("tot-managed-mcp-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        let path = "$home/fixture-mcp"
+        let _ = std.sys.Fs.copy_file_with(std.sys.Env.var("TOT_TEST_PARALLEL_PEER") ?? ".blood/parallel_peer",
+            path,std.sys.CopyOptions { mode:.Preserve })?
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        save_setting(tx,"provider-snapshots",r#"{"codex":{"driver":"codex","enabled":true,"installed":true,"status":"ready"}}"#)?
+        let now = window_now(tx)?
+        let endpoint = "http://127.0.0.1:4317"
+        let instance = "inst-1"
+        let target = McpTarget { env:"env",project:"",name:"docs" }
+        let project = McpTarget { env:"env",project:"tot-chat-project:env",name:"docs" }
+        let save = McpSave { thread:"tot-chat:s",run:"run" }
+        let config = std.json.decode<std.json.Value>("{\"command\":\"$path\",\"env\":{\"APP_MODE\":\"offline\"},\"eager\":true}")?
+        let .Ok(rows) = mcp_change(tx,mut save,target,"[]",config)? else { assert false; return }
+        mcp_commit(tx,rows,save)?
+        assert mcp_summary(rows,"env","")?.contains("offline") && !mcp_summary(rows,"env",project.project)?.contains("docs")
+        let rec = mcp_record(tx,rows,target,"")?
+        let id = scalar(tx,"SELECT ?->>'id'",rec,"")?
+        let connect = parallel_apps_req("POST","/api/app-connections/connect",176,endpoint,"",instance,"{\"id\":\"$id\"}")?
+        let view = parallel_apps_body(app_connections_http(db,db,connect,endpoint,instance,home,now)?)
+        assert view.contains("\"status\":\"connected\"") && !view.contains(path)
+        assert app_connection_tools_for_session(tx,"env","tot-chat:s","codex",now)?=="[]"
+        let grant = parallel_apps_req("POST","/api/app-connections/grant",179,endpoint,"",instance,
+            "{\"id\":\"$id\",\"environmentId\":\"env\",\"threadId\":\"tot-chat:s\",\"providerInstanceId\":\"codex\",\"allowed\":true}")?
+        assert app_connections_http(db,db,grant,endpoint,instance,home,now)?.status==200
+        let tools = app_connection_tools_for_session(tx,"env","tot-chat:s","codex",now)?
+        let exposed = scalar(tx,"SELECT ?->>'$[0].name'",tools,"")?
+        assert exposed.ends_with("_echo")
+        let apps = AppSessions {}
+        defer close_apps(move apps)
+        let current = app_saved_raw(tx)?
+        load_eager_apps(mut apps,tx,current,"env","tot-chat:s","codex",home)?
+        assert apps.local.len_linear()==1
+        let result = app_connection_call_tool(mut apps,db,"env","tot-chat:s","codex",exposed,"{}",home,now)?
+        assert result is .Ok(ok) && ok.contains("fixture result") && apps.local.len_linear()==1
+        let off = with_member(.Null,"enabled",.Bool(false))
+        let .Ok(disabled) = mcp_change(tx,mut save,project,current,off)? else { assert false; return }
+        mcp_commit(tx,disabled,save)?
+        assert mcp_summary(disabled,"env",project.project)?==r#"{"servers":{"docs":{"enabled":false}}}"#
+        assert app_connection_tools_for_session(tx,"env","tot-chat:s","codex",now)?=="[]"
+        assert app_connection_call_tool(mut apps,db,"env","tot-chat:s","codex",exposed,"{}",home,now)? is .Err(_)
+        assert app_connections_http(db,db,grant,endpoint,instance,home,now)?.status==400
+        let .Ok(restored) = mcp_change(tx,mut save,project,disabled,.Null)? else { assert false; return }
+        mcp_commit(tx,restored,save)?
+        assert app_connection_tools_for_session(tx,"env","tot-chat:s","codex",now)?==tools
+        let .Ok(shadow) = mcp_change(tx,mut save,project,restored,with_member(.Null,"url",.Str("https://tools.example/mcp")))? else { assert false; return }
+        mcp_commit(tx,shadow,save)?
+        assert mcp_summary(shadow,"env",project.project)?.contains("tools.example")
+        assert app_connection_tools_for_session(tx,"env","tot-chat:s","codex",now)?=="[]"
+        let .Ok(replaced) = mcp_change(tx,mut save,target,shadow,with_member(config,"eager",.Bool(false)))? else { assert false; return }
+        assert !replaced.contains(id) && !replaced.contains("tot-chat:s") && replaced.contains("tools.example")
+        let .Ok(removed) = mcp_change(tx,mut save,target,replaced,.Null)? else { assert false; return }
+        assert mcp_summary(removed,"env","")?==r#"{"servers":{}}"#
+    }
+}
+
+test "managed MCP headers private fields and OAuth stay bound and masked through edits" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let dir = std.r#test.TempDir.with_prefix("tot-managed-secret-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let folder = std.sys.Fs.resolve(dir.path())?
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE tot_private(id TEXT PRIMARY KEY,thread TEXT,run TEXT,title TEXT,reason TEXT,status TEXT,file TEXT,at INTEGER)",[])?
+        for key in ["header","client","elsewhere"] {
+            let file = "$folder/$key"
+            std.sys.write_text(file,"private-value-$key")?
+            run_sql(tx,"INSERT INTO tot_private VALUES(?,?,'run','test','','saved',?,?)",
+                [key.clone(),if key=="elsewhere" { "other" } else { "thread" },file,"${window_now(tx)?}"])?
+        }
+        let target = McpTarget { env:"env",project:"",name:"issues" }
+        let save = McpSave { thread:"thread",run:"run" }
+        let invalid = [
+            r#"{"command":"server","url":"https://example.test"}"#,
+            r#"{"url":"https://example.test","eager":true}"#,
+            r#"{"url":"https://127.0.0.1/"}"#,
+            r#"{"url":"https://example.test","headers":{"X-API-Key":"guess"}}"#,
+            r#"{"url":"https://example.test","headers":{"X-API-Key":{"stored":true}}}"#,
+            r#"{"url":"https://example.test","headers":{"Host":"example.test"}}"#,
+            r#"{"url":"https://example.test","headers":{"A":"a","a":"b"}}"#,
+            r#"{"url":"https://example.test","headers":{"A":"a\r\nb"}}"#,
+            r#"{"url":"https://example.test","headers":{"A":{"secretRef":"elsewhere"}}}"#,
+            r#"{"command":"server","env":{"KEY":"${TOT_HOST_RELEASE}"}}"#,
+            r#"{"command":"server","env":{"LD_PRELOAD":"library"}}"#,
+            r#"{"command":"server","env":{"KEY":"${MISSING"}}"#
+        ]
+        for input in invalid {
+            let next = std.json.decode<std.json.Value>(input)?
+            assert mcp_change(tx,mut save,target,"[]",next)? is .Err(_)
+        }
+        let remote = std.json.decode<std.json.Value>(r#"{"url":"https://tools.example/mcp",
+            "headers":{"X-Client":"desktop","X-Api-Key":{"secretRef":"header","prefix":"Key "}},
+            "oauth":{"clientId":"client-1","clientSecret":{"secretRef":"client"}}}"#)?
+        let prompt = mcp_prompt(target,remote)
+        assert prompt.contains("private values") && !prompt.contains("secretRef") && !prompt.contains("private-value")
+        let .Ok(rows) = mcp_change(tx,mut save,target,"[]",remote)? else { assert false; return }
+        assert save.consume.len()==2
+        mcp_commit(tx,rows,save)?
+        assert first(tx,"SELECT count(*) FROM tot_private",[],"")?=="1"
+        let safe = mcp_summary(rows,"env","")?
+        assert !safe.contains("private-value") && !safe.contains("secretRef") && !safe.contains("Key ")
+        assert safe.contains("desktop") && safe.contains("\"clientSecret\":{\"stored\":true}") && safe.contains("\"X-Api-Key\":{\"stored\":true}")
+        let record = mcp_record(tx,rows,target,"")?
+        assert !app_public_record(tx,record,window_now(tx)?)?.contains("private-value")
+        let .Some(headers) = mcp_headers(record,"") else { assert false; return }
+        assert headers.len()==2 && headers[1].0=="X-Api-Key" && headers[1].1=="Key private-value-header"
+        let client = scalar(tx,r#"SELECT json_set(?,'$.client',json_object('client_id','client-1'))"#,record,"")?
+        assert mcp_client_secret(client)==.Some("private-value-client")
+        let second = McpSave { thread:"thread",run:"run" }
+        let keep = std.json.decode<std.json.Value>(safe)?.get("servers")?.get("issues")?
+        let .Ok(updated) = mcp_change(tx,mut second,target,rows,keep)? else { assert false; return }
+        assert updated.contains("private-value-header") && updated.contains("private-value-client")
+        let changed = with_member(keep,"url",.Str("https://other.example/mcp"))
+        assert mcp_change(tx,mut second,target,rows,changed)? is .Err(_)
+        let switched = with_member(keep,"oauth",with_member(member(keep,"oauth"),"clientId",.Str("another")))
+        assert mcp_change(tx,mut second,target,rows,switched)? is .Err(_)
+        assert mcp_change(tx,mut second,target,rows,remote)? is .Err(_)
+        let lead = CodexStart { thread:"other",run:"run",message:"msg",binding:"other",instance:"codex",
+            model:"offline",native:"",cwd:folder,mode:"full-access",interaction:"default",effort:"",text:"request" }
+        let query = std.json.decode<std.json.Value>(r#"{"action":"check","requestId":"elsewhere"}"#)?
+        let receipt = mcp_private_request(tx,lead,query)?
+        assert receipt.contains("\"secretRef\":\"elsewhere\"") && !receipt.contains("file") && !receipt.contains("private-value")
+        lead.run="later"
+        assert mcp_private_request(tx,lead,query)?==""
+        assert mcp_private_request(tx,lead,with_member(query,"action",.Str("forget")))?==""
+        assert first(tx,"SELECT count(*) FROM tot_private",[],"")?=="1"
+        assert mcp_expand(r#"Key ${HOME}"#,true)==.Some("Key ${std.sys.Env.var("HOME") ?? ""}")
+    }
+}
+
+test "managed MCP tool updates need exact approval then read replace switch and remove with safe retries" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-mcp-tools", |dir: str| -> () { wh_case(dir,"workspace_mcp")? })?
+    }
+}
+
+priv fn mcp_workspace_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = wh_tool(mut h,"Check host","tot_mcp_servers_read",r#"{"environmentId":"foreign"}"#,false)?
+    let _ = wh_tool(mut h,"Check project","tot_mcp_servers_read",r#"{"projectId":"removed"}"#,false)?
+    let _ = wh_tool(mut h,"Check URL","tot_mcp_server_update",r#"{"name":"docs","server":{"url":"http://localhost:9000"}}"#,false)?
+    wh_idle(h)?
+    let actions = r#"{"tool":"tot_mcp_server_update","arguments":{"name":"docs","server":{"command":"never-launch"}},"then":[
+        {"tool":"tot_mcp_servers_read","arguments":{}},
+        {"tool":"tot_mcp_server_update","arguments":{"name":"docs","server":{"command":"docs-mcp","args":["--stdio"],"env":{"DOCS_TOKEN":"${DOCS_KEY}"},"eager":true},"clientRequestId":"save"}},
+        {"tool":"tot_mcp_server_update","arguments":{"name":"docs","server":{"command":"docs-mcp","args":["--stdio"],"env":{"DOCS_TOKEN":"${DOCS_KEY}"},"eager":true},"clientRequestId":"save"}},
+        {"tool":"tot_mcp_servers_read","arguments":{}},
+        {"tool":"tot_mcp_server_update","arguments":{"name":"docs","projectId":"PROJECT","server":{"enabled":false}}},
+        {"tool":"tot_mcp_servers_read","arguments":{"projectId":"PROJECT"}},
+        {"tool":"tot_mcp_server_update","arguments":{"name":"docs","server":{"url":"https://docs.example/mcp","oauth":{"clientId":"client"}}}},
+        {"tool":"tot_mcp_server_update","arguments":{"name":"docs","server":null}},
+        {"tool":"tot_mcp_servers_read","arguments":{}}
+    ]}"#.replace("\n","").replace("PROJECT",h.project)
+    std.sys.write_text("${h.root}/turns.jsonl","{\"match\":\"Configure docs.\",\"reply\":\"Done.\",\"call\":$actions}")?
+    let count = wh_events(h,"tool")?.len()
+    let _ = wh_call(h,"message",r#"{"id":"mcp-work-0000001","text":"Configure docs.","clientBrowser":"none"}"#,0)?
+    for detail in ["never-launch","docs-mcp",h.project.clone(),"docs.example","Remove"] {
+        let deadline = wh_deadline()
+        loop {
+            let pending = wh_call(h,"coordinator/status","",200)?.get("pending")?
+            if pending.len()==0 { wh_pause(deadline); continue }
+            let card = pending.at(0)?
+            assert attr(card,"kind")=="permission" && attr(card,"summary").contains(detail)
+            let answer = if detail=="never-launch" { "decline" } else { "accept" }
+            let reply = "{\"key\":\"${attr(card,"key")}\",\"decision\":\"$answer\"}"
+            let _ = wh_call(h,"coordinator/answer",reply,200)?
+            let _ = wh_call(h,"coordinator/answer",reply,409)?
+            break
+        }
+    }
+    let _ = wh_event(h,"tool",count+9)?
+    let events = wh_events(h,"tool")?
+    assert !flag(events[count],"ok")
+    for i in count+1..count+10 { assert flag(events[i],"ok") }
+    assert attr(events[count+1],"text")==r#"{"servers":{}}"#
+    assert attr(events[count+2],"text")==attr(events[count+3],"text")
+    assert attr(events[count+4],"text").contains("\"stored\":true") && !attr(events[count+4],"text").contains("DOCS_KEY")
+    assert attr(events[count+6],"text")==r#"{"servers":{"docs":{"enabled":false}}}"#
+    assert attr(events[count+7],"text").contains("docs.example")
+    assert attr(events[count+9],"text")==r#"{"servers":{}}"#
+    wh_idle(h)?
+}
+
+test "managed MCP project switches apply to existing Apps entries without exposing private launch settings" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        let .Ok(rec) = app_create_record(tx,"Manual docs","","",true,r#"["/private/executable","private-arg"]"#,"","",false)? else { assert false; return }
+        let id = scalar(tx,"SELECT ?->>'id'",rec,"")?
+        let name = "app-$id"
+        let existing = app_saved_raw(tx)?
+        let safe = mcp_summary(existing,"env","")?
+        assert mcp_name(name) && safe.contains(name) && safe.contains("Manual docs") && !safe.contains("private")
+        let scope = McpTarget { env:"env",project:"p1",name:name.clone() }
+        let save = McpSave { thread:"here",run:"run" }
+        let .Ok(updated) = mcp_change(tx,mut save,scope,existing,with_member(.Null,"enabled",.Bool(false)))? else { assert false; return }
+        let after = mcp_record(tx,updated,scope,"")?
+        assert after.contains("private-arg") && mcp_summary(updated,"env","")?==safe
+        let .Some(policy) = mcp_policy(tx,updated,after)? else { assert false; return }
+        assert !mcp_allows(policy,"env","p1") && mcp_allows(policy,"env","p2")
+        let sessions = std.json.decode<std.json.Value>(r#"[{"environmentId":"env","projectId":"p1","threadId":"hidden"},
+            {"environmentId":"env","projectId":"p2","threadId":"visible"}]"#)?
+        let view = mcp_connection_view(tx,updated,after,sessions,window_now(tx)?)?
+        assert view.contains("visible") && !view.contains("hidden") && !view.contains("private")
+        mcp_commit(tx,updated,save)?
+        let .Ok(refreshed) = app_replace_if_generation(db,rec,false)? else { assert false; return }
+        let .Some(active) = mcp_policy(tx,app_saved_raw(tx)?,refreshed)? else { assert false; return }
+        assert !mcp_allows(active,"env","p1")
+    }
+}

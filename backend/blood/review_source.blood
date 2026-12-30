@@ -4,11 +4,12 @@ namespace tot
 // projects and returns everything the queue shows, so listing never needs a
 // second read for each pull request. The table is a disposable copy.
 fn init_reviews(db: u64) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_review_pulls; DROP TABLE IF EXISTS tot_review_projects; CREATE TABLE tot_review_pulls(key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL); CREATE TABLE tot_review_projects(project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL)"))?
+    reset_launch_table(db,"tot_review_pulls","key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL")?
+    reset_launch_table(db,"tot_review_projects","project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL")?
 }
 
 priv const REVIEW_PULL: str = r#"fragment Review on PullRequest {
-  number title url state isDraft headRefName baseRefName headRefOid createdAt updatedAt mergedAt closedAt
+  number title url state isDraft headRefName baseRefName headRefOid baseRefOid createdAt updatedAt mergedAt closedAt
   additions deletions changedFiles reviewDecision mergeable mergeStateStatus autoMergeRequest { enabledAt }
   author { __typename login }
   labels(first: 1) { nodes { name color } }
@@ -24,14 +25,18 @@ priv const REVIEW_PAGE: str = r#"
     done: pullRequests(first: 20, states: [CLOSED, MERGED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...Review } }"#
 
 // The repository a checkout publishes to: gh's own choice, then its usual order.
-priv fn github_slug(root: str) -> str needs { std.sys.Process } {
+// Resolve the hosting service and the GitHub base together. In particular
+// the presence of a mirror must never override a Source origin.
+priv fn review_origin(root: str) -> (str,str) needs { std.sys.Process } {
     let raw = checkout_git(root,["config","--null","--get-regexp","^remote\\..*\\.(url|gh-resolved)$$"]) ?? ""
     let best = ""
+    let origin = ""
     let rank = 9u64
     for entry in raw.split("\0") {
         let .Ok(pair) = try std.text.split_once(entry,"\n") else { continue }
         if !pair.before.ends_with(".url") { continue }
         let name = pair.before[7..pair.before.len()-4]
+        if name=="origin" { origin = pair.after.trim() }
         let place = if raw.contains("remote.$name.gh-resolved\nbase") { 0u64 } else if name=="upstream" { 1u64 }
             else if name=="github" { 2u64 } else if name=="origin" { 3u64 } else { 4u64 }
         let url = std.text.lower(pair.after)
@@ -48,7 +53,10 @@ priv fn github_slug(root: str) -> str needs { std.sys.Process } {
         best = slug.clone()
         rank = place
     }
-    best
+    let repo = parse_pull_origin(origin)
+    if repo.0=="source.tanstack.com" { return repo }
+    if best=="" { return ("","") }
+    ("github.com",best)
 }
 
 priv fn github_name(slug: str) -> bool {
@@ -85,7 +93,7 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
           json_object('ref',json_object('projectId',?3,'host',?5,'repository',?2->>'nameWithOwner','number',d->'number'),
             'project',json_object('id',?3,'title',?4),'title',d->>'title','url',d->>'url','author',d->>'$$.author.login',
             'state',CASE d->>'status' WHEN 'draft' THEN 'open' ELSE d->>'status' END,'isDraft',json(CASE WHEN d->>'status'='draft' THEN 'true' ELSE 'false' END),
-            'headSha',nullif(v->>'headRefOid',''),'headBranch',d->>'headBranch','baseBranch',d->>'baseBranch','additions',d->'additions','deletions',d->'deletions',
+            'headSha',nullif(v->>'headRefOid',''),'baseSha',nullif(v->>'baseRefOid',''),'headBranch',d->>'headBranch','baseBranch',d->>'baseBranch','additions',d->'additions','deletions',d->'deletions',
             'changedFiles',coalesce(v->>'changedFiles',0),'createdAt',d->>'createdAt','updatedAt',d->>'updatedAt','mergedAt',d->>'mergedAt','checks',json(d->'checks'),
             'review',d->>'review','mergeState',v->>'mergeStateStatus','mergeability',CASE v->>'mergeable' WHEN 'MERGEABLE' THEN 'mergeable' WHEN 'CONFLICTING' THEN 'conflicting' ELSE 'unknown' END,
             'autoMerge',json(CASE WHEN json_type(v,'$$.autoMergeRequest')='object' THEN 'true' ELSE 'false' END),
@@ -136,11 +144,11 @@ fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
     let due: Vec<LocalProject> = Vec.new()
     let slugs: Vec<str> = Vec.new()
     for item in projects {
-        if first(host,"SELECT 1 FROM tot_review_projects WHERE project_id=? AND at>CAST(unixepoch('now','subsec')*1000 AS INTEGER)-CAST(? AS INTEGER)",
+        if age_ms>0 && first(host,"SELECT 1 FROM tot_review_projects WHERE project_id=? AND at>CAST(unixepoch('now','subsec')*1000 AS INTEGER)-CAST(? AS INTEGER) AND at<=CAST(unixepoch('now','subsec')*1000 AS INTEGER)",
             [item.entry.id.clone(),"$age_ms"],"")?=="1" { continue }
         // A Source origin owns its own PR numbers even when a GitHub mirror
         // has exactly the same owner, repository and branch names.
-        let origin = pull_origin(item.root)
+        let origin = review_origin(item.root)
         if origin.0=="source.tanstack.com" {
             let rows = source_pull_rows(host,item.root,origin.1,"all",70)?
             if pull_origin(item.root)!=origin { continue }
@@ -156,7 +164,7 @@ fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
             })?
             continue
         }
-        let slug = github_slug(item.root)
+        let slug = origin.1
         if slug=="" {
             transaction(host.db,true,|mut t: Tx| -> () { save_pulls(t,item,"{}","[]",false)? })?
             continue
@@ -200,10 +208,11 @@ fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
 // One pull request exactly as it is now, for a decision.
 fn refresh_review(host: Tx, item: LocalProject, repository: str, number: i64)
     needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
-    if pull_origin(item.root).0=="source.tanstack.com" {
+    let origin = review_origin(item.root)
+    if origin.0=="source.tanstack.com" {
         fail GitHubError { status: 400, error: "Open this pull request on Source to review it." }
     }
-    let slug = github_slug(item.root)
+    let slug = origin.1
     if std.text.lower(slug)!=std.text.lower(repository) {
         fail GitHubError { status: 400, error: "That pull request belongs to another repository. Refresh the review queue." }
     }

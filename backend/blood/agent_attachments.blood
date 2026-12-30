@@ -1,0 +1,111 @@
+namespace tot
+
+// Resolve claimed metadata server-side. Reusing a sent file is permitted
+// only within its existing target. Its original message remains intact.
+priv fn agent_file_ids(tx: Tx, c: WorkspaceCall, thread: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    let owner = upload_owner(tx,c.session,c.plan.thread)?
+    let files = member(c.args,"attachments")
+    let ids: Vec<str> = []
+    let seen: Set<str> = []
+    for i in 0..files.len() {
+        let item = files.at(i) ?? .Null
+        let id = attr(item,"id")
+        if !seen.insert(id.clone()) { return "" }
+        let source = first(tx,r#"SELECT CASE WHEN message_id IS NULL AND owner=?2 AND uploaded>unixepoch()-82800
+            THEN 'pending' WHEN thread_id=?3 AND message_id IS NOT NULL AND EXISTS(SELECT 1 FROM orchestration_v2_projection_messages m
+              WHERE m.thread_id=?3 AND m.message_id=tot_photos.message_id AND m.payload_json->>'forgottenAt' IS NULL)
+            THEN 'stored' ELSE '' END FROM tot_photos WHERE id=?1->>'id' AND meta->>'id'=id AND
+            coalesce(?1->>'name',meta->>'name')=meta->>'name' AND coalesce(?1->>'type',meta->>'type')=meta->>'type'
+            AND coalesce(?1->>'sizeBytes',meta->>'sizeBytes')=meta->>'sizeBytes'
+            AND coalesce(?1->>'mimeType',meta->>'mimeType')=meta->>'mimeType'"#,
+            [std.json.encode(item),owner.clone(),thread.clone()],"")?
+        if source=="" { return "" }
+        if source=="pending" { ids.push(id); continue }
+        let copy = std.Uuid.v4()?.text()
+        run_sql(tx,r#"INSERT INTO tot_photos(id,owner,uploaded,meta,data)
+            SELECT ?1,?2,unixepoch(),json_set(meta,'$.id',?1),data FROM tot_photos WHERE id=?3"#,
+            [copy.clone(),owner.clone(),id])?
+        ids.push(copy)
+    }
+    std.json.encode(ids)
+}
+
+priv fn project_files_message(tx: Tx, c: WorkspaceCall, thread: str, ids: str, text: str, request: str) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let bot = stored_json(tx,"project-bot-thread:$thread")?.as_str() ?? ""
+    let target = direct_target(tx,tx,c.env,bot,thread)?
+    if target.thread!=thread || bot=="" || target.error!="" || c.plan.mode!=chat_access_mode(tx)? { return "" }
+    let device = "agent:${c.plan.thread}"
+    let source = "files-${request[0..40]}"
+    let pair = first(tx,"SELECT json_array(?,?)",[bot.clone(),source.clone()],"")?
+    let message = "persona:${digest(pair)}"
+    let identity = first(tx,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,
+        NULL,json_array(),json(?5),NULL,'project-chat',?6,?7)"#,
+        [c.session.clone(),device.clone(),bot.clone(),text.clone(),ids.clone(),thread.clone(),c.plan.thread.clone()],"")?
+    let send = ProjectSend { env:c.env.clone(),bot,project:target.project.clone(),title:target.title.clone(),root:target.root.clone(),
+        source,message:message.clone(),raw:"{}",ids:ids.clone(),device,text:text.clone(),identity,
+        session:c.session.clone(),after:"",reply:"",target:thread.clone(),addressed:false,origin:"",room:"",note:"",sender:c.plan.thread.clone() }
+    let response = accept_project_message(tx,tx,send,true)?
+    if response.status!=200 && response.status!=202 { return workspace_reply(tx,response)? }
+    first(tx,r#"SELECT json_object('threadId',r.thread_id,'messageId',b.message_id,'runId',r.run_id,'status',r.status)
+        FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE b.thread_id=? AND b.message_id=?"#,[thread.clone(),message],"")?
+}
+
+priv fn deliver_agent_files(tx: Tx, c: WorkspaceCall, thread: str, record: str, key: str) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let text = attr(c.args,"message")
+    if text!="" && live_reply_text(text)!=text { return "Use visible message text." }
+    if thread!=c.plan.thread && (!workspace_evidence(tx,c)? || c.plan.mode!=chat_access_mode(tx)?) {
+        return "Quote the user's instruction to send these files to a different conversation."
+    }
+    let ids = agent_file_ids(tx,c,thread)?
+    if ids=="" { return "Select your pending uploads or files already sent in this thread." }
+    let meta = pending_photos(tx,ids,c.session,"agent:${c.plan.thread}")?
+    if meta=="" { return "The selection exceeded its limit or is no longer available." }
+    if text.trim()=="" { text=scalar(tx,"SELECT group_concat(value->>'name',', ') FROM json_each(?)",meta,"Attachments")? }
+    if thread==c.plan.thread {
+        let native = "tot-files:$key"
+        let message = "message:provider:${c.plan.driver}:native-item:${provider_component(native)}"
+        assistant_item(tx,c.plan,c.started,native,text,.Complete,"commentary",meta)?
+        claim_photos(tx,ids,thread,message)?
+        run_sql(tx,"UPDATE tot_photos SET owner='published' WHERE thread_id=? AND message_id=?",[thread.clone(),message.clone()])?
+        if c.role=="m" { sync_chat(tx,tx,std.json.decode<std.json.Value>(c.session)?)? }
+        return first(tx,"SELECT json_object('threadId',?,'messageId',?,'runId',?,'status','running','delivery','shown')",
+            [thread.clone(),message,c.plan.run.clone()],"")?
+    }
+    let mode = scalar(tx,"SELECT ?->>'runtimeMode'",record,"")?
+    if mode!=c.plan.mode && mode!="approval-required" && c.plan.mode!="full-access" &&
+       !(mode=="auto-accept-edits" && c.plan.mode=="auto") { return "This conversation has broader access." }
+    if thread.starts_with("tot-project-bot:") { return project_files_message(tx,c,thread,ids,text,key)? }
+    let provider = scalar(tx,"SELECT ?->>'providerInstanceId'",record,"")?
+    if !accepts_recordings(tx,meta,provider,scalar(tx,"SELECT ?->>'$.modelSelection.model'",record,"")?)? {
+        return "Choose a model that accepts audio or remove the recording."
+    }
+    let ask = WorkerAsk { thread:thread.clone(),run:"",action:"follow-up",active:"",parent:"",enabled:true,
+        followup:FollowupAsk { action:"follow-up",mode:"auto",message:text,request:"files-$key",selection:"",
+            sender:c.plan.thread.clone(),uploads:ids } }
+    workspace_reply(tx,worker_action(tx,tx,c.env,ask)?)?
+}
+
+priv fn send_agent_files(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let record = workspace_thread(tx,c,attr(c.args,"threadId"))?
+    if record=="" { return "" }
+    let thread = scalar(tx,"SELECT ?->>'id'",record,"")?
+    let request = attr(c.args,"clientRequestId")
+    let key = routine_digest([upload_owner(tx,c.session,c.plan.thread)?,if request=="" { c.call.clone() } else { request }])
+    let identity = routine_digest([thread.clone(),attr(c.args,"message"),std.json.encode(member(c.args,"attachments"))])
+    let saved = setting(tx,"file-delivery:$key","")?
+    if saved!="" {
+        return first(tx,"SELECT ?1->'result' WHERE ?1->>'identity'=?2",[saved,identity],"Use a new request ID for changed attachments.")?
+    }
+    run_sql(tx,"SAVEPOINT file_delivery",[])?
+    let result = deliver_agent_files(tx,c,thread,record,key)?
+    if result.starts_with("{") {
+        save_setting(tx,"file-delivery:$key",first(tx,"SELECT json_object('identity',?,'result',json(?))",[identity,result.clone()],"")?)?
+    } else { run_sql(tx,"ROLLBACK TO file_delivery",[])? }
+    run_sql(tx,"RELEASE file_delivery",[])?
+    result
+}

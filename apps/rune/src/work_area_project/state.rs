@@ -28,6 +28,7 @@ const PULL_RETRY: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
+mod review;
 
 /// The detail view's sections, as GitHub names them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +99,7 @@ pub struct PullRequestState {
     pub(super) origin_chat: Option<crate::Page>,
     pub number: u64,
     pub(super) repository: Option<String>,
+    pub(super) source: bool,
     pub detail: Option<PullRequestDetail>,
     pub loading: bool,
     pub error: Option<String>,
@@ -107,7 +109,7 @@ pub struct PullRequestState {
     pub file: Option<String>,
     pub(super) viewed: std::collections::HashSet<String>,
     pub(super) hide_viewed: bool,
-    /// Per-file patches for `head_sha`, split from GitHub's unified diff.
+    /// Per-file patches for the current base and head revisions.
     patches: Option<(String, PatchSet)>,
     pub patch_loading: bool,
     pub patch_error: Option<String>,
@@ -115,6 +117,7 @@ pub struct PullRequestState {
     pub(super) diff_view: DiffView,
     pub(super) diff_page: usize,
     pub comment: TextEdit,
+    pub(crate) review: review::DraftReview,
     /// The action in flight (`comment`, `merge`, …); every action waits for it.
     pub busy: Option<&'static str>,
     pub action_error: Option<String>,
@@ -135,11 +138,30 @@ pub(super) enum DiffView {
 }
 
 impl PullRequestState {
+    /// Keep navigation only. A closed tab must never retain a response, a
+    /// confirmation or an action that could run when the user opens it again.
+    pub(crate) fn location(self) -> Self {
+        Self {
+            source: self.source, repository: self.repository, origin_chat: self.origin_chat,
+            tab: self.tab, file: self.file, wrap_diff: self.wrap_diff,
+            ..Self::new(self.number)
+        }
+    }
+
+    pub(crate) fn same_pull(&self, other: &Self) -> bool {
+        self.source == other.source && self.number == other.number && self.repository == other.repository
+    }
+
+    fn forge(&self) -> &'static str {
+        if self.source { "source.tanstack.com" } else { "github.com" }
+    }
+
     fn new(number: u64) -> Self {
         Self {
             number,
             origin_chat: None,
             repository: None,
+            source: false,
             detail: None,
             loading: false,
             error: None,
@@ -155,6 +177,7 @@ impl PullRequestState {
             diff_view: DiffView::Review,
             diff_page: 0,
             comment: TextEdit::new(""),
+            review: Default::default(),
             busy: None,
             action_error: None,
             notice: None,
@@ -198,7 +221,7 @@ struct DetailJobs {
     pulls: Latest<(String, Result<PullRequestList, WorkAreaReadError>)>,
     pulls_search: Latest<(String, Result<PullRequestList, WorkAreaReadError>)>,
     pull: Latest<(u64, Result<PullRequestDetail, WorkAreaReadError>)>,
-    patch: Latest<(u64, String, Result<PatchSet, String>)>,
+    patch: Latest<(u64, String, String, Result<PatchSet, String>)>,
     action: Latest<(u64, &'static str, Result<PullRequestDetail, String>)>,
 }
 
@@ -288,13 +311,13 @@ impl WorkAreaState {
     }
 
     /// Keep PRs separate from the project's files and from drafts on other PRs.
-    pub(crate) fn show_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64, crate::Page)>) {
-        let target = link.as_ref().map(|(repo, number, _)| (*repo, *number));
+    pub(crate) fn show_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, &str, u64, crate::Page)>) {
+        let target = link.as_ref().map(|(host, repo, number, _)| (*host == "source.tanstack.com", *repo, *number));
         let existing = self.tabs.iter().position(|tab| {
             let WorkTabKind::Project(p) = &tab.kind else { return false };
             p.pulls_only && p.project_id == project_id && match (&p.extra.pull, target) {
                 (None, None) => true,
-                (Some(pull), Some((repo, number))) => pull.number == number
+                (Some(pull), Some((source, repo, number))) => pull.source == source && pull.number == number
                     && pull.repository.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(repo)),
                 _ => false,
             }
@@ -303,8 +326,9 @@ impl WorkAreaState {
             let mut project = ProjectTab::new(project_id.to_owned(), title.to_owned());
             project.view = ProjectSubView::PullRequests;
             project.pulls_only = true;
-            if let Some((repo, number)) = target {
+            if let Some((source, repo, number)) = target {
                 let mut pull = PullRequestState::new(number);
+                pull.source = source;
                 pull.repository = Some(repo.to_owned());
                 project.extra.pull = Some(pull);
             }
@@ -318,7 +342,7 @@ impl WorkAreaState {
             self.tabs.len() - 1
         });
         // A reused detail tab should return to the most recent conversation that opened it.
-        if let Some((_, _, page)) = link
+        if let Some((_, _, _, page)) = link
             && let WorkTabKind::Project(project) = &mut self.tabs[index].kind
             && let Some(pull) = project.extra.pull.as_mut()
         {
@@ -583,6 +607,7 @@ impl WorkAreaState {
         extra.jobs.pull.cancel();
         extra.jobs.patch.cancel();
         let mut pull = PullRequestState::new(number);
+        pull.source = extra.pulls.shown().is_some_and(|list| list.source_detail);
         pull.repository = extra.pulls.shown().map(|list| list.repository.clone()).filter(|r| !r.is_empty());
         extra.pull = Some(pull);
         self.load_pull_request(tab_id);
@@ -617,23 +642,32 @@ impl WorkAreaState {
         pull.loading = true;
         let number = pull.number;
         let repository = pull.repository.clone();
+        let forge = pull.forge();
+        let source = pull.source;
         extra
             .jobs
             .pull
             .request((number, project_id), move |(n, pid)| {
                 let result = client.read_pull_requests::<PullRequestDetail>(
                     "/api/workbench/github/pull-request",
-                    &[("projectId", &pid), ("number", &pr_number(n))],
+                    &[("projectId", &pid), ("number", &pr_number(n)),
+                      ("forge", forge), ("repository", repository.as_deref().unwrap_or_default())],
                 );
                 // The host resolves a project checkout, not the repository in the link.
-                let result = result.and_then(|detail| {
+                let result = result.and_then(|mut detail| {
                     if detail.summary.number != n || repository.as_ref().is_some_and(|repo|
                         !repo.eq_ignore_ascii_case(&detail.repository))
+                        || source != crate::workspace_view::pull_request_links::source_link(
+                            &detail.summary.url, &detail.repository, n)
                     {
                         return Err(WorkAreaReadError {
-                            message: "This pull request doesn’t match the project repository. Check the project or open the original link on GitHub.".into(),
+                            message: "This pull request doesn’t match the project repository. Check the project or open the original link.".into(),
                             transient: false,
                         });
+                    }
+                    if source {
+                        detail.can_write = false;
+                        detail.merge_methods.clear();
                     }
                     Ok(detail)
                 });
@@ -648,7 +682,7 @@ impl WorkAreaState {
         }
     }
 
-    /// Opens one changed file full height, loading GitHub's diff for the head on screen once.
+    /// Opens one changed file full height, loading the diff once per revision.
     pub fn open_pull_request_file(&mut self, tab_id: u64, path: Option<String>) {
         let Some(project_id) = self.project_id(tab_id) else {
             return;
@@ -665,13 +699,14 @@ impl WorkAreaState {
             pull.diff_page = 0;
             pull.file = path;
         }
-        let Some(head) = pull.detail.as_ref().map(|d| d.head_sha.clone()) else {
-            return;
-        };
-        let current = pull.patches.as_ref().is_some_and(|(h, _)| *h == head);
-        if pull.file.is_none() || current || pull.patch_loading {
+        let Some(detail) = pull.detail.as_ref() else { return };
+        if pull.file.is_none() || pull.current_patches().is_some() || pull.patch_loading {
             return;
         }
+        let head = detail.head_sha.clone();
+        let base = detail.base_sha.clone();
+        let repository = detail.repository.clone();
+        let forge = pull.forge();
         pull.patch_loading = true;
         pull.patch_error = None;
         let number = pull.number;
@@ -685,9 +720,12 @@ impl WorkAreaState {
                         ("projectId", &pid),
                         ("number", &pr_number(n)),
                         ("head", &head),
+                        ("base", &base),
+                        ("repository", &repository),
+                        ("forge", forge),
                     ],
                 ).map(|response| PatchSet::new(response.patch));
-                (n, head, result)
+                (n, head, base, result)
             });
     }
 
@@ -718,14 +756,13 @@ impl WorkAreaState {
         let Some(project_id) = self.project_id(tab_id) else {
             return;
         };
-        let client = self.client().clone();
         let Some(extra) = self.extra_mut(tab_id) else {
             return;
         };
         let Some(pull) = extra.pull.as_mut() else {
             return;
         };
-        if pull.busy.is_some() || pull.error.is_some() || !pull.detail.as_ref().is_some_and(|detail| detail.can_write) {
+        if pull.source || pull.busy.is_some() || pull.error.is_some() || !pull.detail.as_ref().is_some_and(|detail| detail.can_write) {
             return;
         }
         if let PullRequestAction::Merge { method, head_sha } = &action
@@ -748,7 +785,17 @@ impl WorkAreaState {
         };
         body["projectId"] = project_id.into();
         body["number"] = pull.number.into();
-        let name = action.name();
+        if let Some(repo) = &pull.repository {
+            body["repository"] = repo.as_str().into();
+            body["forge"] = pull.forge().into();
+        }
+        self.send_pull_action(tab_id, action.name(), body);
+    }
+
+    fn send_pull_action(&mut self, tab_id: u64, name: &'static str, body: serde_json::Value) {
+        let client = self.client().clone();
+        let Some(extra) = self.extra_mut(tab_id) else { return };
+        let Some(pull) = extra.pull.as_mut() else { return };
         pull.busy = Some(name);
         pull.action_error = None;
         pull.notice = None;
@@ -877,14 +924,14 @@ impl WorkAreaState {
                 }
                 changed = true;
             }
-            if let Some((number, head, result)) = patch
+            if let Some((number, head, base, result)) = patch
                 && pull.number == number
             {
                 pull.patch_loading = false;
                 if pull
                     .detail
                     .as_ref()
-                    .is_some_and(|detail| detail.head_sha == head)
+                    .is_some_and(|detail| !refreshed && detail.head_sha == head && detail.base_sha == base)
                 {
                     match result {
                         Ok(response) => {
@@ -906,6 +953,7 @@ impl WorkAreaState {
                 match result {
                     Ok(detail) => {
                         pull.notice = Some(action_notice(name, &detail));
+                        if name == "inline-review" { pull.review = Default::default(); }
                         if matches!(name, "comment" | "approve" | "request-changes") {
                             pull.comment = TextEdit::new("");
                         }
@@ -956,13 +1004,15 @@ impl WorkAreaState {
 fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool {
     let head_changed = pull.detail.as_ref().is_none_or(|old| old.head_sha != detail.head_sha);
     let diff_changed = head_changed || pull.detail.as_ref().is_some_and(|old|
-        old.summary.base_branch != detail.summary.base_branch || old.files != detail.files);
+        old.base_sha != detail.base_sha || old.summary.base_branch != detail.summary.base_branch || old.files != detail.files);
     if diff_changed || detail.head_sha.is_empty() {
         pull.viewed.clear();
         pull.hide_viewed = false;
     }
     if diff_changed {
         pull.patches = None;
+        pull.review.confirming = false;
+        pull.patch_loading = false;
         pull.confirming_merge = false;
         pull.patch_error = None;
         pull.diff_view = DiffView::Review;
@@ -983,6 +1033,7 @@ fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool
 fn action_notice(name: &str, detail: &PullRequestDetail) -> String {
     match name {
         "comment" => "Comment posted.".into(),
+        "inline-review" => "Line comments posted.".into(),
         "approve" => "Approved these changes.".into(),
         "request-changes" => "Requested changes.".into(),
         "merge" if detail.summary.status == "merged" => "Merged.".into(),

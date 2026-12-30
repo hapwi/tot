@@ -27,7 +27,7 @@ fn terminals(mut p: Peer, access: str) needs { std.sys.Host } fails { std.sys.Io
         let project = target.get("projectId")?
         let thread = target.get("threadId")?
         let select = put(empty,"projectId",project)
-        let args = put(parse(r#"{"name":"Project job","command":"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf project-running; exec sleep 30"}"#)?,"projectId",project)
+        let args = put(parse(r#"{"name":"Project job","command":"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf project-running; read -r reply; echo received-$reply; exec sleep 30"}"#)?,"projectId",project)
         let _ = terminal(mut p,4,"start",put(args,"threadId",thread),false)?
         if access == "project-terminal-denied" {
             let _ = terminal(mut p,5,"start",args,false)?
@@ -78,7 +78,7 @@ fn terminals(mut p: Peer, access: str) needs { std.sys.Host } fails { std.sys.Io
     }
     assert eq(terminal(mut p,5,"start",args,true)?,receipt)
     let _ = terminal(mut p,5,"start",parse(r#"{"name":"Test job","command":"exit 2"}"#)?,false)?
-    let command = r#"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf '\033[31mstreaming\033[0m'; exec sleep 30"#
+    let command = r#"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf '\033[31mstreaming\033[0m'; read -r reply; echo received-$reply; exec sleep 30"#
     assert attr(terminal(mut p,7,"restart",put(key,"command",.Str(command.clone())),true)?,"status") == "restarted"
     assert terminal(mut p,8,"start",args,true)?.get("reused")? == .Bool(true)
     let old = pid("terminal-pid")?

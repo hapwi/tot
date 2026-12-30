@@ -158,6 +158,7 @@ pub struct Attachment {
     pub url: Option<String>,
     pub preview_photo_id: Option<String>,
     pub image_dimensions: Option<ImageDimensions>,
+    pub html_render: Option<HtmlVisual>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -166,7 +167,28 @@ pub struct ImageDimensions {
     pub height: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlVisual {
+    pub attachment_id: String,
+    pub title: String,
+    pub height: u32,
+    #[serde(default)]
+    pub heights: Vec<[u32; 2]>,
+}
+
+impl HtmlVisual {
+    pub(crate) fn height_at(&self, width: f32) -> f32 {
+        self.heights.iter().filter(|[w, h]| *w > 0 && *h > 0)
+            .min_by_key(|[w, _]| w.abs_diff(width as u32)).map_or(self.height, |[_, h]| *h)
+            .clamp(80, 2000) as f32
+    }
+}
+
 impl Attachment {
+    pub(crate) fn visual(&self) -> Option<&HtmlVisual> {
+        self.html_render.as_ref().filter(|v| v.attachment_id == self.id && self.mime_type == "image/png")
+    }
     pub fn is_image(&self) -> bool {
         self.kind == "image" || (self.kind.is_empty() && self.mime_type.starts_with("image/"))
     }

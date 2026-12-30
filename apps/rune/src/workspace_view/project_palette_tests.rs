@@ -38,6 +38,18 @@ fn focused(rt: &Runtime<State>, key: &str) -> bool {
 }
 
 #[test]
+fn palette_matches_typographic_quotes_without_changing_the_original_title() {
+    let mut s = fixture();
+    let name = "İpek’s “Studio”";
+    s.catalog.project_bots[1].name = name.into();
+    s.palette.query = TextEdit::new("i\u{307}pek's \"studio\"");
+    let rows = results(&s);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, name);
+    assert_eq!(rows[0].key, "project-palette/studio");
+}
+
+#[test]
 fn workspace_navigation_keeps_chats_projects_and_personas_available() {
     for width in [1280., 390.] {
         let mut rt = runtime((width, 760.));

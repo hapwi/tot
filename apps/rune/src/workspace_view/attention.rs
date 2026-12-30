@@ -143,6 +143,7 @@ fn item(s: &State, work: &UnfinishedWork, c: &Colors) -> El {
 
 pub(super) fn section(s: &State, items: &[UnfinishedWork], c: &Colors) -> El {
     let mut section = col().key("unfinished-work").w_full().max_w(720.).gap(16.);
+    let plan = s.attention.plan(&s.catalog);
     for (category, name) in [
         (AttentionCategory::Blocked, "Blocked"),
         (AttentionCategory::Held, "On hold"),
@@ -154,6 +155,8 @@ pub(super) fn section(s: &State, items: &[UnfinishedWork], c: &Colors) -> El {
             "On hold" | "Asks before starting" => AttentionCategory::Held,
             _ => AttentionCategory::Blocked,
         }) == category) {
+            if let Some(step) = work.id.strip_prefix("ordered:")
+                && plan.is_some_and(|p| p.items.iter().any(|i| i.id == step)) { continue; }
             let id = work.project_id.as_deref();
             if let Some((_, children)) = groups.iter_mut().find(|(project, _)| *project == id) {
                 children.push(work);
@@ -193,6 +196,129 @@ pub(super) fn section(s: &State, items: &[UnfinishedWork], c: &Colors) -> El {
             block = block.child(group);
         }
         section = section.child(block);
+    }
+    section
+}
+
+fn step_label(state: &str) -> &'static str {
+    match state {
+        "done" => "Verified",
+        "cancelled" => "Cancelled",
+        "paused" => "On hold",
+        "approval" => "Needs your go-ahead",
+        "review" => "Review result",
+        "blocked" => "Blocked",
+        "waiting" => "Waiting",
+        "running" => "Working",
+        "ready" => "Ready",
+        "shipment" => "Awaiting shipment",
+        "stopped" => "Stopped",
+        "incomplete" => "Handoff incomplete",
+        _ => "On hold",
+    }
+}
+
+fn plan_action(key: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match key {
+        "plan-pause" => ("plan-pause", "Pause", "Hold this step before it starts. Other independent work can continue."),
+        "plan-resume" => ("plan-resume", "Resume", "Restore this step’s previous approval and dependency requirements."),
+        "plan-continue" => ("plan-continue", "Continue", "Let Tot start this step when its prerequisites are verified."),
+        "plan-retry" => ("plan-retry", "Retry step", "Retry this step with the previous attempt as context. Check any partial work before continuing."),
+        "plan-cancel" => ("plan-cancel", "Cancel step", "Cancel this queued step. Explicit dependents will keep waiting."),
+        "plan-accept" => ("plan-accept", "Accept result", "Confirm you reviewed the worker result against the criteria. Dependent work can start."),
+        _ => return None,
+    })
+}
+
+pub(super) fn plan(s: &State, plan: &crate::host::WorkPlan, c: &Colors) -> El {
+    let done = plan.items.iter().filter(|i| i.state == "done").count();
+    let title = format!("Work plan · {done} of {} verified", plan.items.len());
+    let expanded = s.attention.plan_expanded;
+    let heading = row().key("work-plan-toggle").w_full().items_center().min_h(34.).gap(6.)
+        .child(glyph(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 14., c.secondary))
+        .child(label(&title, SECTION, c.text)).role("button").label(&title).expanded(expanded)
+        .cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .on_press(|s: &mut State| {
+            s.attention.plan_expanded = !s.attention.plan_expanded;
+            s.attention.step = None;
+            s.attention.step_action = None;
+        });
+    let mut section = col().key("work-plan").w_full().max_w(720.).gap(6.).child(heading);
+    if !expanded { return section }
+    for item in &plan.items {
+        let status = step_label(&item.state);
+        let highlight = matches!(item.state.as_str(), "approval" | "blocked" | "incomplete");
+        let mut heading = row().w_full().items_center().gap(6.).min_h(28.)
+            .child(label(&item.title, LABEL, c.text).min_w(0.).grow(1.).wrap())
+            .child(label(status, META, if highlight { c.waiting } else { c.secondary }));
+        let detail = s.attention.step.as_ref().filter(|d| s.can_operate && s.can_chat
+            && d.id == item.id && d.revision == plan.revision);
+        if s.can_operate && s.can_chat && s.attention.acting.is_none() {
+            let id = item.id.clone();
+            let revision = plan.revision.clone();
+            let open = detail.is_some();
+            heading = heading.child(action(s, c, format!("plan/inspect/{id}"), if open { "Close" } else { "Details" },
+                format!("Step details for {}", item.title), false, move |s, _| {
+                    if open {
+                        s.attention.step = None;
+                        s.attention.step_action = None;
+                    } else { in_flight::manage(s, "plan-inspect", &id, &revision); }
+                }));
+        } else if s.attention.acting.as_ref().is_some_and(|(id, _)| id == &item.id) {
+            heading = heading.child(label("Checking…", META, c.secondary));
+        }
+        let mut card = col().key(format!("step/{}", item.id)).w_full().padding(10.).gap(6.)
+            .fill(c.well).radius(10.).continuous_corners().child(heading);
+        let mut info = Vec::new();
+        if item.attempt > 1 { info.push(format!("Attempt {}", item.attempt)); }
+        let waiting = !item.waiting_for.is_empty();
+        let links = if waiting { &item.waiting_for } else { &item.dependencies };
+        if !links.is_empty() {
+            let names = links.iter().map(|id| plan.items.iter().find(|i| i.id == *id)
+                .map_or(id.as_str(), |i| i.title.as_str())).collect::<Vec<_>>().join(", ");
+            info.push(format!("{} {names}", if waiting { "Waiting for" } else { "After" }));
+        }
+        if !info.is_empty() { card = card.child(label(&info.join(" · "), META, c.secondary).w_full().wrap()); }
+        for worker in &item.workers {
+            if let Some(bot) = s.catalog.project_bots.iter().find(|b| b.project_id.as_ref() == Some(&worker.project_id)) {
+                let page = Page::Worker { project: bot.id.clone(), thread: worker.thread_id.clone() };
+                let state = worker.verdict.as_deref().unwrap_or(&worker.status);
+                let title = format!("{} · {state}", bot.name);
+                card = card.child(action(s, c, format!("plan/worker/{}/{}", item.id, worker.thread_id), &title,
+                    format!("Open {} worker", bot.name), false, move |s, _| s.open(page.clone())));
+            }
+            if let Some(reason) = worker.reason.as_deref() {
+                card = card.child(label(reason, META, c.secondary).w_full().wrap_anywhere());
+            }
+        }
+        if let Some(detail) = detail {
+            if !detail.projects.is_empty() {
+                card = card.child(label(&detail.projects.join(", "), SECTION, c.text).w_full().wrap());
+            }
+            card = card.child(label(&detail.request, META, c.text).w_full().wrap_anywhere())
+                .child(label("Finish criteria", SECTION, c.secondary))
+                .child(label(&detail.criteria, META, c.text).w_full().wrap_anywhere());
+            let mut buttons = row().w_full().items_center().flex_wrap().gap(5.);
+            if let Some((key, id, revision)) = &s.attention.step_action
+                && id == &item.id && revision == &plan.revision
+                && let Some((command, name, warning)) = plan_action(key) {
+                card = card.child(label(warning, META, c.waiting).w_full().wrap());
+                let (id, revision) = (id.clone(), revision.clone());
+                buttons = buttons.child(action(s, c, format!("plan/confirm/{id}"), name, format!("Confirm {name}"), true,
+                    move |s, _| in_flight::manage(s, command, &id, &revision)))
+                    .child(action(s, c, "plan/back".into(), "Back", "Back".into(), false,
+                        |s, _| s.attention.step_action = None));
+            } else {
+                for key in &item.actions {
+                    let Some((command, name, _)) = plan_action(key) else { continue };
+                    let (id, revision) = (item.id.clone(), plan.revision.clone());
+                    buttons = buttons.child(action(s, c, format!("plan/{command}/{id}"), name, format!("{name} {}", item.title),
+                        false, move |s, _| s.attention.step_action = Some((command, id.clone(), revision.clone()))));
+                }
+            }
+            if !item.actions.is_empty() { card = card.child(buttons); }
+        }
+        section = section.child(card);
     }
     section
 }

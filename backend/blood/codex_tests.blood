@@ -23,7 +23,7 @@ test "pending text bounds the next provider read without changing the startup or
 }
 
 test "Codex recorded steer interrupts only the previous answer even when the RPC reply is missing" {
-    provide { std.sys.Host, SQLite.Blood } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
         for scenario in ["steer-ack","steer-recorded"] {
             let db=SQLite.open(":memory:")
             defer { let _=SQLite.close(db) }
@@ -62,7 +62,7 @@ test "Codex recorded steer interrupts only the previous answer even when the RPC
 }
 
 test "Codex transport matches native identities and preserves interleaved notifications" {
-    provide { std.sys.Host, SQLite.Blood } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
         for scenario in ["new","resume","wrong"] {
             let db = SQLite.open(":memory:")
             assert db != 0

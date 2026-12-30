@@ -39,7 +39,13 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
           AND q.payload_json->>'sourcePlanRef' IS NULL AND q.payload_json->>'workspacePreparation' IS NULL
           AND q.payload_json->>'steerWhenReady' IS NULL AND m.message_id=q.payload_json->>'userMessageId'
           AND m.role='user' AND m.payload_json->>'createdBy'='user' AND json_array_length(m.payload_json,'$.attachments')=0
-          AND m.context_ok AND m.payload_json->>'notification' IS NULL
+          AND (m.context_ok OR (?1 GLOB 'tot-project-bot:*' AND json_array_length(m.payload_json,'$.context.records')=0
+            AND EXISTS(SELECT 1 FROM tot_project_chat b JOIN tot_project_grants g USING(thread_id,message_id)
+              JOIN tot_project_grants a ON a.thread_id=g.thread_id AND a.message_id=u.message_id
+              WHERE b.thread_id=?1 AND b.run_id=q.run_id AND b.message_id=m.message_id AND b.project_id=t.project_id
+                AND g.session_id=a.session_id AND g.epoch=a.epoch AND a.mode=g.mode AND g.mode=t.runtime_mode
+                AND NOT EXISTS(SELECT 1 FROM tot_project_handoffs h WHERE h.lead_run=q.run_id))))
+          AND m.payload_json->>'notification' IS NULL
           AND m.payload_json->>'delegatedCompletion' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
           AND m.payload_json->>'senderThreadId' IS NULL AND length(trim(m.payload_json->>'text'))>0
           AND trim(m.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'

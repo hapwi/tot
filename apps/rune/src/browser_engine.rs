@@ -46,6 +46,7 @@ pub(crate) fn chromium_requested() -> bool {
 }
 
 pub(crate) type TabId = u64;
+pub(crate) const RECORD_CAPTURE: u64 = 1 << 62;
 
 pub(crate) struct DeviceCommandGuard {
     pub session: Arc<AtomicBool>,
@@ -167,6 +168,7 @@ pub(crate) enum Cmd {
 pub(crate) enum Shortcut {
     Address,
     NewTab,
+    ReopenTab,
     CloseTab,
     Reload,
     HardReload,
@@ -876,6 +878,7 @@ mod imp {
         let primary = ctrl && !alt;
         Some(match () {
             _ if primary && (v == k::l || v == k::L) => Shortcut::Address,
+            _ if primary && shift && (v == k::t || v == k::T) => Shortcut::ReopenTab,
             _ if primary && (v == k::t || v == k::T) => Shortcut::NewTab,
             _ if primary && (v == k::w || v == k::W) => Shortcut::CloseTab,
             _ if shift && ((primary && (v == k::r || v == k::R)) || v == k::F5) => Shortcut::HardReload,
@@ -1667,6 +1670,7 @@ mod imp {
                         let shift = mods.contains(Mods::Shift);
                         if let Some(shortcut) = input.charactersIgnoringModifiers().and_then(|chars| {
                             match (chars.to_string().to_ascii_lowercase().as_str(), shift) {
+                                ("t", true) => Some(Shortcut::ReopenTab),
                                 ("m", false) => Some(Shortcut::MiniChat),
                                 ("k", false) => Some(Shortcut::ProjectPalette),
                                 ("s", true) => Some(Shortcut::AttachScreenshot(Some(id))),

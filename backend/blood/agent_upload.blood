@@ -1,0 +1,91 @@
+namespace tot
+
+priv fn upload_owner(tx: Tx, session: str, thread: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','agent:'||?2)",
+        [session.clone(),thread.clone()],"")?
+}
+
+priv fn prepare_agent_upload(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    let meta = member(c.args,"upload")
+    let name = attr(meta,"name")
+    let mime = attr(meta,"mimeType")
+    let size = member(meta,"sizeBytes").as_i64() ?? 0i64
+    let image = mime.starts_with("image/")
+    let kind = if image { "image" } else { "file" }
+    if !upload_mime(mime) || !thread_label(name,255) || name!=name.trim() || name=="." || name==".." ||
+       name.contains("/") || name.contains("\\") || (attr(meta,"type")!="" && attr(meta,"type")!=kind) {
+        return "Choose a filename without directory components and a matching media type."
+    }
+    if size<=0 || size>52428800 || image && (size>10485760 ||
+       !(mime=="image/png" || mime=="image/jpeg" || mime=="image/gif" || mime=="image/webp")) {
+        return "Choose a PNG, JPEG, GIF or WebP image up to 10 MiB, or a file up to 50 MiB."
+    }
+    let endpoint = first(tx,"SELECT endpoint FROM tot_window_runtime",[],"")?
+    if !endpoint.starts_with("http://127.0.0.1:") { return "The local upload endpoint is unavailable." }
+    let owner = upload_owner(tx,c.session,c.plan.thread)?
+    let now = window_now(tx)?
+    run_sql(tx,"DELETE FROM tot_upload_tickets WHERE expires<=?",["$now"])?
+    run_sql(tx,"DELETE FROM tot_photos WHERE message_id IS NULL AND uploaded<=unixepoch()-82800",[])?
+    if first(tx,r#"SELECT 1 WHERE (SELECT count(*) FROM tot_upload_tickets WHERE owner=?1)>=24
+        OR (SELECT count(*) FROM tot_photos WHERE owner=?1 AND message_id IS NULL)>=24
+        OR (SELECT coalesce(sum(meta->>'sizeBytes'),0) FROM tot_photos WHERE owner=?1 AND message_id IS NULL)
+         + (SELECT coalesce(sum(meta->>'sizeBytes'),0) FROM tot_upload_tickets WHERE owner=?1)+?2>419430400"#,
+        [owner.clone(),"$size"],"")?=="1" { return "Send or discard pending files before preparing another upload." }
+    let token = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let id = std.Uuid.v4()?.text()
+    let expires = now+900000
+    let stored = first(tx,"SELECT json_object('id',?,'type',?,'name',?,'mimeType',?,'sizeBytes',CAST(? AS INTEGER))",
+        [id.clone(),kind,name,mime,"$size"],"")?
+    run_sql(tx,"INSERT INTO tot_upload_tickets VALUES(?,?,?,?,?,?)",[id.clone(),digest(token),owner,c.plan.run.clone(),stored,"$expires"])?
+    let relative = "/api/attachments/upload/$token"
+    first(tx,"SELECT json_object('attachmentId',?,'relativeUrl',?,'uploadUrl',?,'expiresAt',CAST(? AS INTEGER))",
+        [id,relative.clone(),"$endpoint$relative","$expires"],"")?
+}
+
+// The loopback URL is a short-lived, write-only capability. Never accept a
+// thread, file name, size or media type from the POST. A failed length or
+// format check leaves the ticket usable; a successful write consumes it.
+fn accept_agent_upload(db: u64, req: http.Request) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let token = req.param(0u64) ?? ""
+    if token.len()!=64 { return http.Response.status(404) }
+    let bytes = req.body_bytes()
+    transaction(db,true,|mut tx: Tx| -> http.Response {
+        let session = chat_owner(tx,tx)?
+        if session=="" { return http.Response.status(403) }
+        let raw = first(tx,r#"SELECT json_object('meta',json(u.meta),'owner',u.owner,'run',u.run_id)
+            FROM tot_upload_tickets u JOIN orchestration_v2_projection_runs r ON r.run_id=u.run_id
+            JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+            WHERE token_hash=?1 AND expires>?2+0 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+              AND u.owner=json_array(?3->>'id',?3->>'epoch',?3->>'environmentId','agent:'||r.thread_id)
+              AND r.status NOT IN ('failed','cancelled','interrupted','rolled_back')"#,
+            [digest(token),"${window_now(tx)?}",session],"")?
+        if raw=="" { return http.Response.status(404) }
+        let ticket = std.json.decode<std.json.Value>(raw)?
+        if marked(tx,"stopped-run:${attr(ticket,"run")}")? { return http.Response.status(403) }
+        let meta = member(ticket,"meta")
+        if member(meta,"sizeBytes").as_i64()!=.Some(bytes.len.to_i64()) { return denied(400,"Send the exact file size.") }
+        let mime = attr(meta,"mimeType")
+        let image = attr(meta,"type")=="image"
+        if image && !image_type(bytes,mime) || mime=="audio/wav" && !wav_bytes(bytes) {
+            return denied(415,"The file does not match its media type.")
+        }
+        let id = attr(meta,"id")
+        store_photo(tx,id,attr(ticket,"owner"),std.json.encode(meta),image,bytes)?
+        run_sql(tx,"DELETE FROM tot_upload_tickets WHERE id=?",[id])?
+        http.Response.json(201,meta)
+    })?
+}
+
+priv fn discard_agent_upload(tx: Tx, c: WorkspaceCall) -> str needs { SQLite } fails { DbError } {
+    let id = attr(c.args,"attachmentId")
+    let owner = upload_owner(tx,c.session,c.plan.thread)?
+    if first(tx,r#"SELECT 1 FROM tot_photos WHERE id=?1 AND (owner!=?2 OR message_id IS NOT NULL)
+        UNION ALL SELECT 1 FROM tot_upload_tickets WHERE id=?1 AND owner!=?2"#,[id.clone(),owner.clone()],"")?=="1" {
+        return "Only your own pending uploads can be discarded."
+    }
+    run_sql(tx,"DELETE FROM tot_upload_tickets WHERE id=? AND owner=?",[id.clone(),owner.clone()])?
+    run_sql(tx,"DELETE FROM tot_photos WHERE id=? AND owner=? AND message_id IS NULL",[id,owner])?
+    "{}"
+}

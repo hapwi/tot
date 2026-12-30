@@ -1,0 +1,94 @@
+namespace tot
+
+priv fn png_number(data: [u8], offset: u64) -> i64 {
+    let value = 0i64
+    for i in offset..offset+4 { value=value*256+data[i].to_i64() }
+    value
+}
+
+priv fn png_size(data: [u8]) -> (i64,i64) {
+    if data.len<33 || !image_type(data,"image/png") || std.enc.hex_str(data[8..16])!="0000000d49484452" { return (0,0) }
+    (png_number(data,16),png_number(data,20))
+}
+
+priv fn png_result(info: str, bytes: [u8], width: i64, height: i64) -> str {
+    let base = info[0..info.len()-1]
+    let data = std.enc.base64_str(bytes,.Standard)
+    "$base,\"screenshot\":{\"mimeType\":\"image/png\",\"width\":$width,\"height\":$height,\"data\":\"$data\"}}"
+}
+
+// The desktop keeps a bounded image in the transcript. The protected HTML
+// can be reopened after a restart without keeping the renderer running.
+priv fn save_visual(tx: Tx, c: WorkspaceCall, key: str, title: str, html: str, size: str, png: [u8]) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(tx.db,true,|mut t: Tx| -> str {
+        if !workspace_live(t,c)? { return "" }
+        let prior = setting(t,key,"")?
+        if prior!="" { return prior }
+        let id = std.Uuid.v4()?.text()
+        let identity = first(t,r#"SELECT json_object('attachmentId',?1,'title',?2,'height',?3->>'height',
+            'heights',json(?3->'heights'))"#,[id.clone(),title.clone(),size.clone()],"")?
+        let meta = first(t,r#"SELECT json_object('id',?1,'name','Visual.png','mimeType','image/png','type','image',
+            'sizeBytes',CAST(?2 AS INTEGER),'htmlRender',json(?3),
+            'imageDimensions',json_object('width',?4->>'width','height',?4->>'capturedHeight'))"#,
+            [id.clone(),"${png.len}",identity.clone(),size.clone()],"")?
+        let message = "message:provider:${c.plan.driver}:native-item:${provider_component(key)}"
+        store_photo(t,id,"published",meta,true,png)?
+        run_sql(t,"INSERT INTO tot_html_visuals(photo_id,html) VALUES(?,?)",[id.clone(),"$VISUAL_HEAD$html"])?
+        assistant_item(t,c.plan,c.started,key,title,.Complete,"commentary","[$meta]")?
+        claim_photos(t,"[\"$id\"]",c.plan.thread,message)?
+        if c.role=="m" { sync_chat(t,t,std.json.decode<std.json.Value>(c.session)?)? }
+        let response = "{\"htmlRender\":$identity,\"message\":\"Shown in this conversation.\"}"
+        save_setting(t,key,response)?
+        response
+    })?
+}
+
+priv fn workspace_html(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let render = c.tool=="tot_html_render"
+    let title = attr(c.args,"title").trim()
+    if render && !thread_label(title,200) { return "Choose a short title." }
+    let roots: Vec<str> = [c.plan.cwd.clone()]
+    if c.role=="m" { roots=file_roots(tx,tx)? }
+    let visual = match visual_source(c.args,roots.view_of()) {
+        .Err(error) => { return error },
+        .Ok(visual) => move visual
+    }
+    if render && visual.missing.len()>0 { return "Missing local images. Check the paths with html_preview." }
+    let key = "visual:${routine_digest([c.plan.thread.clone(),c.plan.run.clone(),title.clone(),digest(visual.html)])}"
+    if render {
+        let prior = setting(tx,key,"")?
+        if prior!="" { return prior }
+    }
+    let binary = visual_browser()
+    if binary=="" { return "A local installation of Chromium or Chrome is required to preview HTML on this host." }
+    // Chromium adds a private Unix socket below TMPDIR (108-byte path limit).
+    let dir = "/tmp/tot-visual-${std.Uuid.v4()?.text()}"
+    if (try std.sys.Fs.create_dir_mode(dir,448u32)) is .Err { return "Cannot create a private preview directory." }
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let width = member(c.args,"width").as_i64() ?? 728i64
+    let dark = attr(c.args,"appearance")=="dark"
+    let source = std.enc.base64_str(std.bytes.of_str("$VISUAL_HEAD$VISUAL_PROBE${visual.html}"),.Standard)
+    let report = visual_pass(dir,binary,source,width,0,dark,render)
+    let .Ok(info) = try std.json.decode<std.json.Value>(report) else { return "The isolated browser could not measure this page." }
+    let measured = member(info,"contentHeight").as_i64() ?? 0i64
+    if measured<=0 { return "The page has no measurable content." }
+    let capture = std.num.min(std.num.max(measured,80i64),4096i64)
+    if !workspace_live(tx,c)? { return "" }
+    if visual_pass(dir,binary,source,width,capture,dark,false)=="" { return "The isolated browser could not capture this page." }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("$dir/page.png",6291456) else {
+        return "The PNG is unavailable or exceeds 6 MiB. Try a smaller visual."
+    }
+    let (w,h) = png_size(bytes.view_of())
+    if w!=width || h!=capture { return "The browser returned an unexpected image size." }
+    if !workspace_live(tx,c)? { return "" }
+    if render {
+        let height = member(c.args,"height").as_i64() ?? 480i64
+        let size = "{\"height\":$height,\"heights\":${member(info,"heights")},\"width\":$width,\"capturedHeight\":$capture}"
+        return save_visual(tx,c,key,title,visual.html,size,bytes.view_of())?
+    }
+    let preview = "{\"width\":$width,\"contentHeight\":$measured,\"capturedHeight\":$capture,\"consoleMessages\":${member(info,"consoleMessages")},\"missingImages\":${std.json.encode(visual.missing)}}"
+    png_result(preview,bytes.view_of(),width,capture)
+}

@@ -410,7 +410,9 @@ impl requests::ScrollTables {
         for &(id, horizontal, to, source, hand) in jumps {
             let stick = nodes.iter().find(|n| n.id == id).and_then(|n| n.scroll).is_some_and(|s| s.stick_bottom);
             let Some(st) = self.scrolls.get_mut(&id) else { continue };
-            st.moved();
+            // An instant app jump has already landed. Marking it as direct
+            // input suppresses anchoring on the very next content change.
+            if hand || source != crate::ScrollSource::Programmatic { st.moved(); }
             let was = if horizontal { st.x.offset } else { st.offset };
             if horizontal {
                 st.x.offset = to.min(st.x.max);

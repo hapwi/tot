@@ -70,3 +70,43 @@ test "agent stream bounds large tails without cutting the latest item" {
         assert bounded_agent_page(tx,huge)? == "threads"
     }
 }
+
+test "recent worker pages keep absolute positions across private and sparse tails" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+            ('w','p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            WITH RECURSIVE input(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM input WHERE n<599)
+            SELECT 'i-'||n,'w',(n/2)*10,CASE n%5 WHEN 0 THEN 'assistant_message' WHEN 1 THEN 'reasoning'
+                WHEN 2 THEN 'checkpoint' WHEN 3 THEN 'user_message' ELSE 'assistant_message' END,'completed','now',
+                CASE n%5 WHEN 0 THEN json_object('text','message '||n)
+                  WHEN 3 THEN '{"createdBy":"system","text":"private input"}'
+                  WHEN 4 THEN '{"nativeItemRef":{"driver":"claudeAgent","nativeId":"a:thinking:1"},"text":"private note"}'
+                  ELSE '{"text":"private trace"}' END FROM input"#,[])?
+        let .Text(recent) = worker_window(tx,"w",false,true,"","")?.body else { fail NotFound {} }
+        let .Text(all) = worker_window(tx,"w",false,false,"600","")?.body else { fail NotFound {} }
+        assert recent==all && !recent.contains("private")
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.thread.itemCount'=600 AND ?1->>'historyBefore'=475
+            AND ?1->>'nextPosition'=597 AND json_array_length(?1,'$.items')=50"#,recent,"")?=="1"
+        let .Text(small) = worker_window(tx,"w",true,true,"","")?.body else { fail NotFound {} }
+        assert !small.contains("private")
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.thread.itemCount'=360 AND ?1->>'historyBefore'=336
+            AND ?1->>'nextPosition'=357 AND ?1->>'$.items[7].text'='message 595'"#,small,"")?=="1"
+        // A long activity burst pushes the last conversation beyond the sample.
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            WITH RECURSIVE input(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM input WHERE n<139)
+            SELECT 'later-'||n,'w',4000+n,'checkpoint','completed','now','{}' FROM input"#,[])?
+        let .Text(burst) = worker_window(tx,"w",false,true,"","")?.body else { fail NotFound {} }
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.earlierConversation.position'=595
+            AND ?1->>'$.earlierConversation.text'='message 595' AND ?1->>'historyBefore'=690
+            AND ?1->>'nextPosition'=739"#,burst,"")?=="1"
+        let .Text(sparse) = worker_window(tx,"w",true,true,"","")?.body else { fail NotFound {} }
+        assert sparse==small
+    }
+}

@@ -1,0 +1,106 @@
+namespace tot
+
+// Never accept a transport helper, embedded credential, arbitrary SSH user,
+// relative path, or options in place of the remote. The destination remains
+// unregistered until the user explicitly adds the project.
+priv fn clone_source(args: std.json.Value) -> (str,str,str)
+    needs { std.sys.Fs, std.sys.Process } {
+    let remote = attr(args,"remoteUrl")
+    let slug = attr(args,"repository")
+    let provider = attr(args,"provider")
+    let scheme = attr(args,"protocol")
+    let invalid = ("","","")
+    if (remote=="")== (slug=="") { return invalid }
+    let domain = match provider {
+        "source" => "source.tanstack.com", "gitlab" => "gitlab.com", "bitbucket" => "bitbucket.org", _ => "github.com"
+    }
+    if slug!="" {
+        if !github_name(slug) { return invalid }
+        remote=if scheme=="ssh" { "git@$domain:$slug.git" } else { "https://$domain/$slug.git" }
+    }
+    if remote.starts_with("/") {
+        if provider!="" || (scheme!="" && scheme!="auto") || !canonical(remote) || !thread_label(remote,2048) ||
+           checkout_git(remote,["rev-parse","--git-dir"]).is_none() { return invalid }
+        return ("file",remote,"null")
+    }
+    let protocol = if remote.starts_with("https://") { "https" } else { "ssh" }
+    if scheme!="" && scheme!="auto" && scheme!=protocol { return invalid }
+    let rest = std.text.strip_prefix(remote,"https://") ?? (std.text.strip_prefix(remote,"ssh://git@") ??
+        (std.text.strip_prefix(remote,"git@") ?? ""))
+    let separator = if remote.starts_with("git@") { ":" } else { "/" }
+    let host = rest.split(separator)[0].clone()
+    if host=="" || host.starts_with("-") || host.contains("..") || provider!="" && host!=domain { return invalid }
+    for c in host.chars() {
+        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' || c=='-' || c=='.') { return invalid }
+    }
+    let tail = std.text.strip_prefix(rest,"$host$separator") ?? ""
+    let repo = std.text.strip_suffix(tail,".git") ?? tail
+    if !repo.contains("/") { return invalid }
+    for part in repo.split("/") {
+        if part=="" || part=="." || part==".." || part.starts_with("-") || !github_name("x/$part") { return invalid }
+    }
+    let kind = match host {
+        "github.com" => "github", "source.tanstack.com" => "source", "bitbucket.org" => "bitbucket", "gitlab.com" => "gitlab", _ => "git"
+    }
+    let info = "{\"provider\":\"$kind\",\"nameWithOwner\":\"$repo\",\"url\":\"https://$host/$repo\",\"sshUrl\":\"git@$host:$repo.git\"}"
+    (protocol,remote,info)
+}
+
+priv fn clone_destination(path: str) -> bool needs { std.sys.Fs } {
+    let parent = std.path.parent(path) ?? ""
+    if !path.starts_with("/") || path.ends_with("/") || parent=="" || !is_folder(parent) || !canonical(path) ||
+       !thread_label(path,4096) || path!=path.trim() || path.contains("/.git/") || path.ends_with("/.git") { return false }
+    match (try std.sys.Fs.lstat(path)) {
+        .Err(e) => e.kind==.NotFound,
+        .Ok(entry) => {
+            if entry.kind!=.Dir { return false }
+            let .Ok(files) = try std.sys.Fs.list(path) else { return false }
+            files.len()==0
+        }
+    }
+}
+
+priv fn workspace_clone(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let path = attr(c.args,"destinationPath")
+    let requested = attr(c.args,"remoteUrl")
+    let evidence = attr(c.args,"evidence")
+    if c.plan.mode!="full-access" || !workspace_evidence(tx,c)? || !evidence.contains(path) ||
+       !evidence.contains(if requested=="" { attr(c.args,"repository") } else { requested }) {
+        return "Quote the user's clone request with the repository and absolute destination."
+    }
+    let (protocol,remote,info) = clone_source(c.args)
+    if remote=="" || (protocol=="file" && (path==remote || path.starts_with("$remote/"))) {
+        return "Choose an HTTPS or SSH repository without credentials, or an absolute local repository path."
+    }
+    let request = attr(c.args,"clientRequestId")
+    let scope = scalar(tx,"SELECT json_array(?1->>'id',?1->>'epoch')",c.session,"")?
+    let key = "project-clone:${routine_digest([c.env.clone(),scope,if request=="" { c.call.clone() } else { request }])}"
+    let identity = routine_digest([remote.clone(),path.clone()])
+    let prior = setting(tx,key,"")?
+    if prior!="" {
+        if scalar(tx,"SELECT ?->>'identity'",prior,"")?!=identity { return "That request ID belongs to a different clone." }
+        if scalar(tx,"SELECT ?->>'status'",prior,"")?=="completed" && checkout_repository(path).is_some() && worktree_origin(path)==remote {
+            return scalar(tx,"SELECT ?->'result'",prior,"")?
+        }
+        return "A clone was already attempted. Inspect the destination before retrying with a new request ID."
+    }
+    if !clone_destination(path) { return "Choose a new or empty folder in an existing directory without symbolic links." }
+    let claimed = transaction(tx.db,true,|mut t: Tx| -> bool {
+        if !workspace_live(t,c)? || setting(t,key,"")?!="" { return false }
+        save_setting(t,key,scalar(t,"SELECT json_object('identity',?,'status','started')",identity,"")?)?
+        true
+    })?
+    if !claimed || !clone_destination(path) { return "The destination or request changed before cloning." }
+    let parent = std.path.parent(path) ?? ""
+    let result = origin_command(parent,protocol,["clone","--quiet","--no-local","--no-recurse-submodules","--template=",
+        "--",remote.clone(),path.clone()],300000000000)
+    if result.is_none() || checkout_repository(path).is_none() || worktree_origin(path)!=remote {
+        return "The clone could not be verified. Check the host login, repository and destination. Existing files were preserved."
+    }
+    let output = first(tx,"SELECT json_object('cwd',?,'remoteUrl',?,'repository',json(?),'registered',json('false'))",
+        [path,remote,info],"")?
+    save_setting(tx,key,first(tx,"SELECT json_object('identity',?,'status','completed','result',json(?))",[identity,output.clone()],"")?)?
+    if !workspace_live(tx,c)? { return "" }
+    output
+}

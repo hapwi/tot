@@ -1,7 +1,7 @@
 namespace tot
 
 test "workbench files pin bounded regular reads and exclude secrets and links" {
-    provide { std.sys.Host, std.mem.Arena } {
+    provide { std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             std.sys.write_text("$root/demo","hello")?
@@ -22,17 +22,83 @@ test "workbench files pin bounded regular reads and exclude secrets and links" {
     }
 }
 
-priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str) -> http.Response
-    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, http.Rejected } {
+test "workbench files verify the name of the open descriptor after replacement" {
+    provide { std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-pin", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let path = "$root/日記.txt"
+            std.sys.write_text(path,"before")?
+            let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+            defer { std.sys.Fs.close(move fd) ?? () }
+            assert WorkspaceFiles.pinned(fd,path)
+            assert !WorkspaceFiles.pinned(fd,"$root/日記")
+            assert !WorkspaceFiles.pinned(fd,"$path.bak")
+            std.sys.Fs.rename(path,"$path.bak")?
+            std.sys.write_text(path,"replacement")?
+            assert !WorkspaceFiles.pinned(fd,path)
+            assert WorkspaceFiles.pinned(fd,"$path.bak")
+        })?
+    }
+}
+
+priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str, tag: str="") -> http.Response
+    needs { SQLite, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad, http.Rejected } {
     let rx = std.bytes.Bytes.new()
-    rx.push_str("GET /api/workbench/file?path=$path HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    rx.push_str("GET /api/workbench/file?path=$path HTTP/1.1\r\nHost: localhost\r\n")
+    if tag!="" { rx.push_str("If-None-Match: $tag\r\n") }
+    rx.push_str("\r\n")
     let head = http.parse_head(rx.view_of(),rx.len())?
     let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
     bench_files(tx,http.Request { head, route_id: route, body_span: span, rx: move rx },workspace)?
 }
 
+test "workbench files filter all allowed entries, page and revalidate previews" {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bench-pages", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let ws = scalar(tx,"SELECT json_object('root',?,'projectId','demo')",root,"")?
+            for i in 0..500 { std.sys.write_text("$root/item$i","x")? }
+            std.sys.write_text("$root/Zebra.txt","large")?
+            std.sys.write_text("$root/.env.zebra","x")?
+            std.sys.Fs.symlink("$root/Zebra.txt","$root/linked-zebra")?
+            let initial = bench_request(tx,ws,69,"")?
+            let .Some(folder) = initial.header("ETag") else { assert false; return }
+            assert bench_request(tx,ws,69,"",folder)?.status==304
+            assert bench_request(tx,ws,69,"&offset=500",folder)?.status==200
+            assert bench_request(tx,ws,69,"&filter=ZeBrA",folder)?.status==200
+            std.sys.write_text("$root/.env.hidden","hidden")?
+            assert bench_request(tx,ws,69,"",folder)?.status==304
+            std.sys.Fs.rename("$root/item0","$root/item-replaced")?
+            assert bench_request(tx,ws,69,"",folder)?.status==200
+            let .Text(page) = initial.body else { assert false; return }
+            assert scalar(tx,"SELECT ?1->>'nextOffset' WHERE ?1->>'total'=501 AND json_array_length(?1,'$.entries')=500",page,"")?=="500"
+            let .Text(last) = bench_request(tx,ws,69,"&offset=500")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?1->>'$.entries[0].path' WHERE ?1->>'nextOffset' IS NULL",last,"")?=="Zebra.txt"
+            let .Text(filtered) = bench_request(tx,ws,69,"&filter=ZeBrA")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?1->>'$.entries[0].name' WHERE ?1->>'total'=1",filtered,"")?=="Zebra.txt"
+            assert bench_request(tx,ws,69,"&offset=-1")?.status==400
+            let first = bench_request(tx,ws,70,"Zebra.txt")?
+            let .Some(tag) = first.header("ETag") else { assert false; return }
+            let later = scalar(tx,"SELECT json_set(?,'$.observedAt','later')",ws,"")?
+            assert bench_request(tx,later,70,"Zebra.txt",tag)?.status==304
+            let other = scalar(tx,"SELECT json_set(?,'$.threadId','other')",ws,"")?
+            assert bench_request(tx,other,70,"Zebra.txt",tag)?.status==200
+            assert bench_request(tx,ws,70,"linked-zebra",tag)?.status==403
+            std.sys.write_text("$root/Zebra.txt","small")?
+            let changed = bench_request(tx,ws,70,"Zebra.txt",tag)?
+            assert changed.status==200 && changed.header("ETag")!=.Some(tag.clone())
+            let .Text(content) = changed.body else { assert false; return }
+            assert content.contains("small")
+        })?
+    }
+}
+
 test "workbench files list directories first and serve typed text and images" {
-    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench-http", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let db = SQLite.open(":memory:")
@@ -64,6 +130,53 @@ test "workbench files list directories first and serve typed text and images" {
             assert scalar(tx,"SELECT length(?1->>'text') FROM (SELECT 1) WHERE ?1->>'truncated'=1",large,"")?=="1048576"
             assert bench_text([97,226,130],true)==.Some("a")
             assert bench_text([97,226,130],false).is_none()
+        })?
+    }
+}
+
+priv fn search_fixture(root: str, q: str) -> http.Response
+    needs { std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { std.json.Bad, http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("GET /api/workbench/files?view=search&q=$q HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let body_span = std.bytes.Span { off:rx.len().to_u32(),len:0 }
+    bench_search(http.Request { head, route_id:69,body_span,rx:move rx },"{\"root\":${std.json.encode(root)}}")?
+}
+
+test "project content search binds pages to Git paths, ignores unsafe files and opens the matching line" {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-find", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            std.sys.Fs.make_dir_all("$root/src")?
+            std.sys.write_text("$root/src/field.rs","Hello\nÉtude Foo.bar & more\nfoot\n")?
+            std.sys.write_text("$root/.env.local","Foo.bar\n")?
+            std.sys.Fs.symlink("$root/.env.local","$root/src/linked")?
+            let .Text(raw) = search_fixture(root,"foo.bar")?.body else { assert false; return }
+            let page = std.json.decode<std.json.Value>(raw)?
+            let results = member(page,"matches")
+            assert results.len()==1 && attr(results.at(0)?,"path")=="src/field.rs"
+            assert member(results.at(0)?,"line").as_u64()==.Some(2)
+            let _ = fixture_git(root,["init","-qb","main"])?
+            std.sys.write_text("$root/.gitignore","generated\n")?
+            std.sys.write_text("$root/generated","foo\n")?
+            let .Text(match_case) = search_fixture(root,"foo&case=1&word=1")?.body else { assert false; return }
+            assert member(std.json.decode<std.json.Value>(match_case)?,"matches").len()==0
+            let .Text(pattern) = search_fixture(root,"f%5Bo%5D%2Bt%24&regex=1")?.body else { assert false; return }
+            assert member(std.json.decode<std.json.Value>(pattern)?,"matches").len()==1
+            assert search_fixture(root,"%5B&regex=1")?.status==400
+            let many = ""
+            for _ in 0..102 { many.push("sample\n") }
+            std.sys.write_text("$root/src/field.rs",many)?
+            let .Text(first) = search_fixture(root,"sample")?.body else { assert false; return }
+            let initial = std.json.decode<std.json.Value>(first)?
+            let cursor = attr(initial,"cursor")
+            assert cursor!="" && member(initial,"matches").len()==100
+            let .Text(second) = search_fixture(root,"sample&cursor=$cursor")?.body else { assert false; return }
+            let rest = member(std.json.decode<std.json.Value>(second)?,"matches")
+            assert rest.len()==2 && member(rest.at(0)?,"line").as_u64()==.Some(101)
+            assert search_fixture(root,"other&cursor=$cursor")?.status==409
+            std.sys.write_text("$root/src/field.rs","changed")?
+            assert search_fixture(root,"sample&cursor=$cursor")?.status==409
         })?
     }
 }

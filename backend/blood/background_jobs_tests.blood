@@ -64,7 +64,7 @@ test "push outbox deduplicates, retries throttling, and quarantines ambiguous de
         let h = Tx { db }
         init_background_jobs(db)?
         save_setting(h,"pairing:instanceId",r#""instance""#)?
-        save_setting(h,"pairing:devices",r#"[{"instanceId":"instance","deviceId":"d"}]"#)?
+        save_setting(h,"pairing:devices",r#"[{"instanceId":"instance","deviceId":"d","scopes":["read"]}]"#)?
         run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
         collect_push(h,h,100)?
         let event = std.json.decode<std.json.Value>(r#"{"id":"event","kind":"reply","threadId":"t","environmentId":"e"}"#)?
@@ -80,6 +80,42 @@ test "push outbox deduplicates, retries throttling, and quarantines ambiguous de
         init_push(h,"null")?
         assert first(h,"SELECT state FROM native_push_deliveries",[],"")?=="uncertain"
         assert claim_alert(h,999999)?==""
+    }
+}
+
+test "phone alert retries recheck current access and never follow a replacement device token" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let h = Tx { db }
+        init_push(h,"null")?
+        save_setting(h,"pairing:instanceId",r#""instance""#)?
+        let paired = r#"[{"instanceId":"instance","deviceId":"d","scopes":["read"]}]"#
+        save_setting(h,"pairing:devices",paired)?
+        run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','old-token',10,0)",[])?
+        for which in ["scope","muted","token","expired","instance"] {
+            let event = scalar(h,"SELECT json_object('id',?,'kind','reply','threadId','t','environmentId','e')",which,"")?
+            queue_push(h,std.json.decode<std.json.Value>(event)?,100)?
+            let row = scalar(h,"SELECT rowid FROM native_push_deliveries WHERE event_id=?",which,"")?
+            assert scalar(h,"SELECT ?->>'token'",claim_alert(h,100)?,"")?=="old-token"
+            finish_alert(h,row,"old-token",429)?
+            match which {
+                "scope" => save_setting(h,"pairing:devices",r#"[{"instanceId":"instance","deviceId":"d","scopes":[]}]"#)?,
+                "muted" => save_setting(h,"push-muted-kinds",r#"["reply"]"#)?,
+                "token" => run_sql(h,"UPDATE native_push_subscriptions SET token='replacement',created_at=101",[])?,
+                "expired" => save_setting(h,"pairing:devices",r#"[{"instanceId":"instance","deviceId":"d","scopes":["read"],"expiresAt":200}]"#)?,
+                _ => save_setting(h,"pairing:instanceId",r#""changed""#)?
+            }
+            let retry = claim_alert(h,20100)?
+            assert retry!="" && scalar(h,"SELECT coalesce(?->>'token','')",retry,"")?==""
+            finish_alert(h,row,"",0)?
+            assert scalar(h,"SELECT state FROM native_push_deliveries WHERE event_id=?",which,"")?=="revoked"
+            save_setting(h,"pairing:devices",paired)?
+            save_setting(h,"pairing:instanceId",r#""instance""#)?
+            save_setting(h,"push-muted-kinds","[]")?
+            run_sql(h,"UPDATE native_push_subscriptions SET token='old-token',created_at=10",[])?
+        }
     }
 }
 

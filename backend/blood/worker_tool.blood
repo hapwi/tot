@@ -6,6 +6,7 @@ const WORKER_CONTROL_TOOL: str = r#"{
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"enum":["models","list","read","pause","settle","set-model","resume","follow-up"]},
         "search":{"type":"string","maxLength":128},"environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
+        "outputSchema":{"type":"object","description":"Require a structured result on a follow-up. Starts a separate turn and never steers."},
         "modelSelection":{"type":"object","description":"Exact provider instanceId and model, with options when the user requests an effort."},
         "message":{"type":"string"},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string"}}}
 }"#
@@ -17,7 +18,7 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
     needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let raw = std.json.encode(args)
     if first(tx,r#"SELECT 1 WHERE json_type(?1)='object' AND NOT EXISTS(SELECT 1 FROM json_each(?1)
-        WHERE CASE key WHEN 'modelSelection' THEN type!='object'
+        WHERE CASE key WHEN 'modelSelection' THEN type!='object' WHEN 'outputSchema' THEN type!='object' OR ?1->>'action'!='follow-up'
           WHEN 'search' THEN type!='text' OR length(value)>128 OR ?1->>'action'!='models'
           WHEN 'action' THEN type!='text' WHEN 'environmentId' THEN type!='text' WHEN 'projectId' THEN type!='text'
           WHEN 'threadId' THEN type!='text' WHEN 'runId' THEN type!='text' WHEN 'message' THEN type!='text'
@@ -56,12 +57,16 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
     if action == "resume" && args.get_view("modelSelection").is_some() { return "Set the model first, then resume the paused run." }
     let model = if args.get_view("modelSelection").is_some() { std.json.encode(args.get("modelSelection") ?? std.json.Value.Null) } else { "" }
     let mode = if args.get_view("mode").is_some() { attr(args,"mode") } else { "auto" }
+    let schema = if args.get_view("outputSchema").is_some() { std.json.encode(member(args,"outputSchema")) } else { "" }
+    if schema!="" && (!supported_output(member(args,"outputSchema"),attr(args,"message")) || mode=="steer") {
+        return "Structured results require a new turn and a supported JSON Schema."
+    }
     let follow = lead && action=="follow-up"
     let request = attr(args,"clientRequestId")
     if follow && request.trim()!="" { request="${latest_instruction(tx,plan)?}:$request" }
     let response = worker_action(host,tx,env,WorkerAsk { action: action.clone(), thread: thread.clone(), run, active: "", parent, enabled: true,
         followup: FollowupAsk { action, message: attr(args,"message"), mode, request,
-            selection: model, sender: plan.thread.clone() } })?
+            selection: model, sender: plan.thread.clone(), schema } })?
     let .Text(body) = response.body else { return "Cannot read the worker's state." }
     if response.status==200 && follow {
         let assigned = first(tx,r#"INSERT INTO tot_project_followups(command_id,source_id,worker_run)
@@ -125,9 +130,9 @@ fn lead_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite } fail
 priv fn list_workers(host: Tx, tx: Tx, env: str, parent: str, project: str) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let rows = statement(tx,r#"SELECT t.project_id,r.run_id,json_object('threadId',t.thread_id,'runId',r.run_id,'title',t.title,
-        'isolation',CASE WHEN coalesce(t.payload_json->>'worktreePath','')='' THEN 'shared' ELSE 'worktree' END,
+        'taskId',d.binding->>'messageId','isolation',CASE WHEN coalesce(t.payload_json->>'worktreePath','')='' THEN 'shared' ELSE 'worktree' END,
         'projectId',t.project_id,'status',r.status,'modelSelection',json(t.payload_json->'modelSelection'),
-        'queuedFollowUps',(SELECT count(*) FROM tot_worker_followups f WHERE f.thread_id=t.thread_id AND f.status='pending'))
+        'group',json(t.payload_json->'group'),'queuedFollowUps',(SELECT count(*) FROM tot_worker_followups f WHERE f.thread_id=t.thread_id AND f.status='pending'))
         FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)

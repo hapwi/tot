@@ -1,8 +1,53 @@
 namespace worker_fixture
 
+// Native workspace tools by caller.
+fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
+    if (role=="l") && full {
+        for tool in ["tot_request_secret"] { expected.push(tool.clone()) }
+    }
+    if role=="m" {
+        for tool in ["tot_run_scheduled_task_now"] { expected.push(tool.clone()) }
+    }
+    if (role=="m") && full {
+        for tool in ["tot_project_clone"] { expected.push(tool.clone()) }
+    }
+    if role=="m" || role=="l" {
+        for tool in ["tot_thread_search","tot_queue","tot_task_cancel","tot_thread_force_stop","tot_create_threads"] { expected.push(tool.clone()) }
+    }
+    if role=="m" || role=="l" || role=="w" {
+        for tool in ["tot_thread_update","tot_thread_group","tot_thread_configure","tot_send_to_user",
+        "tot_submit_output","tot_worktree_status","tot_worktree_list","tot_attachment_prepare_upload",
+        "tot_attachment_discard","tot_thread_send_attachments","tot_html_preview","tot_html_render",
+        "tot_mcp_servers_read"] { expected.push(tool.clone()) }
+    }
+    if (role=="m" || role=="l" || role=="w") && full {
+        for tool in ["tot_device_list","tot_device_open","tot_device_screenshot","tot_device_close",
+        "tot_mcp_server_update"] { expected.push(tool.clone()) }
+    }
+    if (role=="w") && full {
+        for tool in ["tot_worktree_handoff"] { expected.push(tool.clone()) }
+    }
+}
+
+// Check the complete set for each role. A project lead and an editable
+// sandbox must never receive the full-access worker's publication tools.
+fn expect_forge(mut expected: Vec<str>, writable: bool) {
+    for name in ["list_issues","read_issue","create_issue","comment_on_issue","set_issue_state",
+        "link_issue","unlink_issue","list_thread_issues","link_pull_request","list_thread_pull_requests",
+        "unlink_pull_request","unlink_pull_requests","write_pull_request_guides","read_pull_request_guide",
+        "pull_request_create","ci_logs","ci_rerun","link_pull_requests","watch_pull_request","unwatch_pull_request",
+        "pull_request_update","pull_request_respond","pull_request_review","pull_request_merge"] {
+        if !writable && (name=="create_issue" || name=="comment_on_issue" || name=="set_issue_state"
+            || name.starts_with("pull_request_") || name=="ci_rerun") { continue }
+        expected.push("tot_forge_$name")
+    }
+}
+
 fn project_tools(p: Peer) {
     let expected: Vec<str> = ["tot_thread_start","tot_project_review","tot_terminal","tot_project_files","t3_thread_organize",
         "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills","tot_thread_wait"]
+    expect_forge(mut expected,false)
+    expect_workspace(mut expected,"l",p.full)
     assert p.tools == expected
 }
 
@@ -18,6 +63,7 @@ fn direct(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoE
     }
     let expected: Vec<str> = ["tot_projects","tot_project_handoff","tot_open","tot_open_receipt","tot_terminal","tot_requests",
         "tot_task_activity","tot_worker_control","tot_routine","tot_act_as","tot_groups","tot_attach_file","tot_skills","tot_request_secret","tot_thread_wait","tot_recall"]
+    expect_workspace(mut expected,"m",p.full)
     assert p.main_chat && p.tools == expected
     let listing = call(mut p,1,"tot_projects",empty,true)?.get("projects")?
     let project = listing.at(0)?

@@ -1,7 +1,7 @@
 namespace tot
 
 test "review target requires this active lead, completed child and current ownership" {
-    provide { SQLite.Blood, std.sys.Host } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles } {
         let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }

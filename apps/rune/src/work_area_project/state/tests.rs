@@ -136,6 +136,7 @@ fn project_pr_diff_reviews_code_without_patch_syntax() {
     }
 }
 
+#[track_caller]
 fn wait_for(rt: &mut Runtime<App>, key: &str) {
     let limit = Instant::now() + Duration::from_secs(4);
     loop {
@@ -160,6 +161,71 @@ fn click(rt: &mut Runtime<App>, key: &str) {
 fn key(rt: &mut Runtime<App>, event: impl Into<KeyEvent>) {
     rt.key(event.into());
     rt.frame(0.);
+}
+
+#[test]
+fn large_folder_paging_and_filter_keep_the_next_file_reachable() {
+    let fixture = Fixture::start();
+    let (mut rt, id) = runtime(&fixture);
+    rt.state.wa.load_files(id, "large");
+    let show = |rt: &mut Runtime<App>, key| {
+        wait_for(rt, key);
+        for _ in 0..30 { rt.frame(1. / 60.); }
+    };
+    show(&mut rt, "files-next");
+    let first = rt.state.wa.project_tab_mut(id).unwrap().entries.clone();
+    rt.state.wa.load_files(id, "large");
+    let until = Instant::now() + Duration::from_secs(4);
+    while rt.state.wa.project_tab_mut(id).unwrap().files_loading {
+        assert!(Instant::now() < until, "folder refresh did not settle");
+        rt.state.wa.poll(&Catalog::default(), true);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert!(std::rc::Rc::ptr_eq(&first, &rt.state.wa.project_tab_mut(id).unwrap().entries));
+    let (x, y) = rt.find("files-next").unwrap();
+    assert!((0. ..1000.).contains(&x) && (0. ..850.).contains(&y), "Next is offscreen at {x}, {y}");
+    click(&mut rt, "files-next");
+    assert_eq!(rt.state.wa.project_tab_mut(id).unwrap().folder.offset, 500);
+    show(&mut rt, "file-entry-large/zebra.rs");
+    click(&mut rt, "files-previous");
+    show(&mut rt, "file-entry-large/item0");
+    click(&mut rt, "files-filter");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("files-filter") && e.focused));
+    key(&mut rt, Key::Text("zebra".into()));
+    let project = rt.state.wa.project_tab_mut(id).unwrap();
+    assert_eq!(project.file_filter.text, "zebra");
+    assert!(project.files_loading);
+    show(&mut rt, "file-entry-large/zebra.rs");
+    crate::tests::capture_surface(&mut rt, "folder-filter", 1000, 850);
+    assert!(rt.find("files-next").is_none());
+    click(&mut rt, "clear-list-filter");
+    show(&mut rt, "file-entry-large/item0");
+    assert!(rt.find("files-next").is_some());
+    click(&mut rt, "files-filter");
+    key(&mut rt, Key::Text("zebra".into()));
+    key(&mut rt, Key::Enter);
+    rt.state.wa.load_files(id, "src");
+    show(&mut rt, "file-entry-src/first.rs");
+    let project = rt.state.wa.project_tab_mut(id).unwrap();
+    assert!(project.file_filter.text.is_empty() && !project.folder.paged);
+    assert!(project.selected_file.is_none());
+}
+
+#[test]
+fn enter_during_a_large_folder_filter_opens_the_matching_result_once() {
+    let fixture = Fixture::start();
+    let (mut rt, id) = runtime(&fixture);
+    rt.state.wa.load_files(id, "large");
+    wait_for(&mut rt, "files-next");
+    for _ in 0..30 { rt.frame(1. / 60.); }
+    crate::tests::capture_surface(&mut rt, "folder-page", 1000, 850);
+    click(&mut rt, "files-filter");
+    key(&mut rt, Key::Text("zebra".into()));
+    assert!(rt.state.wa.project_tab_mut(id).unwrap().files_loading);
+    key(&mut rt, Key::Enter);
+    wait_for(&mut rt, "file-entry-large/zebra.rs");
+    let project = rt.state.wa.project_tab_mut(id).unwrap();
+    assert_eq!(project.selected_file.as_deref(), Some("large/zebra.rs"));
 }
 
 #[test]
@@ -365,11 +431,35 @@ fn project_parity_markdown_media_line_anchor_and_active_file_refresh() {
 }
 
 #[test]
+fn source_pull_requests_open_read_only_and_pin_the_project_and_revisions() {
+    let fixture = Fixture::start();
+    let (mut rt, _) = runtime_at(&fixture, true, 620.);
+    rt.state.wa.show_pulls("source", "Demo", None);
+    let id = rt.state.wa.active_tab().unwrap().id;
+    wait_for(&mut rt, "pull-17");
+    click(&mut rt, "pull-17");
+    wait_for(&mut rt, "pull-tab-files");
+    assert!(rt.find("pull-source").is_some());
+    assert!(rt.find("pull-comment-input").is_none() && rt.find("pull-github").is_none());
+    rt.state.wa.act_on_pull_request(id, PullRequestAction::Comment("blocked".into()));
+    assert!(rt.state.wa.extra_mut(id).unwrap().pull.as_ref().unwrap().busy.is_none());
+    click(&mut rt, "pull-tab-files");
+    click(&mut rt, "pull-file-0");
+    wait_for(&mut rt, "pull-file-diff");
+    let pull = rt.state.wa.extra_mut(id).unwrap().pull.as_ref().unwrap();
+    assert!(pull.patch_for("src/first.rs").is_some());
+    rt.state.wa.show_pulls("source", "Demo", Some(("github.com", "example/demo", 17, crate::Page::Main)));
+    assert_ne!(rt.state.wa.active_tab().unwrap().id, id);
+    rt.state.wa.show_pulls("source", "Demo", Some(("source.tanstack.com", "example/demo", 17, crate::Page::Main)));
+    assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
+}
+
+#[test]
 fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     let fixture = Fixture::start();
     let (mut rt, files) = runtime(&fixture);
     let wa = &mut rt.state.wa;
-    wa.show_pulls("demo", "Demo", Some(("example/demo", 17, crate::Page::Main)));
+    wa.show_pulls("demo", "Demo", Some(("github.com", "example/demo", 17, crate::Page::Main)));
     let id = wa.active_tab().unwrap().id;
     assert_ne!(id, files);
     wait_for(&mut rt, "pull-tab-summary");
@@ -394,7 +484,7 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     click(&mut rt, "pull-back");
     assert_eq!(rt.state.wa.return_to_chat.take(), Some(crate::Page::Main));
     let project = crate::Page::Project("demo-bot".into());
-    rt.state.wa.show_pulls("demo", "Demo", Some(("example/demo", 17, project.clone())));
+    rt.state.wa.show_pulls("demo", "Demo", Some(("github.com", "example/demo", 17, project.clone())));
     rt.invalidate();
     rt.frame(0.);
     assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
@@ -474,7 +564,46 @@ fn project_pr_diff_viewed_marks_follow_the_revision() {
     pull.hide_viewed = true;
     assert!(!accept_detail(&mut pull, detail.clone()));
     assert!(pull.viewed.contains("src/lib.rs"));
+    detail.base_sha = "revised-base".into();
+    assert!(accept_detail(&mut pull, detail.clone()));
+    assert!(pull.viewed.is_empty() && !pull.hide_viewed);
+    pull.viewed.insert("src/lib.rs".into());
     detail.head_sha = "second".into();
     assert!(accept_detail(&mut pull, detail));
     assert!(pull.viewed.is_empty() && !pull.hide_viewed);
+}
+
+#[test]
+fn inline_review_pins_both_sides_and_preserves_drafts_on_a_new_revision() {
+    let fixture = Fixture::start();
+    let (mut rt, _) = runtime_at(&fixture, true, 620.);
+    rt.state.wa.show_pulls("source", "Demo", None);
+    let id = rt.state.wa.active_tab().unwrap().id;
+    wait_for(&mut rt, "pull-17");
+    click(&mut rt, "pull-17");
+    wait_for(&mut rt, "pull-tab-files");
+    click(&mut rt, "pull-tab-files");
+    click(&mut rt, "pull-file-0");
+    wait_for(&mut rt, "pull-file-diff");
+    for (key, message) in [("review-old-8","Before"),("review-new-8","After")] {
+        click(&mut rt, key);
+        assert!(rt.find("review-note").is_some());
+        rt.key(KeyEvent { key: Key::Text(message.into()), mods: Mods::default() });
+        rt.frame(1. / 60.);
+    }
+    click(&mut rt, "review-check");
+    assert!(rt.find("review-submit").is_some());
+    let pull = rt.state.wa.extra_mut(id).unwrap().pull.as_mut().unwrap();
+    let body = pull.review_body("source".into()).unwrap();
+    assert_eq!(body["comments"][0]["side"],"old");
+    assert_eq!(body["comments"][0]["body"],"Before");
+    assert_eq!(body["comments"][1]["side"],"new");
+    assert_eq!(body["comments"][1]["body"],"After");
+    assert_eq!(body, pull.review_body("source".into()).unwrap());
+    let mut changed = pull.detail.clone().unwrap();
+    changed.head_sha = "moved".into();
+    accept_detail(pull, changed);
+    assert!(!pull.review.confirming && !pull.reviewable());
+    assert_eq!(pull.review.notes.len(),2);
+    assert!(pull.review_body("source".into()).is_none());
 }

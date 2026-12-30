@@ -16,6 +16,9 @@ use rune::{Key, KeyEvent, Latest, TextEdit, Tx};
 
 pub use crate::work_area_view::view;
 
+mod reopen;
+mod search;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ProjectSubView {
     Brief,
@@ -71,11 +74,26 @@ pub enum PickerKind {
     Branch,
 }
 
+type FolderResult = (u64, String, String, Result<Option<(FilesResponse, Option<String>)>, String>);
+
+#[derive(Default)]
+pub(crate) struct FolderPage {
+    pub offset: usize,
+    pub next: Option<usize>,
+    pub total: Option<usize>,
+    pub paged: bool,
+    filter: String,
+    etag: Option<String>,
+    open_on_arrival: bool,
+}
+
 #[derive(Default)]
 struct ProjectLocalJobs {
     targets_job: Latest<(u64, Result<TargetsResponse, String>)>,
-    files_job: Latest<(u64, String, String, Result<FilesResponse, String>)>,
-    file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
+    search_job: Latest<search::SearchResult>,
+    files_job: Latest<FolderResult>,
+    files_filter_job: Latest<FolderResult>,
+    file_job: Latest<(u64, String, String, Result<Option<FileResponse>, String>)>,
     image_job: Latest<(u64, String, String, Result<rune::Image, String>)>,
     changes_job: Latest<ChangesResult>,
     diff_job: Latest<ChangesResult>,
@@ -89,7 +107,9 @@ struct ProjectLocalJobs {
 impl ProjectLocalJobs {
     fn set_waker(&self, wake: &rune::Waker) {
         self.targets_job.set_waker(wake.clone());
+        self.search_job.set_waker(wake.clone());
         self.files_job.set_waker(wake.clone());
+        self.files_filter_job.set_waker(wake.clone());
         self.file_job.set_waker(wake.clone());
         self.image_job.set_waker(wake.clone());
         self.changes_job.set_waker(wake.clone());
@@ -114,6 +134,8 @@ pub struct ProjectTab {
     pub targets_error: Option<String>,
     pub path: String,
     pub entries: std::rc::Rc<[FileEntry]>,
+    pub(crate) search: search::ProjectSearch,
+    pub(crate) folder: FolderPage,
     pub(crate) file_filter: TextEdit,
     pub(crate) change_filter: TextEdit,
     pub entries_truncated: bool,
@@ -161,7 +183,11 @@ impl ProjectTab {
             project_title,
             extra: ProjectExtra::default(),
             pulls_only: false,
-            local: ProjectLocalJobs::default(),
+            local: ProjectLocalJobs {
+                search_job: Latest::default().debounce(std::time::Duration::from_millis(250)),
+                files_filter_job: Latest::default().debounce(std::time::Duration::from_millis(180)),
+                ..Default::default()
+            },
             scope_chosen: std::collections::HashSet::new(),
             view: ProjectSubView::Files,
             target: "checkout".into(),
@@ -170,6 +196,8 @@ impl ProjectTab {
             targets_error: None,
             path: String::new(),
             entries: Default::default(),
+            search: Default::default(),
+            folder: Default::default(),
             file_filter: Default::default(),
             change_filter: Default::default(),
             entries_truncated: false,
@@ -276,7 +304,10 @@ impl SimulatorTab {
         self.notice = inventory.notice;
         self.remote.host = inventory.native;
         self.devices = inventory.devices;
-        // Running simulators first, as T3 lists them, so the default is the one that opens fastest.
+        if let Some(key) = self.remote.opened_key.take() {
+            self.selected_device_id = Some(key);
+        }
+        // Prefer a running device if there is no saved selection.
         self.devices.sort_by(|a, b| {
             (b.state == "Booted").cmp(&(a.state == "Booted")).then_with(|| a.name.cmp(&b.name))
         });
@@ -334,6 +365,7 @@ pub struct WorkAreaState {
     host: Host,
     wake: Option<rune::Waker>,
     pub tabs: Vec<WorkTab>,
+    closed: std::collections::VecDeque<(std::time::Instant, reopen::Location)>,
     pub(crate) recent_context: std::collections::VecDeque<Box<crate::work_area_context::ContextTab>>,
     pub(crate) inset_pulls: Option<WorkTab>,
     pub(crate) inset_pulls_open: bool,
@@ -348,6 +380,7 @@ pub struct WorkAreaState {
     pub host_projects: Vec<HostProject>,
     pub projects_error: Option<String>,
     pub catalog_projects: Vec<HostProject>,
+    ordered_projects: std::cell::OnceCell<std::rc::Rc<[HostProject]>>,
     pub project_jobs: ProjectJobs,
     pub context_project_id: Option<String>,
     pending_worker: Option<RecordWorker>,
@@ -646,6 +679,10 @@ pub fn active_strip_key(wa: &WorkAreaState, browser: &crate::browser::Browser) -
 /// ⌘M / Ctrl+M toggles the mini chat, ⌘⇧B / Ctrl+Shift+B expands or restores the split,
 /// Ctrl+Tab cycles the whole strip, and ⌘W under a picker closes the browser beneath it.
 pub fn on_key(wa: &mut WorkAreaState, browser: &mut crate::browser::Browser, ev: &KeyEvent) -> bool {
+    if ev.is_command('t') && ev.mods.shift && !ev.mods.alt {
+        wa.reopen_closed(browser.reopen_after(wa.last_closed()));
+        return true;
+    }
     if ev.is_command('m') && !ev.mods.shift && !ev.mods.alt && wa.bench.overlay() {
         wa.mini_chat.toggle();
         return true;
@@ -694,6 +731,7 @@ impl WorkAreaState {
             host,
             wake: None,
             tabs: vec![],
+            closed: Default::default(),
             recent_context: Default::default(),
             inset_pulls: None,
             inset_pulls_open: false,
@@ -706,6 +744,7 @@ impl WorkAreaState {
             host_projects: vec![],
             projects_error: None,
             catalog_projects: vec![],
+            ordered_projects: Default::default(),
             project_jobs: ProjectJobs::default(),
             can_stop_work: false,
             can_reconcile_work: false,
@@ -734,6 +773,16 @@ impl WorkAreaState {
 
     pub fn set_client(&mut self, client: WorkAreaClient) {
         if !self.client.same_connection(&client) {
+            self.closed.clear();
+            self.ordered_projects.take();
+            self.host_projects.clear();
+            self.catalog_projects.clear();
+            self.recent_context.clear();
+            self.projects_job.cancel();
+            self.capabilities_job.cancel();
+            self.capabilities = None;
+            self.capabilities_error = None;
+            self.projects_error = None;
             self.inset_pulls = None;
             self.inset_pulls_open = false;
             for tab in &mut self.tabs {
@@ -824,32 +873,33 @@ impl WorkAreaState {
     }
 
     pub fn sync_catalog(&mut self, catalog: &Catalog) {
-        let mut projects = Vec::new();
-        for bot in &catalog.project_bots {
-            if let Some(pid) = &bot.project_id {
-                projects.push(HostProject {
-                    id: pid.clone(),
-                    title: bot.name.clone(),
-                    workspace_root: None,
-                });
-            }
-        }
-        self.catalog_projects = projects;
+        // Polling an open work area must not rebuild every project for each frame.
+        let incoming = catalog.project_bots.iter().filter_map(|bot| Some((bot.project_id.as_ref()?, &bot.name)));
+        if incoming.clone().eq(self.catalog_projects.iter().map(|p| (&p.id, &p.title))) { return; }
+        self.ordered_projects.take();
+        self.catalog_projects = incoming.map(|(id, title)| HostProject {
+            id: id.clone(), title: title.clone(), workspace_root: None,
+        }).collect();
     }
 
-    /// Available projects combining `/api/projects` and `Catalog.project_bots`, preferring
-    /// authorized projects when capabilities report them.
-    pub fn available_projects(&self) -> Vec<HostProject> {
-        let mut result: Vec<HostProject> = Vec::new();
-        for p in self.host_projects.iter().chain(&self.catalog_projects) {
-            if !result.iter().any(|existing| existing.id == p.id) {
-                result.push(p.clone());
-            }
-        }
-        // The shared catalog is already ordered by pins and message recency.
-        let ranks: std::collections::HashMap<_, _> = self.catalog_projects.iter().enumerate()
-            .map(|(index, p)| (p.id.as_str(), index)).collect();
-        result.sort_by_key(|p| (ranks.get(p.id.as_str()).copied().unwrap_or(usize::MAX), p.title.to_lowercase()));
+    pub fn available_projects(&self) -> &[HostProject] {
+        self.project_snapshot()
+    }
+
+    pub(crate) fn project_snapshot(&self) -> &std::rc::Rc<[HostProject]> {
+        self.ordered_projects.get_or_init(|| self.order_projects().into())
+    }
+
+    fn order_projects(&self) -> Vec<HostProject> {
+        // Preserve pin/recency order and prefer the host's authoritative title and root.
+        let mut host = std::collections::HashMap::with_capacity(self.host_projects.len());
+        for project in &self.host_projects { host.entry(project.id.as_str()).or_insert(project); }
+        let mut seen = std::collections::HashSet::with_capacity(self.catalog_projects.len() + host.len());
+        let mut result: Vec<_> = self.catalog_projects.iter().filter(|p| seen.insert(p.id.as_str()))
+            .map(|p| host.get(p.id.as_str()).copied().unwrap_or(p).clone()).collect();
+        let ordered = result.len();
+        result.extend(self.host_projects.iter().filter(|p| seen.insert(p.id.as_str())).cloned());
+        result[ordered..].sort_by_cached_key(|p| p.title.to_lowercase());
         result
     }
 
@@ -909,9 +959,8 @@ impl WorkAreaState {
         if let WorkTabKind::Simulator(sim) = &mut self.tabs[index].kind {
             sim.remote.close_background(self.client.clone());
         }
-        if let WorkTabKind::Context(tab) = self.tabs.remove(index).kind {
-            self.remember_context(tab);
-        }
+        let tab = self.tabs.remove(index);
+        self.remember_closed(tab.kind);
         self.active = match self.active {
             None => None,
             Some(_) if self.tabs.is_empty() => None,
@@ -1067,6 +1116,23 @@ impl WorkAreaState {
         self.load_simulator_inventory(id);
     }
 
+    pub(crate) fn open_device(&mut self, view_id: &str, host: &str, device: &str) {
+        self.picker = None;
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            matches!(&tab.kind, WorkTabKind::Simulator(sim)
+                if sim.remote.view_id.as_deref() == Some(view_id)
+                    && (sim.remote.session.is_some() || sim.remote.pending == Some("open")))
+        }) {
+            self.active = Some(index);
+            return;
+        }
+        let id = crate::browser_engine::next_tab_id();
+        let mut sim = SimulatorTab::default();
+        sim.remote.attach(self.client.clone(), self.wake.clone(), view_id, host, device);
+        self.tabs.push(WorkTab { id, kind: WorkTabKind::Simulator(Box::new(sim)) });
+        self.active = Some(self.tabs.len() - 1);
+    }
+
     pub(crate) fn project_tab_mut(&mut self, tab_id: u64) -> Option<&mut ProjectTab> {
         self.tabs.iter_mut().chain(&mut self.inset_pulls).find_map(|t| {
             if t.id == tab_id
@@ -1126,28 +1192,69 @@ impl WorkAreaState {
     }
 
     pub fn load_files(&mut self, tab_id: u64, dir_path: &str) {
-        let client = self.client.clone();
-        let Some(p) = self.project_tab_mut(tab_id) else {
-            return;
-        };
-        let project_id = p.project_id.clone();
-        let target = p.target.clone();
-        let path = dir_path.to_owned();
-        if p.path != path {
+        let Some(p) = self.project_tab_mut(tab_id) else { return };
+        let mut offset = p.folder.offset;
+        if p.path != dir_path {
+            offset = 0;
+            p.folder = Default::default();
             p.file_filter = Default::default();
             p.files_error = None;
-            p.path = path.clone();
+            p.path = dir_path.to_owned();
             p.entries = Default::default();
             p.entries_truncated = false;
             self.clear_selected_file(tab_id);
         }
+        self.folder_page(tab_id, offset, false);
+    }
+
+    pub(crate) fn filter_folder(&mut self, tab_id: u64) {
+        // Small folders stay instant and never issue requests as the user types.
+        if self.project_tab_mut(tab_id).is_some_and(|p| p.folder.paged) {
+            self.folder_page(tab_id, 0, true);
+        }
+    }
+
+    pub(crate) fn open_folder_match(&mut self, tab_id: u64) {
         let Some(p) = self.project_tab_mut(tab_id) else { return };
+        let query = p.file_filter.text.trim().to_lowercase();
+        if p.files_loading && p.entries.is_empty() && !query.is_empty() {
+            p.folder.open_on_arrival = true;
+            return;
+        }
+        if let Some(entry) = p.entries.iter().find(|e| e.name.to_lowercase().contains(&query)) {
+            let path = entry.path.clone();
+            if entry.kind == "directory" { self.load_files(tab_id, &path); }
+            else { self.open_file(tab_id, &path); }
+        }
+    }
+
+    pub(crate) fn folder_page(&mut self, tab_id: u64, offset: usize, typing: bool) {
+        let client = self.client.clone();
+        let Some(p) = self.project_tab_mut(tab_id) else { return };
+        let filter = if p.folder.paged { p.file_filter.text.trim().to_owned() } else { String::new() };
+        if p.folder.offset != offset || p.folder.filter != filter {
+            p.entries = Default::default();
+            p.files_error = None;
+            p.folder.etag = None;
+            p.folder.next = None;
+            p.folder.total = None;
+        }
+        p.folder.open_on_arrival = false;
+        p.folder.offset = offset;
+        p.folder.filter = filter.clone();
+        let etag = p.folder.etag.clone();
         p.files_loading = true;
         p.local.last_files_read = Some(std::time::Instant::now());
-        p.local.files_job.request(
-            (tab_id, project_id, target, path),
+        let (job, other) = if typing {
+            (&p.local.files_filter_job, &p.local.files_job)
+        } else {
+            (&p.local.files_job, &p.local.files_filter_job)
+        };
+        other.cancel();
+        job.request(
+            (tab_id, p.project_id.clone(), p.target.clone(), p.path.clone()),
             move |(id, pid, tgt, dir)| {
-                let res = client.files(&pid, &dir, &tgt);
+                let res = client.files(&pid, &dir, &tgt, &filter, offset, etag.as_deref());
                 (id, tgt, dir, res)
             },
         );
@@ -1185,10 +1292,11 @@ impl WorkAreaState {
         p.file_loading = true;
         p.file_error = None;
         p.local.last_file_read = Some(std::time::Instant::now());
+        let etag = p.file_content.as_ref().and_then(|file| file.etag.clone());
         p.local.file_job.request(
             (tab_id, project_id, target, path),
             move |(id, pid, tgt, file)| {
-                let res = client.file(&pid, &file, &tgt);
+                let res = client.refresh_file(&pid, &file, &tgt, etag.as_deref());
                 (id, tgt, file, res)
             },
         );
@@ -1222,7 +1330,7 @@ impl WorkAreaState {
             if !p.file_loading && p.local.last_file_read.is_none_or(|t| t.elapsed() >= REFRESH) {
                 self.request_file(id, &path, false);
             }
-        } else if !p.files_loading && p.local.last_files_read.is_none_or(|t| t.elapsed() >= REFRESH) {
+        } else if !p.search.open && !p.files_loading && p.local.last_files_read.is_none_or(|t| t.elapsed() >= REFRESH) {
             let path = p.path.clone();
             self.load_files(id, &path);
         }
@@ -1416,6 +1524,12 @@ impl WorkAreaState {
                 p.diff_find = Default::default();
                 p.diff_position = Default::default();
                 p.file_filter = Default::default();
+                p.folder = Default::default();
+                p.files_error = None;
+                p.local.search_job.cancel();
+                p.search = Default::default();
+                p.local.files_job.cancel();
+                p.local.files_filter_job.cancel();
                 p.change_filter = Default::default();
                 p.path.clear();
                 p.entries = Default::default();
@@ -1512,17 +1626,8 @@ impl WorkAreaState {
         self.sim_screenshot_job.request(
             (tab_id, host_id, device_id, session),
             move |(id, host, dev, session)| {
-                use std::io::Read;
                 let result = if let Some(session) = session {
-                    client.simulator_media(&session, "screenshot").and_then(|response| {
-                        let mut bytes = Vec::new();
-                        response.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)
-                            .map_err(|_| "Could not read the simulator screenshot.".to_owned())?;
-                        if bytes.len() > 16 * 1024 * 1024 {
-                            return Err("The simulator screenshot is too large.".into());
-                        }
-                        Ok(bytes)
-                    })
+                    client.simulator_frame(&session)
                 } else {
                     client.simulator_screenshot(source, &host, &dev)
                 };
@@ -1565,6 +1670,11 @@ impl WorkAreaState {
                 _ => None,
             };
             if let Some(find) = find && find.open { find.open = false; return true; }
+            if p.view == ProjectSubView::Files && p.search.open {
+                let id = tab.id;
+                self.close_search(id);
+                return true;
+            }
         }
         if self.picker.is_some() {
             self.picker = None;
@@ -1575,6 +1685,13 @@ impl WorkAreaState {
 
     /// Handles keyboard shortcuts when Work area is open and the embedded Browser is NOT visible.
     pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.is_command('f') && ev.mods.shift && !ev.mods.alt && self.picker.is_none()
+            && let Some(tab) = self.active_tab()
+            && matches!(&tab.kind, WorkTabKind::Project(p) if !p.pulls_only)
+        {
+            self.search_project(tab.id, tx);
+            return true;
+        }
         if (ev.is_command('f') || ev.is_command('g')) && !ev.mods.shift && !ev.mods.alt {
             return self.find_code(ev.is_command('g'), tx);
         }
@@ -1600,7 +1717,8 @@ impl WorkAreaState {
                     "p" => {
                         let projects = self.available_projects();
                         if projects.len() == 1 {
-                            self.open_project(&projects[0].id, &projects[0].title);
+                            let project = projects[0].clone();
+                            self.open_project(&project.id, &project.title);
                         } else {
                             tx.focus(LAUNCHER_SEARCH_KEY, true);
                         }
@@ -1624,11 +1742,21 @@ impl WorkAreaState {
         false
     }
 
-    /// Polls all in-flight workbench and simulator requests.
-    fn poll_local_project(&mut self, id: u64) -> bool {
+    // The poll loop already has the tab index. Reuse that borrow for every
+    // job, then start any follow-up requests after updating the tab.
+    fn poll_local_project(&mut self, index: usize, visible: bool) -> bool {
+        let tab = &mut self.tabs[index];
+        let id = tab.id;
+        let (WorkTabKind::Project(p) | WorkTabKind::File(p)) = &mut tab.kind else { return false };
         let mut changed = false;
-        if let Some((tab_id, res)) = self.project_tab_mut(id).and_then(|p| p.local.targets_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id) {
+        let (search_changed, hit) = p.poll_search(&self.client, visible && p.view == ProjectSubView::Files);
+        changed |= search_changed;
+        let mut open_match = false;
+        if !visible || p.view != ProjectSubView::Files {
+            p.folder.open_on_arrival = false;
+        }
+        if let Some((tab_id, res)) = p.local.targets_job.take() {
+            if tab_id == id {
                 p.targets_loading = false;
                 match res {
                     Ok(resp) => {
@@ -1640,37 +1768,50 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if let Some((tab_id, target, dir, res)) = self.project_tab_mut(id).and_then(|p| p.local.files_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, target, dir, res)) = p.local.files_job.take()
+            .or_else(|| p.local.files_filter_job.take()) {
+            if tab_id == id
                 && p.target == target
                 && p.path == dir
             {
                 p.files_loading = false;
+                let open = std::mem::take(&mut p.folder.open_on_arrival);
                 match res {
-                    Ok(resp) => {
+                    Ok(None) => changed |= p.entries.is_empty(),
+                    Ok(Some((resp, etag))) => {
                         changed |= p.entries.as_ref() != resp.entries || p.entries_truncated != resp.truncated
+                            || p.folder.total != resp.total || p.folder.next != resp.next_offset
                             || p.entries.is_empty() || p.files_error.is_some();
                         p.entries = resp.entries.into();
                         p.entries_truncated = resp.truncated;
+                        p.folder.total = resp.total;
+                        p.folder.etag = etag;
+                        p.folder.next = resp.next_offset;
+                        if p.folder.offset == 0 && p.folder.filter.is_empty() {
+                            p.folder.paged = resp.next_offset.is_some();
+                        }
                         p.files_error = None;
+                        open_match = open;
                     }
                     Err(err) => {
+                        p.folder.etag = None;
                         p.files_error = Some(err);
                         changed = true;
                     }
                 }
             }
         }
-        if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.file_job.take()) {
+        if let Some((tab_id, target, path, res)) = p.local.file_job.take() {
             let mut fetch_image = None;
             let client = self.client.clone();
-            if let Some(p) = self.project_tab_mut(tab_id)
+            if tab_id == id
                 && p.target == target
                 && p.selected_file.as_deref() == Some(path.as_str())
             {
                 p.file_loading = false;
                 match res {
-                    Ok(file) => {
+                    Ok(None) => {}
+                    Ok(Some(file)) => {
                         if p.file_content.as_ref() != Some(&file) || p.file_error.is_some() {
                             changed = true;
                             p.file_find.update(file.text.as_deref().unwrap_or_default(), false);
@@ -1698,21 +1839,19 @@ impl WorkAreaState {
             }
             if let Some((pid, tgt, pth, mime)) = fetch_image {
                 let client = self.client.clone();
-                if let Some(p) = self.project_tab_mut(id) {
-                    p.local.image_job.request((tab_id, pid, tgt, pth, mime), move |(id, pid, tgt, pth, mime)| {
-                        let res = client.content_bytes(&pid, &pth, &tgt).and_then(|bytes| {
-                            let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-                            let image = cache.load_mime(bytes, &mime, 640., 1.);
-                            image.wait().map_err(|_| "This image format cannot be previewed.".to_owned())?;
-                            Ok(image)
-                        });
-                        (id, tgt, pth, res)
+                p.local.image_job.request((tab_id, pid, tgt, pth, mime), move |(id, pid, tgt, pth, mime)| {
+                    let res = client.content_bytes(&pid, &pth, &tgt).and_then(|bytes| {
+                        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+                        let image = cache.load_mime(bytes, &mime, 640., 1.);
+                        image.wait().map_err(|_| "This image format cannot be previewed.".to_owned())?;
+                        Ok(image)
                     });
-                }
+                    (id, tgt, pth, res)
+                });
             }
         }
-        if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.image_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, target, path, res)) = p.local.image_job.take() {
+            if tab_id == id
                 && p.target == target
                 && p.selected_file.as_deref() == Some(path.as_str())
             {
@@ -1724,8 +1863,8 @@ impl WorkAreaState {
             changed = true;
         }
         let mut prefer_branch = false;
-        for (tab_id, target, scope, path, res) in [self.project_tab_mut(id).and_then(|p| p.local.changes_job.take()), self.project_tab_mut(id).and_then(|p| p.local.diff_job.take())].into_iter().flatten() {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        for (tab_id, target, scope, path, res) in [p.local.changes_job.take(), p.local.diff_job.take()].into_iter().flatten() {
+            if tab_id == id
                 && p.target == target
                 && p.changes_scope == scope
             {
@@ -1769,12 +1908,9 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if prefer_branch {
-            self.set_changes_scope(id, ChangesScope::Branch);
-        }
-        if let Some((tab_id, target, res)) = self.project_tab_mut(id).and_then(|p| p.local.changelogs_job.take()) {
-            let mut first_changelog = None;
-            if let Some(p) = self.project_tab_mut(tab_id)
+        let mut first_changelog = None;
+        if let Some((tab_id, target, res)) = p.local.changelogs_job.take() {
+            if tab_id == id
                 && p.target == target
             {
                 p.changelogs_loading = false;
@@ -1793,13 +1929,10 @@ impl WorkAreaState {
                     Err(err) => p.changelogs_error = Some(err),
                 }
             }
-            if let Some(path) = first_changelog {
-                self.select_changelog(tab_id, &path);
-            }
             changed = true;
         }
-        if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.changelog_file_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, target, path, res)) = p.local.changelog_file_job.take() {
+            if tab_id == id
                 && p.target == target
                 && p.selected_changelog.as_deref() == Some(path.as_str())
             {
@@ -1814,17 +1947,19 @@ impl WorkAreaState {
             }
             changed = true;
         }
-        if let Some((tab_id, res)) = self.project_tab_mut(id).and_then(|p| p.local.servers_job.take()) {
-            if let Some(p) = self.project_tab_mut(tab_id)
+        if let Some((tab_id, res)) = p.local.servers_job.take() {
+            if tab_id == id
                 && let Ok(resp) = res
             {
                 p.servers = resp.servers;
             }
             changed = true;
         }
-        if let Some(p) = self.project_tab_mut(id) {
-            changed |= p.extra.document.poll();
-        }
+        changed |= p.extra.document.poll();
+        if open_match && !p.search.open { self.open_folder_match(id); }
+        if let Some(index) = hit { self.open_hit(id, index, false); }
+        if prefer_branch { self.set_changes_scope(id, ChangesScope::Branch); }
+        if let Some(path) = first_changelog { self.select_changelog(id, &path); }
         changed
     }
 
@@ -1863,7 +1998,10 @@ impl WorkAreaState {
         if let Some(res) = self.projects_job.take() {
             match res {
                 Ok(resp) => {
-                    self.host_projects = resp.projects;
+                    if self.host_projects != resp.projects {
+                        self.ordered_projects.take();
+                        self.host_projects = resp.projects;
+                    }
                     self.projects_error = resp.error;
                 }
                 Err(err) => self.projects_error = Some(err),
@@ -1873,7 +2011,7 @@ impl WorkAreaState {
         for index in 0..self.tabs.len() {
             if matches!(self.tabs[index].kind, WorkTabKind::Project(_) | WorkTabKind::File(_)) {
                 let id = self.tabs[index].id;
-                changed |= self.poll_local_project(id);
+                changed |= self.poll_local_project(index, active == Some(index));
                 if active == Some(index) {
                     self.refresh_visible_files(id);
                 }

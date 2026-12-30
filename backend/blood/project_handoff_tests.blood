@@ -312,10 +312,10 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
     // project lead returns to this same worker and native provider thread.
     let retry = ""
     if !live {
-        // A tool update replaces the lead's provider session between requests.
+        // New tools must reach both a lead and its existing project worker.
         run_sql(h.tx,r#"UPDATE tot_codex_toolsets SET catalog='old-review-tools'
             WHERE provider_thread_id IN (SELECT provider_thread_id FROM orchestration_v2_projection_runs
-              WHERE thread_id GLOB 'tot-project-bot:*')"#,[])?
+              WHERE thread_id GLOB 'tot-project-bot:*' OR thread_id=?)"#,[w.thread.clone()])?
         let task = scalar(h.tx,"SELECT task_id FROM tot_review_tasks WHERE worker_run=?",w.run,"")?
         let next = "run:thread:${provider_component(w.thread)}:ordinal:${runs.len()+1}"
         let path = wh_checkout(h,w.thread)?
@@ -348,6 +348,12 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
     assert update.contains("The lead verified the extra check.") && !update.contains("Latest work checked by the lead.")
     if live { assert update.contains("unverified") && !update.contains(r#""review":"accept""#) }
     else {
+        let refreshed = wh_events(h,"thread/start")?
+        let workers = 0u64
+        for opened in refreshed {
+            if std.json.encode(opened.get("tools")?).contains("tot_forge_create_issue") { workers+=1 }
+        }
+        assert workers==2
         let tools = wh_events(h,"tool")?
         assert flag(tools[before+2],"ok") && flag(tools[before+3],"ok")
         assert attr(wh_json(attr(tools[before+3],"text"))?,"isolation")=="worktree"

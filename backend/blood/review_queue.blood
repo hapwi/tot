@@ -7,10 +7,11 @@ namespace tot
 
 // Workers whose branch is the pull request's branch, plus links saved earlier.
 priv fn review_workers(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT json_group_array(json_object('project',project,'thread',thread,'branch',branch,'key',key,'at',at)) FROM (
-        SELECT project_id project,thread_id thread,payload_json->>'branch' branch,NULL key,payload_json->>'updatedAt' at
+    first(tx,r#"SELECT json_group_array(json_object('project',project,'thread',thread,'branch',branch,'key',key,'at',at,'dismissed',json(dismissed))) FROM (
+        SELECT project_id project,thread_id thread,payload_json->>'branch' branch,NULL key,payload_json->>'updatedAt' at,
+            coalesce(payload_json->'$.dismissedPullRequests','[]') dismissed
           FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND coalesce(payload_json->>'branch','')!='' AND payload_json->>'worktreePath' IS NOT NULL
-        UNION ALL SELECT t.project_id,t.thread_id,NULL,lower((p.value->>'host')||'/'||(p.value->>'repository')||'#'||(p.value->>'number')),coalesce(p.value->>'linkedAt',t.payload_json->>'updatedAt')
+        UNION ALL SELECT t.project_id,t.thread_id,NULL,lower((p.value->>'host')||'/'||(p.value->>'repository')||'#'||(p.value->>'number')),coalesce(p.value->>'linkedAt',t.payload_json->>'updatedAt'),'[]'
           FROM orchestration_v2_projection_threads t,json_each(t.payload_json,'$.pullRequests') p
           WHERE t.deleted_at IS NULL AND json_type(t.payload_json,'$.pullRequests')='array' AND coalesce(p.value->>'source','')!='stack-dismissed')"#,[],"[]")?
 }
@@ -18,7 +19,8 @@ priv fn review_workers(tx: Tx) -> str needs { SQLite } fails { DbError } {
 // ?1 workers, ?2 one key or nothing for the whole queue.
 priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_each(coalesce((SELECT value FROM settings WHERE key='review-decisions'),'{}'))),
     helpers AS (SELECT p.key,w.value->>'thread' AS thread FROM tot_review_pulls p JOIN json_each(?1) w
-        ON w.value->>'key'=p.key OR (w.value->>'branch'=p.data->>'headBranch' AND w.value->>'project'=p.project_id)),
+        ON w.value->>'project'=p.project_id AND (w.value->>'key'=p.key OR (w.value->>'branch'=p.data->>'headBranch'
+          AND instr(coalesce(w.value->'dismissed','[]'),json_quote(p.key))=0))),
     assignments AS (SELECT key,value FROM settings WHERE key>='workers:' AND key<'workers;'),
     tasks AS (SELECT p.key,l.value->>'taskId' AS task,l.value->>'linkedAt' AS at FROM tot_review_pulls p,
           json_each((SELECT value FROM settings WHERE key='task-pr-links')) l WHERE lower(l.value->>'prId')=p.key
@@ -35,7 +37,7 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
           WHEN d.d->>'state'='approved' AND d.d->>'headSha' IS p.data->>'headSha' THEN 'merging'
           WHEN d.d->>'state'='rejected' THEN CASE WHEN d.d->>'headSha' IS p.data->>'headSha' THEN 'changes-requested' ELSE 'updated' END
           ELSE 'needs-review' END AS status
-        FROM tot_review_pulls p LEFT JOIN decisions d USING(key) WHERE p.data->>'$.ref.host'='github.com'),
+        FROM tot_review_pulls p LEFT JOIN decisions d USING(key) WHERE p.data->>'$.ref.host' IN ('github.com','source.tanstack.com')),
     items AS (SELECT j.key,j.project_id,j.status,j.data->>'updatedAt' AS updated,j.data->>'state' AS state,j.d,json_set(json_remove(j.data,'$.behind','$.canMerge','$.method','$.createdAt','$.review','$.mergeState'),
         '$.key',j.key,'$.status',j.status,'$.decision',json(j.d),
         '$.blockers',json((SELECT json_group_array(json_object('kind',kind,'text',text,'blocking',json(blocking))) FROM (
@@ -53,10 +55,12 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
 // key by index. Calling json_array in the join loads the entire settings table.
 priv const REVIEW_EVENTS: str = r#"event_projects AS (SELECT value AS project,json_array(?4,value) AS suffix FROM json_each(?3)),
     events AS (SELECT p.project,e.value AS event FROM event_projects p JOIN settings s ON s.key='pull-events:'||p.suffix,json_each(s.value,'$.events') e),
-    event_workers AS (SELECT value->>'project' project,value->>'thread' thread,value->>'key' link,value->>'branch' branch FROM json_each(?1)),
+    event_workers AS (SELECT value->>'project' project,value->>'thread' thread,value->>'key' link,value->>'branch' branch,value->'dismissed' dismissed FROM json_each(?1)),
     event_links AS (SELECT project,link,json_group_array(thread ORDER BY thread) threads FROM (
         SELECT project,link,thread FROM event_workers WHERE link IS NOT NULL
-        UNION SELECT w.project,p.key,w.thread FROM event_workers w JOIN tot_review_pulls p ON w.branch=p.data->>'headBranch'
+        UNION SELECT w.project,p.key,w.thread FROM event_workers w JOIN tot_review_pulls p
+          ON w.project=p.project_id AND w.branch=p.data->>'headBranch'
+            AND instr(coalesce(w.dismissed,'[]'),json_quote(p.key))=0
     ) GROUP BY project,link),
     shared AS (SELECT CASE WHEN l.threads IS NULL THEN e.event ELSE json_set(e.event,'$.threadIds',json(l.threads)) END AS event
         FROM events e LEFT JOIN event_links l ON l.project=e.project AND l.link=e.event->>'key')"#
@@ -85,7 +89,7 @@ priv fn review_list(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { 
             ORDER BY data->>'state'='open' DESC,updated DESC LIMIT 240)
         SELECT json_object('items',json((SELECT json_group_array(json(item) ORDER BY updated DESC) FROM queue)),
           'waiting',(SELECT count(*) FROM queue WHERE status IN ('needs-review','updated')),
-          'chatPullRequests',json((SELECT json_group_array(json(pull) ORDER BY state='open' DESC,updated DESC) FROM chat)),
+          'sourceDetail',json('true'),'chatPullRequests',json((SELECT json_group_array(json(pull) ORDER BY state='open' DESC,updated DESC) FROM chat)),
           'pullEvents',json((SELECT json_group_array(json(event)) FROM shared)),
           'errors',json((SELECT json_group_array(json_object('title',title,'message',error)) FROM (SELECT p.value->>'title' AS title,r.error FROM tot_review_projects r
             JOIN settings s ON s.key='discovery' JOIN json_each(s.value,'$$.projects') p ON p.value->>'id'=r.project_id
@@ -157,18 +161,36 @@ fn review_http(host: Tx, execution: u64, req: http.Request) -> http.Response
     if env=="" { return denied(400,"Tot Chat is not connected yet.") }
     let data = try {
         if action=="list" {
-            refresh_reviews(host,local_projects(host,tx,"")?,55000)?
+            // An explicit refresh asks for new observations. Passive clients
+            // share the recent copy with the background reader.
+            let age = if flag(input.to_value(),"refresh") { 0i64 } else { 55000i64 }
+            refresh_reviews(host,local_projects(host,tx,"")?,age)?
             review_list(host,tx,env)?
         } else if action=="activity" { review_activity(host,tx,env)? } else {
             let ref = first(host,r#"SELECT CASE WHEN json_type(?1,'$.ref.projectId')='text' AND json_type(?1,'$.ref.repository')='text' AND json_type(?1,'$.ref.number')='integer'
-                AND ?1->>'$.ref.number'>0 AND lower(coalesce(?1->>'$.ref.host','github.com'))='github.com' THEN ?1->'ref' ELSE '' END"#,[raw.clone()],"")?
+                AND ?1->>'$.ref.number'>0 AND lower(coalesce(?1->>'$.ref.host','github.com')) IN ('github.com','source.tanstack.com')
+                THEN ?1->'ref' ELSE '' END"#,[raw.clone()],"")?
             if ref=="" { return denied(400,"Choose a pull request.") }
             let known = local_projects(host,tx,scalar(host,"SELECT ?->>'projectId'",ref,"")?)?
             if known.len()!=1 { return denied(400,"This project is no longer registered here.") }
             let repository = scalar(host,"SELECT ?->>'repository'",ref,"")?
             let number = std.num.parse_i64(scalar(host,"SELECT ?->>'number'",ref,"")?) ?? 0
-            refresh_review(host,known[0],repository,number)?
-            let key = "github.com/${std.text.lower(repository)}#$number"
+            let forge = scalar(host,"SELECT lower(coalesce(?->>'host','github.com'))",ref,"")?
+            if forge=="source.tanstack.com" {
+                if action!="read" { return denied(403,"Open this pull request on Source to make changes.") }
+                let origin = pull_origin(known[0].root)
+                if origin.0!=forge || std.text.lower(origin.1)!=std.text.lower(repository) {
+                    return denied(400,"That pull request belongs to another repository. Refresh the review queue.")
+                }
+                let row = source_view(host,known[0].root,origin.1,"$number",false)?
+                if channel_environment(host,tx)?!=env || pull_origin(known[0].root)!=origin ||
+                    main_project_root(host,tx,known[0].entry.id)?!=known[0].root || bench_workspace(host,tx,known[0].entry.id,"")?=="" {
+                    return denied(409,"The project registration changed. Refresh the review queue.")
+                }
+                let repo = scalar(host,"SELECT json_object('nameWithOwner',?)",origin.1,"")?
+                transaction(host.db,true,|mut t: Tx| -> () { save_pulls(t,known[0],repo,"[$row]",true,forge)? })?
+            } else { refresh_review(host,known[0],repository,number)? }
+            let key = "$forge/${std.text.lower(repository)}#$number"
             let item = pull_read(host,tx,key)?
             if item=="" { return denied(400,"This pull request is no longer available.") }
             let pull = scalar(host,"SELECT data FROM tot_review_pulls WHERE key=?",key,"{}")?

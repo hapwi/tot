@@ -20,6 +20,7 @@ struct ConversationView: View {
     private static let cardGap: CGFloat = 6
     @State private var userScrolling = false
     @State private var dragStartOffset: CGFloat?
+    @State private var dragSequence = 0
     @State private var tail = TranscriptTail()
     @State private var newReplies = UnreadReplyBoundary()
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
@@ -27,7 +28,7 @@ struct ConversationView: View {
     @State private var scroller = TranscriptScroller()
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
-    @State private var visibleHistoryAnchor: String?
+    @State private var historyVisible = false
     @State private var dockViewport = ComposerDockViewport()
     @Binding var questionTarget: String?
     private let composerCovered: Bool
@@ -112,11 +113,16 @@ struct ConversationView: View {
             let start = firstDisplayedID.flatMap { id in allRows.firstIndex { $0.id == id } }
                 ?? max(0, allRows.count - TranscriptEnd.historyBatch)
             let rows = allRows[start...]
+            // A date heading can move to the new page. Anchor the first actual message.
+            let firstRow = rows.prefix(2).first { row in
+                if case .day = row { return false }
+                return true
+            }?.id
             let historyReady = rows.isEmpty || (tail.landed && !preparingReadingPosition)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: tail.following && !userScrolling) {
                 VStack(spacing: 0) {
-                    history(firstRow: rows.first?.id, start: start)
+                    history(firstRow: firstRow, start: start)
                     // An empty saved copy is not an empty conversation; keep loading visible until
                     // the host confirms its history.
                     if store.state == nil || (rows.isEmpty && store.restoredSnapshot) {
@@ -205,6 +211,7 @@ struct ConversationView: View {
             .onScrollPhaseChange { _, phase, context in
                 let wasScrolling = userScrolling
                 if phase == .tracking || (phase == .interacting && dragStartOffset == nil) {
+                    dragSequence &+= 1
                     dragStartOffset = TranscriptEnd(context.geometry).offset
                     // Keep the same rows under the reader if the live tail advances mid-drag.
                     if firstDisplayedID == nil { firstDisplayedID = rows.first?.id }
@@ -219,6 +226,7 @@ struct ConversationView: View {
                 // Tracking starts before the keyboard and composer begin to change the inset.
                 userScrolling = !returning && (phase == .tracking || phase == .interacting || phase == .decelerating)
                 if phase == .idle {
+                    let movedEarlier = dragStartOffset.map { TranscriptEnd(context.geometry).offset < $0 - 2 } ?? false
                     dragStartOffset = nil
                     if returning && !tail.atEnd {
                         moveToLatest(animated: false)
@@ -236,7 +244,10 @@ struct ConversationView: View {
                                 firstDisplayedID = nil
                             }
                         }
-                        if !tail.following { revealEarlier(above: visibleHistoryAnchor) }
+                        if !tail.following, historyVisible, movedEarlier, store.phase == "Connected",
+                           !store.restoredSnapshot, !preparingReadingPosition {
+                            requestEarlier(above: firstRow, start: start)
+                        }
                     }
                 }
             }
@@ -431,22 +442,40 @@ struct ConversationView: View {
         if start > 0 || store.hasOlder {
             Button {
                 tail.following = false
-                Task {
-                    if start == 0 { await store.loadOlder() }
-                    revealEarlier(above: firstRow)
-                }
+                requestEarlier(above: firstRow, start: start)
             } label: {
                 HStack(spacing: 6) {
-                    if store.busy { ProgressView().controlSize(.mini) }
-                    Text(store.busy ? "Loading earlier messages…" : "Load earlier messages")
+                    if store.loadingHistory { ProgressView().controlSize(.mini) }
+                    Text(store.loadingHistory ? "Loading earlier messages…" : "Load earlier messages")
                 }
                 .font(.tot(.footnote)).frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
-            .disabled(store.busy).padding(.bottom, 8)
-            .onScrollVisibilityChange { visible in
-                visibleHistoryAnchor = visible && start > 0 ? firstRow : nil
+            .disabled(store.loadingHistory || store.busy).padding(.bottom, 8)
+            .onScrollVisibilityChange { historyVisible = $0 }
+            .onDisappear { historyVisible = false }
+        }
+    }
+
+    private func requestEarlier(above firstRow: String?, start: Int) {
+        if start > 0 { revealEarlier(above: firstRow); return }
+        guard store.hasOlder, !store.loadingHistory, !store.busy else { return }
+        let key = readingKey
+        let drag = dragSequence
+        let previous = firstDisplayedID
+        let previousIndex = store.conversationRows.firstIndex { $0.id == firstRow }
+        firstDisplayedID = firstRow
+        Task {
+            await store.loadOlder()
+            // A jump to latest, a new drag or a host switch supersedes this anchor.
+            guard readingKey == key, drag == dragSequence, !tail.following, !userScrolling,
+                  firstDisplayedID == firstRow else { return }
+            guard let previousIndex, let index = store.conversationRows.firstIndex(where: { $0.id == firstRow }),
+                  index > previousIndex else {
+                firstDisplayedID = previous
+                return
             }
+            revealEarlier(above: firstRow)
         }
     }
 

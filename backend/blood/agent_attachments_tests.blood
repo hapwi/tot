@@ -1,0 +1,81 @@
+namespace tot
+
+test "workspace file tickets require exact bytes, one owner and retry-safe chat, worker and project delivery" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-upload", |dir: str| -> () { wh_case(dir,"workspace_files")? })?
+    }
+}
+
+priv fn upload_status(url: str, text: str, browser: bool=false) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command("curl")
+    for arg in ["--max-time","5","--noproxy","*","-sS","-o","/dev/null","-w","%{http_code}","--data-binary",text.clone(),url.clone()] {
+        std.sys.arg(mut cmd,arg)
+    }
+    if browser { std.sys.arg(mut cmd,"-H"); std.sys.arg(mut cmd,"Origin: https://example.invalid") }
+    let result = std.sys.run_bytes(cmd,4096)?
+    assert result.status is .Code { code: 0 }
+    result.stdout.to_str()?
+}
+
+priv fn workspace_ticket(mut h: HandoffHost) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_tool(mut h,"Upload","tot_attachment_prepare_upload",
+        r#"{"upload":{"type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":5}}"#,true)?
+}
+
+priv fn workspace_files_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let ticket = workspace_ticket(mut h)?
+    let id = attr(ticket,"attachmentId")
+    let url = attr(ticket,"uploadUrl")
+    assert url=="${h.origin}${attr(ticket,"relativeUrl")}" && !url.contains(id)
+    assert upload_status(url,"hello",true)?=="403"
+    assert upload_status(url,"bad")?=="400"
+    assert upload_status(url,"hello")?=="201"
+    assert upload_status(url,"hello")?=="404"
+    let args = "{\"clientRequestId\":\"show\",\"message\":\"Read this\",\"attachments\":[{\"id\":\"$id\"}]}"
+    let result = wh_tool(mut h,"Post","tot_thread_send_attachments",args,true)?
+    assert attr(result,"delivery")=="shown"
+    let message = attr(result,"messageId")
+    assert scalar(h.tx,"SELECT CAST(data AS TEXT) FROM tot_photos WHERE message_id=?",message,"")?=="hello"
+    assert wh_tool(mut h,"Retry","tot_thread_send_attachments",args,true)?==result
+    let _ = wh_tool(mut h,"Conflict","tot_thread_send_attachments",args.replace("Read this","Changed"),false)?
+    let _ = wh_tool(mut h,"Discard sent","tot_attachment_discard","{\"attachmentId\":\"$id\"}",false)?
+    let unused = workspace_ticket(mut h)?
+    let _ = wh_tool(mut h,"Discard pending","tot_attachment_discard","{\"attachmentId\":\"${attr(unused,"attachmentId")}\"}",true)?
+    assert upload_status(attr(unused,"uploadUrl"),"hello")?=="404"
+    let expired = workspace_ticket(mut h)?
+    run_sql(h.tx,"UPDATE tot_upload_tickets SET expires=0 WHERE id=?",[attr(expired,"attachmentId")])?
+    assert upload_status(attr(expired,"uploadUrl"),"hello")?=="404"
+    let discarded = workspace_ticket(mut h)?
+    let gone = attr(discarded,"attachmentId")
+    assert upload_status(attr(discarded,"uploadUrl"),"hello")?=="201"
+    let _ = wh_tool(mut h,"Discard file","tot_attachment_discard","{\"attachmentId\":\"$gone\"}",true)?
+    assert scalar(h.tx,"SELECT 1 FROM tot_photos WHERE id=?",gone,"")?==""
+    let pending = workspace_ticket(mut h)?
+    assert upload_status(attr(pending,"uploadUrl"),"hello")?=="201"
+    let batch = wh_tool(mut h,"Open","tot_create_threads","{\"projectId\":\"${h.project}\",\"threads\":[{\"title\":\"Files\"}],\"evidence\":\"Open\"}",true)?
+    let project = attr(batch.get("threads")?.at(0)?,"threadId")
+    let send = "{\"threadId\":\"$project\",\"evidence\":\"Share files\",\"message\":\"Review\",\"attachments\":[{\"id\":\"${attr(pending,"attachmentId")}\"}]}"
+    let _ = wh_tool(mut h,"Share files","tot_thread_send_attachments",send.replace(attr(pending,"attachmentId"),id),false)?
+    let _ = wh_tool(mut h,"Wrong metadata","tot_thread_send_attachments",send.replace("\"id\":","\"name\":\"changed.txt\",\"id\":"),false)?
+    let sent = wh_tool(mut h,"Share files","tot_thread_send_attachments",send.replace("Review","HOLD"),true)?
+    let _ = wh_event(h,"holding",0)?
+    let queued = wh_tool(mut h,"Share files","tot_thread_send_attachments",send,true)?
+    assert attr(queued,"status")=="queued"
+    std.sys.write_text("${h.root}/release","")?
+    assert attr(sent,"threadId")==project && attr(wh_settled(h,project,2)?.at(1)?,"status")=="completed"
+    assert scalar(h.tx,"SELECT payload_json->>'createdBy' FROM orchestration_v2_projection_messages WHERE message_id=?",attr(sent,"messageId"),"")?=="agent"
+    let worker = wh_launch(mut h,"Read assignment",false)?
+    let _ = wh_settled(h,worker.thread,1)?
+    let extra = workspace_ticket(mut h)?
+    assert upload_status(attr(extra,"uploadUrl"),"hello")?=="201"
+    let deliver = send.replace(project,worker.thread).replace(attr(pending,"attachmentId"),attr(extra,"attachmentId"))
+    let follow = wh_tool(mut h,"Share files","tot_thread_send_attachments",deliver,true)?
+    assert attr(follow,"threadId")==worker.thread
+    assert attr(wh_settled(h,worker.thread,2)?.at(1)?,"status")=="completed"
+    let .Text(window) = worker_window(h.tx,worker.thread,true,true,"","")?.body else { assert false; return }
+    assert window.contains("notes.txt")
+    assert scalar(h.tx,"SELECT attachments->>'$[0].name' FROM tot_photo_sets WHERE thread_id=?",worker.thread,"")?=="notes.txt"
+}

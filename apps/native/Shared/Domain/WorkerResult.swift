@@ -8,8 +8,10 @@ struct WorkerResult {
     let unreported: Bool
 
     init?(_ message: ChatMessage) {
-        guard message.role == "assistant",
-              message.sourceID.range(of: #"^tot-fact:[a-f0-9]{40}$"#, options: .regularExpression) != nil,
+        guard message.role == "assistant" else { return nil }
+        let source = message.sourceID
+        guard source.hasPrefix("tot-fact:"),
+              source.range(of: #"^tot-fact:[a-f0-9]{40}$"#, options: .regularExpression) != nil,
               let match = message.text.firstMatch(of: /^\*\*(?:Sol's update|Worker update)\*\* · Run (completed|failed)(?: · ([^\n]+))?\n\n([\s\S]*)$/) else { return nil }
         failed = match.1 == "failed"
         title = match.2.map(String.init) ?? (failed ? "Worker problem" : "Worker result")

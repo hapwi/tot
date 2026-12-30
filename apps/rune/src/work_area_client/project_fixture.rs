@@ -129,7 +129,7 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
     ]
     .iter()
     .all(|header| headers.contains(header));
-    let detail = json!({
+    let mut detail = json!({
         "number":17, "repository":"example/demo", "title": if pull_revision == 0 { "Local fixture PR" } else { "Updated fixture PR" },
         "status": if pull_revision == 0 { "open" } else { "merged" }, "canWrite":true,
         "headSha": if pull_revision == 0 { "fixture-head" } else { "new-head" }, "changedFiles":3,
@@ -137,6 +137,13 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
                  {"path":"src/second.rs","additions":181}, {"path":"asset.png"}],
     });
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let source = query.contains("projectId=source");
+    if source {
+        detail["baseSha"] = json!("fixture-base");
+        detail["url"] = json!("https://source.tanstack.com/@example/demo/pull/17");
+    }
+    let matched = paired && query.contains("forge=source.tanstack.com")
+        && query.contains("repository=example%2Fdemo");
     let mut status = "200 OK";
     let mut mime = "application/json";
     let mut instance = "test-instance";
@@ -164,11 +171,33 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
             status = if pull_revision == 2 { "502 Bad Gateway" } else { "403 Forbidden" };
             json!({"error": "Fixture read failed"}).to_string()
         }
+        "/api/workbench/github/pull-requests" if source =>
+            json!({"repository":"example/demo","sourceDetail":true,"pullRequests":[detail]}).to_string(),
+        "/api/workbench/github/pull-request" if source && !matched => "{}".into(),
+        "/api/workbench/github/pull-request/diff" if source && !(matched && query.contains("head=fixture-head")
+            && query.contains("base=fixture-base")) => {
+            status = "409 Conflict";
+            json!({"error":"Wrong revision"}).to_string()
+        }
         "/api/workbench/github/pull-requests" => json!({"pullRequests":[detail]}).to_string(),
         "/api/workbench/github/pull-request" => detail.to_string(),
         "/api/workbench/github/pull-request/action" if paired && serde_json::from_slice::<Value>(&body)
             .is_ok_and(|body| body == json!({"action":"comment","body":"Verified\nlocally","projectId":"demo","number":17}))
             => detail.to_string(),
+        "/api/workbench/files" if paired && query.contains("path=large") => {
+            if headers.contains("if-none-match: \"large\"") {
+                status = "304 Not Modified";
+                extra = "ETag: \"large\"\r\n";
+                String::new()
+            } else if query.contains("filter=zebra") || query.contains("offset=500") {
+                json!({"entries":[{"name":"zebra.rs","path":"large/zebra.rs","kind":"file"}],
+                    "total": if query.contains("filter=") { 1 } else { 501 }}).to_string()
+            } else {
+                extra = "ETag: \"large\"\r\n";
+                json!({"entries": (0..500).map(|i| json!({"name":format!("item{i}"),"path":format!("large/item{i}"),"kind":"file"})).collect::<Vec<_>>(),
+                    "truncated":true, "total":501, "nextOffset":500}).to_string()
+            }
+        }
         "/api/workbench/files" if query.contains("path=src") => json!({"entries":[
             {"name":"first.rs","path":"src/first.rs","kind":"file"},
             {"name":"second.rs","path":"src/second.rs","kind":"file"},
@@ -178,7 +207,15 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
         "/api/workbench/file" if query.contains("guide.md") => json!({
             "kind":"text", "text":"[Inspect line](first.rs#L70)\n\n<img src=\"diagram.svg\" alt=\"Diagram\">"
         }).to_string(),
+        "/api/workbench/file" if paired && headers.contains("if-none-match: \"first\"") && !updated => {
+            status = "304 Not Modified";
+            extra = "ETag: \"first\"\r\n";
+            if query.contains("wrong-instance") { instance = "other-instance"; }
+            if query.contains("wrong-version") { extra = "ETag: \"second\"\r\n"; }
+            String::new()
+        }
         "/api/workbench/file" => {
+            extra = if updated { "ETag: \"second\"\r\n" } else { "ETag: \"first\"\r\n" };
             let mut text = "pub fn fixture() {}\n".repeat(100);
             if updated { text.push_str("// live refresh update"); }
             json!({"kind":"text","text":text}).to_string()
@@ -203,6 +240,23 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
         "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nx-tot-instance: {instance}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{result}",
         result.len()
     );
+}
+
+#[test]
+fn file_refresh_reuses_only_the_same_paired_host_and_version() {
+    let fixture = Fixture::start();
+    let client = fixture.client();
+    let first = client.file("demo", "first.rs", "checkout").unwrap();
+    let tag = first.etag.as_deref();
+    assert_eq!(tag, Some("\"first\""));
+    assert!(client.refresh_file("demo", "first.rs", "checkout", tag).unwrap().is_none());
+    for path in ["wrong-instance", "wrong-version"] {
+        assert!(client.refresh_file("demo", path, "checkout", tag).is_err());
+    }
+    fixture.update_file();
+    let next = client.refresh_file("demo", "first.rs", "checkout", tag).unwrap().unwrap();
+    assert_ne!(next.text, first.text);
+    assert_eq!(next.etag.as_deref(), Some("\"second\""));
 }
 
 #[test]

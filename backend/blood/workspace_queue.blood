@@ -1,0 +1,189 @@
+namespace tot
+
+// Keep the two delivery mechanisms separate. A provider start has a V2 run
+// id. A follow-up only gets its run at checkpoint capture, so its stable
+// command id identifies it until then. Neither includes restart requests.
+priv const WORKSPACE_QUEUE: str = r#"WITH items AS (
+    SELECT q.run_id id,q.message_id mid,'message' kind,m.payload_json->>'text' text,
+        coalesce(json_array_length(m.payload_json,'$.attachments'),0) attachments,m.created_at created,
+        coalesce(r.payload_json->>'queuePosition',r.ordinal) position,r.ordinal ordinal
+    FROM tot_codex_queue q JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+    JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+    WHERE q.thread_id=?1 AND r.status='queued' AND r.payload_json->>'startedAt' IS NULL AND m.role='user'
+      AND m.message_id=r.payload_json->>'userMessageId' AND m.payload_json->>'notification' IS NULL
+      AND m.payload_json->>'delegatedCompletion' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
+    UNION ALL
+    SELECT command_id,command_id,'followup',message,coalesce(json_array_length(input_json,'$[4]'),0),created_at,coalesce(accepted_json->>'queuePosition',rowid),rowid
+      FROM tot_worker_followups WHERE thread_id=?1 AND environment_id=?2 AND delivery='queue' AND status='pending'),
+    ordered AS (SELECT *,row_number() OVER(ORDER BY kind DESC,position,ordinal) pos FROM items)
+"#
+
+priv fn workspace_queue_read(tx: Tx, env: str, thread: str, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    let entry = r#"json_object('queuedRunId',id,'messageId',mid,'text',substr(text,1,?3+0),
+        'truncated',json(CASE WHEN length(text)>?3+0 THEN 'true' ELSE 'false' END),
+        'attachmentCount',attachments,'createdAt',created,'position',pos)"#
+    if attr(args,"action")=="read" {
+        return first(tx,"$WORKSPACE_QUEUE SELECT $entry FROM ordered WHERE id=?4",
+            [thread.clone(),env.clone(),"16000",attr(args,"queuedRunId")],"That message is no longer queued.")?
+    }
+    let cursor = member(args,"cursor").as_i64() ?? 0i64
+    let count = member(args,"limit").as_i64() ?? 25i64
+    first(tx,"""
+        $WORKSPACE_QUEUE SELECT json_object('items',json_group_array($entry ORDER BY pos),
+          'nextCursor',CASE WHEN (SELECT count(*) FROM ordered)>?4+?5 THEN ?4+?5 END)
+        FROM ordered WHERE pos>?4+0 AND pos<=?4+?5
+        """,[thread.clone(),env.clone(),"240","$cursor","$count"],"")?
+}
+
+priv fn workspace_reorder(tx: Tx, record: str, env: str, thread: str, id: str, before: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if before==id { return false }
+    let rows = first(tx,"""
+        $WORKSPACE_QUEUE, goal AS (SELECT coalesce((SELECT pos FROM ordered WHERE id=?4),count(*)+1) dest FROM ordered),
+        ranked AS (SELECT id,kind,position,row_number() OVER(ORDER BY CASE WHEN id=?3 THEN dest*2-1 ELSE pos*2 END) new_pos
+           FROM ordered,goal WHERE (?4='' OR EXISTS(SELECT 1 FROM ordered WHERE id=?4)))
+        SELECT json_group_array(json_object('id',id,'kind',kind,'old',position,'new',new_pos))
+          FROM ranked HAVING count(DISTINCT kind)=1 AND count(*)<=1000 AND max(id=?3)=1
+        """,[thread.clone(),env.clone(),id.clone(),before.clone()],"")?
+    if rows=="" { return false }
+    let items = std.json.decode<std.json.Value>(rows)?
+    let now = worker_now(tx)?
+    for i in 0..items.len() {
+        let item = items.at(i) ?? fail DbError { code:19 }
+        if member(item,"old")==member(item,"new") { continue }
+        let raw = std.json.encode(item)
+        if attr(item,"kind")=="followup" {
+            if first(tx,r#"UPDATE tot_worker_followups SET accepted_json=json_set(accepted_json,'$.queuePosition',?1->>'new')
+                WHERE command_id=?1->>'id' AND thread_id=?2 AND status='pending' AND delivery='queue' RETURNING 1"#,
+                [raw,thread.clone()],"")?!="1" { fail DbError { code:19 } }
+        } else {
+            let run = first(tx,r#"SELECT json_set(payload_json,'$.queuePosition',?1->>'new')
+                FROM orchestration_v2_projection_runs WHERE run_id=?1->>'id' AND thread_id=?2 AND status='queued'"#,
+                [raw,thread.clone()],"")?
+            if run=="" { fail DbError { code:19 } }
+            workspace_event(tx,record,"run.updated",run,now)?
+        }
+    }
+    true
+}
+
+priv fn workspace_edit_message(tx: Tx, record: str, thread: str, run: str, text: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let row = first(tx,r#"SELECT m.payload_json FROM tot_codex_queue q JOIN orchestration_v2_projection_messages m
+        USING(thread_id,run_id,message_id) WHERE q.thread_id=? AND q.run_id=? AND m.payload_json->>'createdBy'='user'"#,
+        [thread.clone(),run.clone()],"")?
+    if row=="" || units(text)>20000 { return false }
+    let id = scalar(tx,"SELECT ?->>'id'",row,"")?
+    let previous = scalar(tx,"SELECT ?->>'text'",row,"")?
+    if thread.starts_with("tot-project-bot:") {
+        let source = first(tx,r#"SELECT source_id FROM tot_project_chat WHERE thread_id=? AND message_id=? AND run_id=?
+            AND NOT EXISTS(SELECT 1 FROM tot_project_handoffs h WHERE h.lead_run=?3)"#,
+            [thread.clone(),id.clone(),run.clone()],"")?
+        let input = stored_json(tx,"project-bot-input:$source")?.as_str() ?? ""
+        if source=="" || input=="" || scalar(tx,"SELECT ?->>5",input,"")?!=previous { return false }
+        let changed = first(tx,"SELECT json_set(?,'$[5]',?)",[input.clone(),text.clone()],"")?
+        if first(tx,"UPDATE tot_project_chat SET identity_hash=? WHERE source_id=? AND identity_hash=? RETURNING 1",
+            [digest(changed),source.clone(),digest(input)],"")?!="1" { fail DbError { code:19 } }
+        save_setting(tx,"project-bot-input:$source",std.json.encode(changed))?
+    } else if thread.starts_with("tot-chat:") {
+        if first(tx,r#"UPDATE work SET request=?1 WHERE id=?2 AND message_id=?2 AND thread_id=?3 AND run_id=?4
+            AND request=?5 AND status='sending' RETURNING 1"#,[text.clone(),id.clone(),thread.clone(),run.clone(),previous.clone()],"")?!="1" { return false }
+        if first(tx,"UPDATE messages SET text=?1 WHERE id=?2 AND work_id=?2 AND role='user' AND text=?3 RETURNING 1",
+            [text.clone(),id.clone(),previous.clone()],"")?!="1" { fail DbError { code:19 } }
+    }
+    let context = first(tx,"SELECT json_object('version',1,'records',json(records)) FROM tot_composer_inputs WHERE thread_id=? AND message_id=?",
+        [thread.clone(),id.clone()],"")?
+    if context!="" {
+        run_sql(tx,"UPDATE tot_composer_inputs SET original=?,prompt=? WHERE thread_id=? AND message_id=?",
+            [text.clone(),composer_prompt(tx,text,context)?,thread.clone(),id])?
+    }
+    let now = worker_now(tx)?
+    let body = first(tx,"SELECT json_set(?,'$.text',?,'$.updatedAt',?)",[row,text.clone(),now.clone()],"")?
+    workspace_event(tx,record,"message.updated",body,now)?
+    true
+}
+
+priv fn workspace_steer_followup(tx: Tx, env: str, record: str, thread: str, active: str, command: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let data = std.json.decode<std.json.Value>(record)?
+    let owner = worker_binding(tx,tx,env,thread,active,data)?
+    if owner.is_null() || !worker_continuation_allowed(tx,owner)? || marked(tx,"stopped-run:$active")? ||
+       marked(tx,"stop:${attr(owner,"originId")}")? || marked(tx,"stopped-run:${attr(owner,"parentRunId")}")? ||
+       (attr(data,"runtimeMode")=="auto-accept-edits" && worker_edit_state(tx,tx,env,thread,active)?=="") { return false }
+    let row = first(tx,r#"SELECT json_object('sender',f.sender,'text',f.message,'input',f.input_json)
+        FROM tot_worker_followups f JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE f.thread_id=?1 AND f.command_id=?2 AND f.environment_id=?3 AND f.delivery='queue' AND f.status='pending'
+          AND f.sender=?4 AND r.run_id=?5 AND r.status='running' AND json_type(f.input_json,'$[3]') IS NULL
+          AND (f.selection_json='' OR json(f.selection_json)=r.payload_json->'modelSelection')
+          AND NOT EXISTS(SELECT 1 FROM tot_worker_followups WHERE thread_id=?1 AND status='pending' AND delivery='restart')"#,
+        [thread.clone(),command.clone(),env.clone(),attr(owner,"parentThreadId"),active.clone()],"")?
+    if row=="" { return false }
+    let ask = std.json.decode<std.json.Value>(row)?
+    if steer_worker_followup(tx,env,thread,active,command,attr(ask,"text"),attr(ask,"sender"),attr(ask,"input"),worker_now(tx)?)?=="" {
+        return false
+    }
+    run_sql(tx,"DELETE FROM tot_worker_followups WHERE command_id=? AND status='pending'",[command.clone()])?
+    true
+}
+
+priv fn workspace_promote(tx: Tx, env: str, thread: str, queued: str, active: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(tx,"SELECT 1 FROM json_each(?) WHERE value=?",[steer_candidates(tx,thread,active)?,queued.clone()],"")?=="" {
+        return false
+    }
+    if thread.starts_with("tot-chat:") {
+        promote_chat_input(tx,env,thread,queued,active)?
+    } else {
+        if remove_queued(tx,env,thread,queued,active)?.status!=200 { return false }
+        if thread.starts_with("tot-project-bot:") {
+            let message = first(tx,r#"INSERT INTO tot_project_steers
+                SELECT source_id,identity_hash,environment_id,bot_id,project_id,thread_id,message_id,?1,accepted_at
+                  FROM tot_project_chat WHERE thread_id=?2 AND run_id=?3 RETURNING message_id"#,
+                [active.clone(),thread.clone(),queued.clone()],"")?
+            if message=="" { fail DbError { code:19 } }
+            run_sql(tx,"DELETE FROM tot_project_models WHERE thread_id=? AND message_id=?",[thread.clone(),message])?
+            run_sql(tx,"DELETE FROM tot_project_chat WHERE thread_id=? AND run_id=?",[thread.clone(),queued.clone()])?
+        }
+    }
+    true
+}
+
+priv fn workspace_queue(tx: Tx, c: WorkspaceCall, record: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = scalar(tx,"SELECT ?->>'id'",record,"")?
+    let action = attr(c.args,"action")
+    let id = attr(c.args,"queuedRunId")
+    if action!="list" && id=="" { return "Supply queuedRunId from the current queue." }
+    if action=="read" || action=="list" { return workspace_queue_read(tx,c.env,thread,c.args)? }
+    if !workspace_evidence(tx,c)? { return "Quote the user's queue instruction in evidence." }
+    let kind = first(tx,"$WORKSPACE_QUEUE SELECT kind FROM ordered WHERE id=?3",
+        [thread.clone(),c.env.clone(),id.clone()],"")?
+    if kind=="" { return "That message is no longer queued." }
+    let ok = false
+    if action=="edit" {
+        let text = attr(c.args,"text")
+        let origin = if c.role=="l" { lead_request(tx,tx,c.plan)? } else { main_tool_request(tx,tx,c.plan)? }
+        if text.trim()=="" || !origin.contains(text) { return "Use the user's exact replacement text." }
+        if kind=="followup" {
+            ok = units(text)<=60000 && first(tx,r#"UPDATE tot_worker_followups SET message=?
+                WHERE thread_id=? AND command_id=? AND status='pending' AND delivery='queue' RETURNING 1"#,
+                [text.clone(),thread.clone(),id.clone()],"")?=="1"
+        } else { ok = workspace_edit_message(tx,record,thread,id,text)? }
+    } else if action=="cancel" {
+        ok = if kind=="followup" { cancel_queued_followup(tx,c.env,thread,id)? }
+            else { remove_queued(tx,c.env,thread,id,"")?.status==200 }
+    } else if action=="reorder" {
+        if !c.args.get_view("beforeRunId").is_some() { return "Set beforeRunId to another queued id or null to move to the end." }
+        ok = workspace_reorder(tx,record,c.env,thread,id,attr(c.args,"beforeRunId"))?
+    } else if action=="promote_to_steer" {
+        let active = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='running'",thread,"")?
+        let expected = attr(c.args,"targetRunId")
+        if active=="" || (expected!="" && expected!=active) { return "The target run is no longer active." }
+        let sent = if kind=="followup" { workspace_steer_followup(tx,c.env,record,thread,active,id)? }
+            else { workspace_promote(tx,c.env,thread,id,active)? }
+        if !sent { return "That message cannot steer this run. It remains queued." }
+        return scalar(tx,"SELECT json_object('delivery','steered','runId',?)",active,"")?
+    }
+    if !ok { return "That change is unavailable. Refresh the queue and check the selected message." }
+    first(tx,"SELECT json_object('queuedRunId',?,'action',?,'status','accepted')",[id,action],"")?
+}

@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
+- Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
+- Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
+- Edit and resend a copy of your instructions on desktop or iPhone without losing a draft.
+- Recover code from before or after a project or worker run in a separate checkout, leaving the bot’s folder and later edits intact.
+- Check work and pending plan decisions, message Tot or a project, and start a saved routine from iPhone Shortcuts. Open reviews, terminals, routines and current work from the new Home Screen widget.
+- Respond to a running terminal from desktop or iPhone, including prompts and interrupts. Input follows the selected process and turns off while output is frozen.
+- Draft comments on either side of a pull request diff and post them together after checking the revision. A new push keeps your notes and blocks posting to outdated lines.
+- Search an entire checkout from Files with Ctrl+Shift+F, narrow by case, whole word or pattern, and jump directly to a matching line.
+- Watched pull requests keep updating during long replies. Tot reports edited comments, new commits and interruptions in monitoring, then delivers the changes together when the conversation is free.
+- Ask Tot to list or configure MCP servers for the host or one project. Review changes before saving, supply secrets privately and choose which conversations can use a connection in Apps.
+- Open iOS simulators and Android emulators from a conversation. Watch and control the device on desktop, request screenshots and close a session without turning off the device.
+- Preview private charts and interactive HTML in chat. Check the layout at phone or desktop widths, see missing images and console errors, and expand a saved visual without publishing it.
+- Ask Tot to send files to a conversation or assignment. Interrupted transfers can be retried without posting twice.
+- Find the browser tabs a conversation can control. Tot can hover, drag, select options, use keyboard shortcuts and scroll individual panels. Chromium asks you to choose any files before it sends them.
+- Ask Tot to clone a repository, find branches and their checkout paths, or continue a shared assignment in a new worktree. Local edits stay in the original folder.
+- Start independent conversations in a project, keep separate drafts on desktop and iPhone, and find, rename or group threads. You can change the model without changing access.
+- Ask Tot to read, edit, reorder, cancel or send a queued message now. Edits keep the attachments. Cancel an assignment with its follow-ups and watches, or force stop a stuck run after Stop.
+- Ask for a draft mid-reply, request structured results from workers or run a saved routine once without changing its schedule.
+
+- Link several pull requests at once, see their stack order and get updates about new reviews, comments, checks, conflicts and closure. Stop watching without losing the link.
+- Authorized workers can edit pull requests, reply to review threads and submit line comments. Tot shows the exact pull requests and revisions for approval before merging or enabling auto-merge.
+- Ask a project lead to find issues, manage thread links or prepare a review guide for a pull request. Open linked issues from the thread on desktop or iPhone.
+- Authorized workers can file, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs on the current revision.
+- Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.
+- Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
+- Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
+- Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.
+- Review keeps same-named projects separate, opens the first pull request directly and fetches current results when you refresh. Narrow worker views lead with the current activity.
+- Disconnecting an iPhone or losing access clears that host’s conversation and worker history, including delayed saves. A revoked connection keeps its unsent draft for re-pairing.
+- Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
+- Correcting a host clock backward no longer strands accepted work. Delayed retries keep their wait, and active work keeps its original owner.
+- Reopen a closed Work area tab from the launcher or with Ctrl+Shift+T (⇧⌘T on Mac). Project files reopen from their original checkout. The project picker reuses unchanged lists and loads visible rows as you scroll. Home and End jump across long lists.
+- Tool timeouts now cover input, output and exit. Commands that stop reading or close their output early no longer hold up project checks past their deadline.
+- Open Source pull requests from desktop chat and the Review list on both devices. On iPhone, search inside changed files, see line numbers and get a warning for incomplete changes. On desktop, see commits and discussion. Tot keeps reviews from different forges separate and asks you to refresh if a diff changed.
+- Files and folder listings work on Mac hosts. Filter the whole folder, press Enter while matches load and page past the first 500 entries. Project reviews can reach those files too. Updated hosts skip repeat downloads for unchanged folder pages and previews.
+- Long replies use less bandwidth on desktop and iPhone. Tot recovers missing text after a disconnect and keeps delayed updates from replacing completed answers. Idle paired connections also do less database work.
+- Search earlier messages on desktop and iPhone. Project and message searches match both curly and straight quotes. Find skips pages without matches, stops at the closest earlier result and lets you stop or continue after eight pages.
+- Scroll up to load older messages without losing your place. Switching conversations on desktop keeps the selection and undo history in your unsent draft, including in Mini Chat.
+- On iPhone, older messages are reachable again on hosts that send the paging cursor separately. Long conversations update faster, and you can send or dictate while an earlier page loads.
 - Tot can check shared calendar openings and totals across duplicate records locally. Codex can call tools immediately in compact connected-app catalogs of up to 32 tools and loads larger catalogs on demand.
 - Connected apps reuse sessions during a reply and return results while streams stay open. Tot calls tools directly in small catalogs, searches larger catalogs on demand, and shows Codex the returned messages alongside structured data.
 - Tot can check available worker models before assigning work, confirm which model each thread selected, and keep independent teammates working when another requested provider is unavailable.

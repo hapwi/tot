@@ -44,18 +44,24 @@ fn results(s: &State) -> Vec<ResultRow> {
     let input = s.palette.query.text.trim();
     let threads = input.starts_with('@');
     let tools = input.starts_with('>');
-    let query = input.trim_start_matches(['@', '>']).split_whitespace()
-        .collect::<Vec<_>>().join(" ").to_lowercase();
+    let query = crate::search_text::fold(&input.trim_start_matches(['@', '>']).split_whitespace()
+        .collect::<Vec<_>>().join(" "));
     let terms = query.split_whitespace().collect::<Vec<_>>();
     let mut rows = Vec::new();
+    let mut title = String::new();
+    let mut detail = String::new();
     let mut push = |row: ResultRow| {
-        let title = row.title.to_lowercase();
-        let search = if matches!(row.destination, Destination::Chat(Page::Project(_))) {
-            title.clone()
+        if terms.is_empty() {
+            rows.push((1, row));
+            return;
+        }
+        crate::search_text::fold_into(&row.title, &mut title);
+        if matches!(row.destination, Destination::Chat(Page::Project(_))) {
+            detail.clear();
         } else {
-            format!("{title} {}", row.detail.to_lowercase())
-        };
-        if terms.iter().all(|term| search.contains(*term)) {
+            crate::search_text::fold_into(&row.detail, &mut detail);
+        }
+        if terms.iter().all(|term| title.contains(*term) || detail.contains(*term)) {
             let rank = if title == query { 0 } else if title.starts_with(&query) { 1 } else { 2 };
             rows.push((rank, row));
         }

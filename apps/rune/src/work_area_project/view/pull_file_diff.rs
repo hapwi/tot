@@ -29,7 +29,7 @@ pub(super) fn view<S: 'static>(
     let Some(patch) = file_patch.or_else(|| patches.full()) else {
         return state_message(
             "pull-file-limited",
-            "GitHub did not send a patch for this file.",
+            "There’s no patch for this file.",
             c.muted,
         );
     };
@@ -111,7 +111,7 @@ pub(super) fn view<S: 'static>(
     if !raw && full {
         return body.child(state_message(
             "pull-file-limited",
-            "No patch could be matched to this file. Raw PR diff shows everything GitHub sent.",
+            "No patch could be matched to this file. Raw PR diff shows all available changes.",
             c.muted,
         ));
     }
@@ -195,7 +195,8 @@ pub(super) fn view<S: 'static>(
                 .child(column_label("After", gutter, c))
                 .child(
                     txt(
-                        "Before only is removed. After only is added.",
+                        if pull.reviewable() { "Select a line number to leave a comment." }
+                        else { "Before only is removed. After only is added." },
                         META,
                         c.secondary,
                     )
@@ -210,7 +211,19 @@ pub(super) fn view<S: 'static>(
             .rev()
             .find(|row| matches!(row, ReviewRow::Hunk { .. }));
         (
-            review_lines(path, patch.raw(), rows, preceding_hunk, gutter, wrap, c),
+            review_lines(path, patch.raw(), rows, preceding_hunk, wrap, c, |number, side| {
+                let label = line_number(number, gutter, c);
+                let Some(line) = number.filter(|_| pull.reviewable()) else { return label };
+                let annotated = pull.review.notes.iter().any(|n| n.path == path && n.side == side && n.line == line);
+                let help = format!("{} {side} line {line}", if annotated { "Edit comment on" } else { "Comment on" });
+                let button = row().key(format!("review-{side}-{line}")).w(gutter).role("button")
+                    .focusable(true).label(&help).help(help).hover_fill(c.hover).cursor(Cursor::Pointer)
+                    .on_press_tx(move |s: &mut S, tx| {
+                        get_mut(s).add_review_note(tab_id, side, line);
+                        tx.focus_when_shown("review-note", true);
+                    }).press_on_return().child(label);
+                if annotated { button.fill(c.action.alpha(0.2)) } else { button }
+            }),
             page,
             pages,
         )
@@ -270,7 +283,7 @@ fn review_note(review: &Review, file: Option<&PullRequestFile>) -> Option<&'stat
     }
     match review.issue {
         Some(ReviewIssue::Incomplete) => {
-            Some("This patch ends unexpectedly. Use Raw diff to inspect what GitHub sent.")
+            Some("This patch ends unexpectedly. Use Raw diff to inspect the available changes.")
         }
         Some(ReviewIssue::Unsupported) => {
             Some("Some of this patch can’t be displayed as code. Use Raw diff to inspect it.")
@@ -282,7 +295,7 @@ fn review_note(review: &Review, file: Option<&PullRequestFile>) -> Option<&'stat
             f.additions != review.additions || f.deletions != review.deletions
         }) =>
         {
-            Some("Line totals don’t match GitHub’s file summary. Some changes may be missing.")
+            Some("Line totals don’t match the file summary. Some changes may be missing.")
         }
         None if review.rows.is_empty() => Some("No text lines changed."),
         None => None,
@@ -363,9 +376,9 @@ fn review_lines(
     raw: &str,
     rows: &[ReviewRow],
     preceding_hunk: Option<&ReviewRow>,
-    gutter: f32,
     wrap: bool,
     c: &ThemeColors,
+    number: impl Fn(Option<usize>, &'static str) -> El,
 ) -> El {
     let mut lines = code::stack("pull-file-diff", wrap);
     if !matches!(rows.first(), Some(ReviewRow::Hunk { .. }))
@@ -420,7 +433,7 @@ fn review_lines(
                     &current
                 };
                 let ink = tokens.line(&theme, offset, value.len(), 0, c.dark);
-                lines = lines.child(change_line(*kind, value, ink, gutter, wrap, c));
+                lines = lines.child(change_line(*kind, value, ink, wrap, c, &number));
             } else {
                 lines = lines.child(
                     para("No newline at end of file", META, c.secondary)
@@ -441,9 +454,9 @@ fn change_line(
     kind: LineKind,
     value: &str,
     ink: code::Ink,
-    gutter: f32,
     wrap: bool,
     c: &ThemeColors,
+    number: impl Fn(Option<usize>, &'static str) -> El,
 ) -> El {
     let (before, after, accent, label) = match kind {
         LineKind::Context { before, after } => (
@@ -471,8 +484,8 @@ fn change_line(
         .items_start()
         .role("group")
         .label(label)
-        .child(line_number(before, gutter, c))
-        .child(line_number(after, gutter, c))
+        .child(number(before, "old"))
+        .child(number(after, "new"))
         .child(code::code_text(value, ink, wrap, c.text));
     entry = entry
         .fill(accent.map_or(Color::TRANSPARENT, |color| color.alpha(0.12)))

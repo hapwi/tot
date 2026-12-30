@@ -72,6 +72,8 @@ pub struct Channel {
     #[serde(default, skip_serializing)]
     pub subagents: std::collections::HashMap<String, Vec<Worker>>,
     #[serde(default, skip_serializing)]
+    pub issue_links: std::collections::HashMap<String, Vec<LinkedIssue>>,
+    #[serde(default, skip_serializing)]
     pub settled_workers: Option<Vec<SettledWorker>>,
     #[serde(default)]
     #[serde(skip_serializing)]
@@ -88,6 +90,31 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     teams: Vec<Team>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct LinkedIssue {
+    pub host: String,
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+}
+
+impl LinkedIssue {
+    pub fn url(&self) -> Option<String> {
+        let (owner, repo) = self.repository.split_once('/')?;
+        if self.number == 0 || ![owner, repo].iter().all(|part| !matches!(*part, "" | "." | "..")
+            && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))) {
+            return None;
+        }
+        let origin = match self.host.as_str() {
+            "github.com" => "https://github.com/",
+            "source.tanstack.com" => "https://source.tanstack.com/@",
+            _ => return None,
+        };
+        Some(format!("{origin}{}/issues/{}", self.repository, self.number))
+    }
 }
 
 impl Channel {
@@ -551,6 +578,51 @@ pub struct AttentionSnapshot {
     pub environment_id: Option<String>,
     pub project_ids: Vec<String>,
     pub items: Vec<UnfinishedWork>,
+    pub work_plan: Option<WorkPlan>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+pub struct WorkPlan {
+    pub revision: String,
+    pub items: Vec<PlanStep>,
+}
+
+impl WorkPlan {
+    pub fn has_open_steps(&self) -> bool {
+        self.items.iter().any(|i| !matches!(i.state.as_str(), "done" | "cancelled"))
+    }
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+    pub attempt: usize,
+    pub dependencies: Vec<String>,
+    pub waiting_for: Vec<String>,
+    pub workers: Vec<StepWorker>,
+    pub actions: Vec<String>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepWorker {
+    pub project_id: String,
+    pub thread_id: String,
+    pub status: String,
+    pub verdict: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PlanDetail {
+    pub id: String,
+    pub revision: String,
+    pub request: String,
+    pub criteria: String,
+    pub projects: Vec<String>,
 }
 
 pub struct AttentionError {
@@ -561,6 +633,8 @@ pub struct AttentionError {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum AttentionReceipt {
+    PlanDetail(PlanDetail),
+    PlanUpdated { id: String },
     Dismissed { id: String },
     ProjectChat { bot_id: String, thread_id: String, draft: String },
 }
@@ -615,8 +689,19 @@ pub struct ImageGeneration {
 }
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ThreadGroup {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PersonaThread {
     pub thread_id: String,
+    pub active_run_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub model: Option<ProjectModel>,
+    #[serde(default, skip_serializing)]
+    pub group: Option<ThreadGroup>,
     pub title: Option<String>,
     pub latest_reply_id: Option<String>,
     pub unread: Option<bool>,
@@ -1265,7 +1350,7 @@ impl Host {
             let mut project_ids: Vec<_> = catalog.project_bots.into_iter().filter_map(|bot| bot.project_id).collect();
             project_ids.sort();
             project_ids.dedup();
-            return Ok(AttentionSnapshot { environment_id: catalog.environment_id, project_ids, items });
+            return Ok(AttentionSnapshot { environment_id: catalog.environment_id, project_ids, items, work_plan: None });
         }
         let response = self.validate_response(response).map_err(|message| AttentionError {
             message, clear_snapshot: !trusted || matches!(status, 401 | 403),
@@ -1315,6 +1400,12 @@ impl Host {
 
     pub(crate) fn send_ordered(
         &self, channel: Option<&str>, text: &str, message_id: &str, photos: &[String],
+        options: DeliveryOptions<'_>,
+    ) -> Result<(), String> {
+        self.send_to_thread(channel, None, text, message_id, photos, options)
+    }
+    pub(crate) fn send_to_thread(
+        &self, channel: Option<&str>, thread: Option<&str>, text: &str, message_id: &str, photos: &[String],
         DeliveryOptions { reply, ordered, after }: DeliveryOptions<'_>,
     ) -> Result<(), String> {
         let (path, mut body) = match channel {
@@ -1339,6 +1430,7 @@ impl Host {
             body["orderedDelivery"] = json!(true);
             if let Some(after) = after { body["afterMessageId"] = json!(after); }
         }
+        if let Some(thread) = thread { body["threadId"] = json!(thread); }
         self.deliver_message(path, body, photos, reply, channel.is_some())
     }
     /// Explicitly address someone in the main transcript. Private project chat intentionally
@@ -1449,8 +1541,9 @@ impl Host {
         self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
             .header("x-tot-request", "1").json(&json!({ "action": "read", "threadId": thread })))
     }
-    pub(crate) fn send_turn_control(&self, target: &crate::workspace_view::turn_control::Target) -> Result<bool, String> {
-        let (path, body) = target.request();
+    pub(crate) fn send_turn_control(&self, target: &crate::workspace_view::turn_control::Target, force: bool) -> Result<bool, String> {
+        let (path, mut body) = target.request();
+        if force { body["stopMode"] = json!("force"); }
         let started = std::time::Instant::now();
         let result: Value = loop {
             let result: Value = self.execute(self.client.post(self.origin.join(path).unwrap())

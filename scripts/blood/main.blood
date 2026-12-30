@@ -75,7 +75,10 @@ fn tools_main() needs { std.sys.Host } fails { Failure, std.sys.IoError, std.Mal
     if action=="chat" || action=="runtime" { return chat(args.view_of())? }
     if action=="pair" { return pair(args[1..args.len()])? }
     if action=="bench-host" && args.len()==2 { return benchmark_host(args[1])? }
-    if action=="bench-cold" && args.len()>1 { return benchmark_cold(args[1..args.len()])? }
+    if action=="bench-cold" && args.len()>1 {
+        if args[1]=="--check" { return benchmark_cold(args[2..args.len()],true)? }
+        return benchmark_cold(args[1..args.len()])?
+    }
     if action=="stage" && args.len()==2 { return stage_host(args[1])? }
     if action=="check-host" && args.len()==1 { return check_host(false)? }
     if action=="check-host" && args.len()==2 && args[1]=="--suite" { return check_host(true)? }
@@ -90,7 +93,7 @@ fn tools_main() needs { std.sys.Host } fails { Failure, std.sys.IoError, std.Mal
     if action=="eval" { return evaluate(args[1..args.len()])? }
     if action=="verify" && args.len()==1 { return verify_project()? }
     if action=="suite" && args.len()==2 { return suite(args[1])? }
-    fail Failure { message: "Usage: scripts/tot start [--watch] | dev | desktop-dev [options] | chat COMMAND [JSON] | runtime status | pair list|grant|revoke | relay COMMAND | build-relay | bench-host BINARY | bench-cold BUNDLE... | deps | check-host [--suite] | stage DIR | verify-host DIR | tailnet ABS_PATH | fixtures | test [options] | suite GROUP | eval [--list | --provider CLI] [NAME...] | verify" }
+    fail Failure { message: "Usage: scripts/tot start [--watch] | dev | desktop-dev [options] | chat COMMAND [JSON] | runtime status | pair list|grant|revoke | relay COMMAND | build-relay | bench-host BINARY | bench-cold [--check] BINARY_OR_BUNDLE... | deps | check-host [--suite] | stage DIR | verify-host DIR | tailnet ABS_PATH | fixtures | test [options] | suite GROUP | eval [--list | --provider CLI] [NAME...] | verify" }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

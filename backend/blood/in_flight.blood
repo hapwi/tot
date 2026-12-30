@@ -64,9 +64,12 @@ fn flight_items(host: Tx, tx: Tx, env: str, routes: str, controls: bool) -> str
 
 fn flight_snapshot(host: Tx, tx: Tx, env: str, routes: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let items = flight_items(host,tx,env,routes,true)?
-    first(host,r#"SELECT json_object('environmentId',nullif(?1,''),'projectIds',
+    let page = first(host,r#"SELECT json_object('environmentId',nullif(?1,''),'projectIds',
         json_group_array(DISTINCT value->>'projectId' ORDER BY value->>'projectId'),'items',json(?3))
         FROM json_each(?2)"#,[env.clone(),routes.clone(),items],"")?
+    let plan = ordered_overview(host,tx,env)?
+    if plan=="null" { return page }
+    first(host,"SELECT json_set(?,'$.workPlan',json(?))",[page,plan],"")?
 }
 
 priv fn flight_revision(value: str) -> bool {
@@ -131,25 +134,29 @@ fn flight_http(host: Tx, tx: Tx, req: http.Request, state: std.sync.Shared<std.s
         let routes=flight_routes(host,channel_entries(host,tx,env)?)?
         let page=flight_snapshot(host,tx,env,routes)?
         let data=std.json.decode<std.json.Value>(page)?
-        if version is .Some(v) && (try data.get("items")) is .Ok(items) && items.len()==0 {
+        if version is .Some(v) && (try data.get("items")) is .Ok(items) && items.len()==0 && data.get_view("workPlan").is_none() {
             std.sync.Shared.with_mutex(state,|mut shared: HostChanges| {
                 shared.empty_flight=.Some(EmptyFlight { version:v, env:env.clone(), page:page.clone() })
             })
         }
         return http.Response.json(200,data)
     }
-    let routes = flight_routes(host,channel_entries(host,tx,env)?)?
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
     let action = field(doc.root(),"action")
     let id = field(doc.root(),"id")
     let revision = field(doc.root(),"revision")
     let requested = field(doc.root(),"environmentId")
-    if (action != "dismiss" && action != "prepare-retry") || id == "" || units(id)>512 ||
+    if (action != "dismiss" && action != "prepare-retry" && !action.starts_with("plan-")) || id == "" || units(id)>512 ||
        requested == "" || units(requested)>512 || !flight_revision(revision) {
         return denied(400,"Choose a current In flight item and action.")
     }
     if env == "" || requested != env {
         return denied(400,"The Tot workspace changed. Refresh In flight before trying again.")
     }
+    if action.starts_with("plan-") {
+        if !terminal_control(host,request_hash(req))? { return denied(403,"Plan changes require full control.") }
+        return ordered_signal(host,tx,env,action,id,revision)?
+    }
+    let routes = flight_routes(host,channel_entries(host,tx,env)?)?
     flight_action(host,flight_items(host,tx,env,routes,true)?,env,action,id,revision)?
 }

@@ -1,0 +1,45 @@
+namespace tot
+
+fn request_output(tx: Tx, thread: str, run: str, schema: str) needs { SQLite, std.sys.Random }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    if schema=="" { return }
+    let payload = first(tx,r#"SELECT json_set(payload_json,'$.outputSchema',json(?)) FROM orchestration_v2_projection_runs
+        WHERE thread_id=? AND run_id=? AND status IN ('starting','queued') AND json_type(payload_json,'$.outputSchema') IS NULL"#,
+        [schema.clone(),thread.clone(),run.clone()],"")?
+    if payload=="" { fail DbError { code:19 } }
+    workspace_event(tx,thread_record(tx,thread)?,"run.updated",payload,worker_now(tx)?)?
+}
+
+priv fn workspace_output(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    // A turn may finish to await a review. Only the newest started request in
+    // this session can still receive an answer, never a stopped assignment.
+    let thread = c.plan.thread
+    let raw = first(tx,r#"SELECT payload_json FROM orchestration_v2_projection_runs
+        WHERE thread_id=? AND status!='queued' AND payload_json->'outputSchema' IS NOT NULL
+          AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
+        ORDER BY ordinal DESC LIMIT 1"#,[thread.clone()],"")?
+    if raw=="" { return "No structured result was requested in this thread." }
+    let target = std.json.decode<std.json.Value>(raw)?
+    let run = attr(target,"id")
+    if (run!=c.plan.run && attr(target,"status")!="completed") || marked(tx,"stopped-run:$run")? ||
+       first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.run_id=?2 AND r.thread_id=?1
+            AND (EXISTS(SELECT 1 FROM orchestration_v2_projection_runs x WHERE x.thread_id=?1 AND x.ordinal>r.ordinal
+              AND (x.payload_json->>'freshContext'=1 OR x.provider_thread_id!=r.provider_thread_id))
+              OR EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.thread_id=?1
+                AND i.run_id IN (?2,?3) AND i.type='run_interrupt_request'))"#,[thread.clone(),run.clone(),c.plan.run.clone()],"")?=="1" {
+        return "That request is no longer accepting a result."
+    }
+    let .Ok(value) = try std.json.decode<std.json.Value>(attr(c.args,"json")) else { return "Supply valid JSON text in json." }
+    let error = validate_value(member(target,"outputSchema"),value)
+    if error!="" { return clip(error,500) }
+    if target.get_view("output").is_some() {
+        if member(member(target,"output"),"value")!=value { return "That run has already returned a different result." }
+    } else {
+        let now = worker_now(tx)?
+        let payload = first(tx,"SELECT json_set(?,'$.output',json_object('value',json(?),'submittedAt',?))",
+            [raw,std.json.encode(value),now.clone()],"")?
+        workspace_event(tx,thread_record(tx,thread)?,"run.updated",payload,now)?
+    }
+    scalar(tx,"SELECT json_object('runId',?)",run,"")?
+}

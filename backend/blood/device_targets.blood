@@ -1,0 +1,65 @@
+namespace tot
+
+// Bind to the running serial, including a cold Android boot that replaces
+// an AVD name with a serial. Never accept a different session as a match.
+priv fn device_opened(tx: Tx, session: str, platform: str, device: str, host: str, thread: str) -> str
+    needs { SQLite } fails { DbError } {
+    if session=="" { return "" }
+    let target = first(tx,r#"SELECT ?1->>'deviceId' WHERE ?1->>'platform'=?2 AND ?1->>'hostId'=?3 AND ?1->>'threadId'=?4
+        AND length(?1->>'openedAt')>0 AND (?1->>'deviceId'=?5 OR ?1->>'openedAs'=?5)"#,
+        [session.clone(),platform.clone(),host.clone(),thread.clone(),device.clone()],"")?
+    if sim_identifier(target) { target } else { "" }
+}
+
+priv fn device_host(tx: Tx, state: str, name: str) -> str needs { SQLite } fails { DbError } {
+    if name=="" { return "" }
+    let exact = first(tx,"SELECT value->>'id' FROM json_each(?,'$.hosts') WHERE value->>'id'=?",[state.clone(),name.clone()],"")?
+    if exact!="" { return exact }
+    first(tx,r#"SELECT min(value->>'id') FROM json_each(?,'$.hosts') WHERE lower(value->>'label')=lower(?) HAVING count(*)=1"#,
+        [state.clone(),name.clone()],"")?
+}
+
+priv fn device_inventory(tx: Tx, state: str, host: str, access: SimAccess, owner: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object(
+        'hosts',json((SELECT json_group_array(json(value)) FROM json_each(?1,'$.hosts') WHERE ?2='' OR value->>'id'=?2)),
+        'hostStatuses',json((SELECT json_group_object(key,json(value)) FROM json_each(?1,'$.hostStatuses') WHERE ?2='' OR key=?2)),
+        'devices',json((SELECT json_group_array(json(value)) FROM json_each(?1,'$.devices')
+            WHERE (?2='' OR value->>'hostId'=?2) AND value->'physical'='false' AND value->>'platform' IN ('ios','android')
+              AND length(value->>'hostId')>0 AND length(value->>'id')>0)),
+        'open',json((SELECT json_group_array(json_object('hostId',host,'deviceId',device)) FROM tot_agent_devices
+            WHERE owner=?3 AND env=?4 AND adapter=?5 AND session!='' AND (?2='' OR host=?2))))"#,
+        [state.clone(),host.clone(),owner.clone(),access.environment.clone(),access.adapter.clone()],"")?
+}
+
+priv fn device_summary(tx: Tx, state: str, host: str, id: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT value FROM json_each(?,'$.devices') WHERE value->>'hostId'=? AND value->>'id'=?
+        AND value->'physical'='false' AND value->>'platform' IN ('ios','android')"#,[state.clone(),host.clone(),id.clone()],"")?
+}
+
+priv fn device_pick(tx: Tx, state: str, requested: str, id: str, platform: str, last: str) -> str needs { SQLite } fails { DbError } {
+    let host = requested.clone()
+    if host=="" {
+        host=scalar(tx,"SELECT value->>'id' FROM json_each(?,'$.hosts') WHERE value->>'kind'='local' LIMIT 1",state,"")?
+        if id!="" && device_summary(tx,state,host,id)?=="" { host="" }
+    }
+    let matches = first(tx,r#"SELECT json_group_array(json(value)) FROM json_each(?1,'$.devices')
+        WHERE value->>'platform' IN ('ios','android') AND value->'physical'='false' AND length(value->>'hostId')>0
+        AND (?2='' OR value->>'hostId'=?2) AND (?3='' OR value->>'id'=?3) AND (?4='' OR value->>'platform'=?4)"#,
+        [state.clone(),host,id.clone(),platform.clone()],"[]")?
+    if scalar(tx,"SELECT json_array_length(?)",matches,"0")?=="1" { return scalar(tx,"SELECT ?->0",matches,"")? }
+    if id!="" || scalar(tx,"SELECT count(DISTINCT value->>'hostId') FROM json_each(?)",matches,"0")?!="1" ||
+       scalar(tx,"SELECT count(DISTINCT value->>'platform') FROM json_each(?)",matches,"0")?!="1" { return "" }
+    let booted = scalar(tx,"SELECT min(value) FROM json_each(?) WHERE value->'booted'='true' HAVING count(*)=1",matches,"")?
+    if booted!="" { return booted }
+    if last=="" { return "" }
+    first(tx,"SELECT value FROM json_each(?1) WHERE value->>'hostId'=?2->>'hostId' AND value->>'id'=?2->>'id'",
+        [matches,last.clone()],"")?
+}
+
+priv fn device_sessions(tx: Tx, access: SimAccess, owner: str, host: str, id: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(json(session)) FROM
+        (SELECT session FROM tot_agent_devices WHERE env=?1 AND adapter=?2 AND owner=?3 AND session!=''
+        AND (?4='' OR host=?4) AND (?5='' OR device=?5 OR nullif(session,'')->>'openedAs'=?5)
+        ORDER BY opened DESC,rowid DESC)"#,
+        [access.environment.clone(),access.adapter.clone(),owner.clone(),host.clone(),id.clone()],"[]")?
+}

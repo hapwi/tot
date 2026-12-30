@@ -34,6 +34,15 @@ priv fn pty_check(local: DeviceClient, workspace: str, cwd: str, lead: str)
     let items = listing.get("terminals")?
     assert items.len()==1
     let item = items.at(0)?
+    assert item.get_view("generation").is_none()
+    if !project { assert item.get_view("runRef").is_none() }
+    let inventory = device_call(control,"/api/terminals","",200)?
+    assert flag(inventory,"canInput") && flag(listing,"canInput")==project
+    let ref = attr(inventory.get("terminals")?.at(0)?,"runRef")
+    assert ref!=""
+    let _ = device_call(control,"$read&runRef=prior","",404)?
+    let _ = device_call(control,stop,std.json.encode(with_member(key,"runRef",json_text("prior"))),409)?
+    let _ = device_call(control,stop,std.json.encode(with_member(key,"runRef",json_text(""))),400)?
     assert attr(item,"cwd")==cwd && attr(item,"threadId")==thread && attr(item,"terminalId")==id
     assert item.get_view("output").is_none() && item.get_view("command").is_none()
     if project { assert thread==lead } else {
@@ -45,14 +54,32 @@ priv fn pty_check(local: DeviceClient, workspace: str, cwd: str, lead: str)
     }
     let deadline = wh_deadline()
     loop {
-        let current = device_call(control,read,"",200)?
+        let current = device_call(control,"$read&runRef=$ref","",200)?
         assert attr(current,"status")=="running"
         if attr(current,"output")==if project { "project-running" } else { "streaming" } { break }
         wh_pause(deadline)
     }
+    let _ = device_call(control,"$read&runRef=$ref","",200,true)?
+    let input = "/api/terminals/input"
+    let body = with_member(with_member(with_member(with_member(key,"runRef",json_text(ref)),
+        "clientRequestId",json_text("send-1")),"kind",json_text("line")),"value",json_text("check-me"))
+    if !project { let _ = device_call(reader,input,std.json.encode(body),403)? }
+    let _ = device_call(control,input,std.json.encode(with_member(body,"runRef",json_text("prior"))),409)?
+    let _ = device_call(control,input,std.json.encode(with_member(body,"value",json_text("one\ntwo"))),400)?
+    assert flag(device_call(control,input,std.json.encode(body),200)?,"sent")
+    assert flag(device_call(control,input,std.json.encode(body),200)?,"sent")
+    let _ = device_call(control,input,std.json.encode(with_member(body,"value",json_text("changed"))),409)?
+    let until = wh_deadline()
+    loop {
+        let current = device_call(control,"$read&runRef=$ref","",200)?
+        let output = attr(current,"output")
+        if output.contains("received-check-me") { assert output.split("check-me").len()==3; break }
+        wh_pause(until)
+    }
     let pid = std.sys.Fs.read_text("$cwd/terminal-pid")?.trim()
     assert std.sys.Fs.exists("/proc/$pid")?
-    assert device_call(control,stop,raw,200)? == wh_json(r#"{"closed":true}"#)?
+    let request = std.json.encode(with_member(key,"runRef",json_text(ref)))
+    assert device_call(control,stop,request,200)? == wh_json(r#"{"closed":true}"#)?
     assert !std.sys.Fs.exists("/proc/$pid")?
     assert device_call(control,"/api/terminals","",200)?.get("terminals")?.len()==0
     assert device_call(local,"/api/terminals?count=1","",200)? == wh_json(r#"{"runningCount":0}"#)?

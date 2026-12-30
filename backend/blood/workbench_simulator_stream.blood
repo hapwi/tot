@@ -69,6 +69,9 @@ fn simulator_stream(db: u64, req: http.Request, endpoint: str, instance: str) ->
         if session=="" || sim_state(host,access)?=="" || sim_viewer(host,access,id)?!=session {
             return .Some(denied(404,"That simulator session is no longer open on this device."))
         }
+        if scalar(host,"SELECT ?->>'platform'",session,"")?!="ios" {
+            return .Some(denied(400,"Use screenshots for this device."))
+        }
         // Keep slow lanes available to deliver input and close the viewer.
         if first(host,"INSERT OR IGNORE INTO tot_sim_streams SELECT ? WHERE (SELECT count(*) FROM tot_sim_streams)<2 RETURNING id",[id.clone()],"")?=="" {
             return .Some(denied(429,"Close another simulator screen first."))

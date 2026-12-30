@@ -1,0 +1,113 @@
+namespace tot
+
+// A task owns a worker thread for its lifetime. Never use the parent's current
+// run as a substitute for the initial delegation, or cancel a sibling task.
+priv fn workspace_cancel(tx: Tx, c: WorkspaceCall) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !workspace_evidence(tx,c)? { return "Quote the user's cancellation request." }
+    let task = attr(c.args,"taskId")
+    let root = first(tx,r#"SELECT d.thread_id FROM tot_delegations d
+        JOIN tot_worker_results w ON w.worker_run=d.run_id
+        WHERE d.environment_id=?1 AND d.binding->>'messageId'=?2 AND d.thread_id=d.binding->>'threadId'
+          AND d.run_id=d.binding->>'runId' AND (?3='' OR d.parent_thread=?3)
+          AND w.chat_thread=?4->>'threadId' AND w.epoch=CAST(?4->>'epoch' AS TEXT)"#,
+        [c.env.clone(),task.clone(),if c.role=="l" { c.plan.thread.clone() } else { "" },c.session.clone()],"")?
+    if root=="" || workspace_thread(tx,c,root)?=="" { return "Choose a task in this conversation." }
+    let request = attr(c.args,"clientRequestId")
+    let key = "cancel-task:${routine_digest([c.env.clone(),c.plan.thread.clone(),if request=="" { c.call.clone() } else { request }])}"
+    let reason = attr(c.args,"reason")
+    let identity = routine_digest([task.clone(),root.clone(),reason.clone()])
+    let prior = setting(tx,key,"")?
+    if prior!="" {
+        return first(tx,"SELECT ?1->'result' WHERE ?1->>'identity'=?2 AND ?1->>'session'=?3->>'id' AND ?1->>'epoch'=?3->>'epoch'",
+            [prior,identity,c.session.clone()],"That request ID belongs to a different cancellation.")?
+    }
+    if reason=="" { reason="The delegated task was cancelled." }
+    let ids: Vec<str> = [root.clone()]
+    let cursor = 0u64
+    while cursor<ids.len() {
+        let children = statement(tx,r#"SELECT d.thread_id FROM tot_delegations d JOIN tot_worker_results w
+            ON w.worker_run=d.run_id WHERE d.environment_id=?1 AND d.parent_thread=?2
+            AND d.binding->>'parentThreadId'=?2 AND d.binding->>'threadId'=d.thread_id AND d.binding->>'runId'=d.run_id
+            AND w.chat_thread=?3->>'threadId' AND w.epoch=CAST(?3->>'epoch' AS TEXT)"#,
+            [c.env.clone(),ids[cursor].clone(),c.session.clone()])?
+        defer { let _ = SQLite.finish(children) }
+        while next_row(children)? {
+            let child = column(children,0)?
+            if ids.len()>=256 || ids.contains(child) { return "The task tree could not be verified." }
+            ids.push(child)
+        }
+        cursor+=1
+    }
+    let now = worker_now(tx)?
+    let pending = false
+    let changed = false
+    for i in 0..ids.len() {
+        let thread = ids[i]
+        if thread=="" || thread==c.plan.thread { fail DbError { code:19 } }
+        let runs = scalar(tx,r#"SELECT json_group_array(json_object('id',run_id,'status',status))
+            FROM orchestration_v2_projection_runs WHERE thread_id=? AND status IN ('queued','starting','running','preparing','waiting')"#,thread,"[]")?
+        let active = std.json.decode<std.json.Value>(runs)?
+        if cancel_followups(tx,thread,false,reason)? { changed=true }
+        run_sql(tx,"DELETE FROM tot_pull_subscriptions WHERE environment_id=? AND thread_id=? AND chat_thread=?3->>'threadId' AND epoch=CAST(?3->>'epoch' AS TEXT)",
+            [c.env.clone(),thread.clone(),c.session.clone()])?
+        for j in 0..active.len() {
+            let row = active.at(j) ?? .Null
+            let run = attr(row,"id")
+            if attr(row,"status")=="queued" {
+                if remove_queued(tx,c.env,thread,run,"")?.status!=200 { fail DbError { code:19 } }
+            } else {
+                if attr(row,"status")!="waiting" && !request_interrupt(tx,thread,run,now)? { fail DbError { code:19 } }
+                let key = first(tx,"SELECT json_array(?,?,?)",[c.env.clone(),thread.clone(),run.clone()],"")?
+                save_setting(tx,"run-stop:$key",scalar(tx,"SELECT json_object('requestedAt',?,'sent',json('true'))",now,"")?)?
+                save_setting(tx,"stopped-run:$run",first(tx,"SELECT json_object('requestedAt',?,'threadId',?,'stopMode','stop')",
+                    [now.clone(),thread.clone()],"")?)?
+                pending=true
+            }
+            changed=true
+        }
+    }
+    let state = if pending { "cancel_requested" } else if changed { "cancelled" } else {
+        scalar(tx,r#"SELECT CASE status WHEN 'completed' THEN 'completed' WHEN 'failed' THEN 'failed'
+            WHEN 'interrupted' THEN 'interrupted' ELSE 'cancelled' END FROM orchestration_v2_projection_runs
+            WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1"#,root,"cancelled")?
+    }
+    let result = first(tx,"SELECT json_object('taskId',?,'threadId',?,'status',?,'threadCount',json_array_length(?))",
+        [task,root,state,std.json.encode(ids)],"")?
+    save_setting(tx,key,first(tx,"SELECT json_object('identity',?1,'result',json(?2),'session',?3->>'id','epoch',?3->>'epoch')",
+        [identity,result.clone(),c.session.clone()],"")?)?
+    result
+}
+
+// The provider owner, which holds the exact child handle, consumes this
+// request. An old attempt or process id can never terminate a replacement.
+priv fn force_local_turn(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+    let attempt = first(tx,r#"SELECT s.attempt_id FROM tot_codex_starts s
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_provider_turns v ON v.run_attempt_id=s.attempt_id AND v.thread_id=s.thread_id
+        JOIN orchestration_v2_effect_outbox e ON e.thread_id=s.thread_id AND e.command_id=?3
+        WHERE s.thread_id=?1 AND s.run_id=?2 AND r.status='running' AND v.status='running'
+          AND r.payload_json->>'activeAttemptId'=s.attempt_id AND e.effect_type='provider-turn.interrupt'
+          AND e.status IN ('running','failed','succeeded') AND e.payload_json->>'providerTurnId'=v.provider_turn_id
+          AND e.payload_json->>'providerThreadId'=r.provider_thread_id
+          AND NOT EXISTS(SELECT 1 FROM tot_quit_guard)"#,[thread.clone(),run.clone(),interrupt_command(tx,thread,run)?],"")?
+    if attempt=="" { return "Use Stop first. The specified run has no outstanding stop on a live local provider." }
+    run_sql(tx,"INSERT OR REPLACE INTO tot_forced_turns VALUES(?,?)",[run.clone(),attempt])?
+    first(tx,"SELECT json_object('threadId',?,'runId',?,'status','requested')",[thread.clone(),run.clone()],"")?
+}
+
+priv fn workspace_force_stop(tx: Tx, c: WorkspaceCall) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = attr(c.args,"threadId")
+    let instruction = scalar(tx,"SELECT lower(?)",attr(c.args,"evidence"),"")?
+    if thread==c.plan.thread || !workspace_evidence(tx,c)? ||
+       !(instruction.contains("force stop") || instruction.contains("force-stop") || instruction.contains("kill ")) {
+        return "Use only for an explicit user request to force stop another thread."
+    }
+    if scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",thread,"")?=="1" { return "Cancel the delegated task by taskId." }
+    force_local_turn(tx,thread,attr(c.args,"runId"))?
+}
+
+fn forced_turn(tx: Tx, plan: CodexStart) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM tot_forced_turns JOIN tot_codex_starts USING(run_id,attempt_id)
+        WHERE run_id=? AND thread_id=?"#,[plan.run.clone(),plan.thread.clone()],"")?=="1"
+}

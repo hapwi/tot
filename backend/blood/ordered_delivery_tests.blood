@@ -1,0 +1,167 @@
+namespace tot
+
+test "ordered delivery routes each eligible step once through native project workers" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-ordered-delivery", |dir: str| -> () { wh_case(dir,"ordered_delivery")? })?
+    }
+}
+
+priv fn ordered_delivery_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let words = "First read the project and then verify it."
+    let order = r#"{"action":"order","version":0,"evidence":"First read the project and then verify it.","items":[
+        {"id":"read","dependsOn":[],"title":"Read","request":"Read the project","finishCriteria":"Summarized","gate":"deferred","completion":"outcome","projectIds":["demo"]},
+        {"id":"verify","dependsOn":["read"],"title":"Verify","request":"Verify the result","finishCriteria":"Verified","gate":"continue","completion":"outcome","projectIds":["demo"]}]}"#.replace("demo",h.project)
+    let handoff = "{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Read the active step and report the result.\"}}"
+    let action = handoff.replace("{\"tool\"", "{\"then\":[$handoff],\"tool\"")
+    let script = "{\"match\":\"Internal ordered work notification\",\"reply\":\"Checking the step.\",\"call\":$action}"
+    let assess = r#"{"tool":"tot_requests","arguments":{"action":"assess","workId":"ordered:read","revision":2,"verdict":"verified","reason":"The project was summarized.","evidence":"Inventory includes the demo project"}} "#
+    let stale = assess.replace("\"revision\":2","\"revision\":1")
+    let wrong = assess.replace("Inventory includes the demo project","Invented quote")
+    let checks = stale.replace("{\"tool\"", "{\"then\":[$wrong,$assess,$assess],\"tool\"")
+    let report = "{\"match\":\"Internal project work update\",\"reply\":\"Reviewed.\",\"call\":$checks}"
+    let result = r#"{"match":"Read the active step and report the result.","reply":"Inventory includes the demo project."}"#
+    std.sys.write_text("${h.root}/turns.jsonl","$script\n$report\n$result")?
+    let saved = wh_tool(mut h,words,"tot_requests",order,true)?
+    assert flag(saved,"recorded")
+    wh_idle(h)?
+    let plan_view = member(wh_call(h,"in-flight","",200)?,"workPlan")
+    let steps = member(plan_view,"items")
+    assert attr(steps.at(0)?,"state")=="paused" && attr(steps.at(1)?,"state")=="waiting"
+    assert !std.json.encode(plan_view).contains("Read the project")
+    let rev = attr(plan_view,"revision")
+    let env = connected_environment(h.tx)?
+    let request = "{\"id\":\"read\",\"environmentId\":\"$env\",\"action\":\"plan-resume\",\"revision\":\"$rev\"}"
+    let review = wh_call(h,"in-flight",request.replace("plan-resume","plan-inspect"),200)?
+    assert attr(review,"request")=="Read the project"
+    let release = wh_call(h,"in-flight",request,200)?
+    assert attr(release,"kind")=="plan-updated" && release==wh_call(h,"in-flight",request,200)?
+    let _ = wh_call(h,"in-flight",request.replace("plan-resume","plan-cancel"),409)?
+    let sent = wh_event(h,"tool",1)?
+    let again = wh_event(h,"tool",2)?
+    assert flag(sent,"ok") && sent==again
+    let worker = wh_json(attr(sent,"text"))?
+    let thread = attr(worker,"threadId")
+    let _ = wh_settled(h,thread,1)?
+    wh_reported(h,thread)?
+    assert !flag(wh_event(h,"tool",3)?,"ok") && !flag(wh_event(h,"tool",4)?,"ok")
+    let assessed = wh_event(h,"tool",5)?
+    assert flag(assessed,"ok") && assessed==wh_event(h,"tool",6)?
+    wh_idle(h)?
+    let plan = setting(h.host,"ordered-work","")?
+    let status = ordered_state(h.host,h.tx,env,scalar(h.host,"SELECT ?->'$.items[0]'",plan,"")?,true)?
+    assert status=="done"
+    let next = wh_event(h,"tool",7)?
+    assert flag(next,"ok") && attr(wh_json(attr(next,"text"))?,"threadId")!=thread
+    let other = attr(wh_json(attr(next,"text"))?,"threadId")
+    let _ = wh_settled(h,other,1)?
+    wh_reported(h,other)?
+    wh_idle(h)?
+    let prompt = first(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id GLOB 'ordered-*' ORDER BY rowid DESC LIMIT 1",[],"")?
+    assert prompt.contains(thread) && prompt.contains("The project was summarized.")
+    let worker_input = attr(wh_event(h,"turn",5)?,"text")
+    assert worker_input.contains("Read the active step and report the result.") && worker_input.contains(thread)
+    assert worker_input.contains("Inventory includes the demo project") && worker_input.contains("The project was summarized.")
+    assert worker_input.contains("finishCriteria") && worker_input.contains("Verified")
+    let second = member(wh_call(h,"in-flight","",200)?,"workPlan")
+    assert attr(member(second,"items").at(0)?,"state")=="done"
+    let accept = request.replace("\"read\"","\"verify\"").replace("plan-resume","plan-accept").replace(rev,attr(second,"revision"))
+    let _ = wh_call(h,"in-flight",accept,200)?
+    let result = member(wh_call(h,"act-as?inFlight=1","",200)?,"workPlan")
+    assert attr(member(result,"items").at(1)?,"state")=="done"
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="2"
+}
+
+test "ordered recovery retries exactly one failed control or blocked worker after confirmation" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-ordered-retry", |dir: str| -> () { wh_case(dir,"ordered_recovery")? })?
+    }
+}
+
+priv fn ordered_recovery_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let words = "Check this project."
+    let order = r#"{"action":"order","version":0,"evidence":"Check this project.","items":[
+        {"id":"check","dependsOn":[],"title":"Check","request":"Check this project","finishCriteria":"Report the inventory","gate":"continue","completion":"outcome","projectIds":["demo"]}]}"#.replace("demo",h.project)
+    let path = "${h.root}/turns.jsonl"
+    std.sys.write_text(path,r#"{"match":"Internal ordered work notification","status":"failed"}"#)?
+    assert flag(wh_tool(mut h,words,"tot_requests",order,true)?,"recorded")
+    let deadline = wh_deadline()
+    while first(h.tx,r#"SELECT 1 FROM orchestration_v2_projection_runs WHERE status='failed'
+        AND payload_json->>'userMessageId' GLOB 'ordered-*'"#,[],"")?=="" { wh_pause(deadline) }
+    wh_idle(h)?
+    let env = connected_environment(h.tx)?
+    let initial = member(wh_call(h,"in-flight","",200)?,"workPlan")
+    assert attr(member(initial,"items").at(0)?,"state")=="incomplete"
+    let rev = attr(initial,"revision")
+    let retry = "{\"id\":\"check\",\"environmentId\":\"$env\",\"action\":\"plan-retry\",\"revision\":\"$rev\"}"
+    let handoff = "{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Check the inventory now.\"}}"
+    let launch = "{\"match\":\"Internal ordered work notification\",\"reply\":\"Checking.\",\"call\":$handoff}"
+    let report = r#"{"match":"Internal project work update","reply":"Missing file.","call":{"tool":"tot_requests","arguments":{"action":"assess","workId":"ordered:check","revision":2,"verdict":"blocked","reason":"Missing inventory file.","evidence":"Inventory file absent."}}}"#
+    let missing = r#"{"match":"Check the inventory now.","reply":"Inventory file absent."}"#
+    std.sys.write_text(path,"$launch\n$report\n$missing")?
+    let submitted = wh_call(h,"in-flight",retry,200)?
+    assert submitted==wh_call(h,"in-flight",retry,200)?
+    let one = wh_event(h,"tool",1)?
+    assert flag(one,"ok")
+    let worker = wh_json(attr(one,"text"))?
+    let thread = attr(worker,"threadId")
+    let _ = wh_settled(h,thread,1)?
+    wh_reported(h,thread)?
+    assert flag(wh_event(h,"tool",2)?,"ok")
+    wh_idle(h)?
+    let blocked = member(wh_call(h,"in-flight","",200)?,"workPlan")
+    let item = member(blocked,"items").at(0)?
+    assert attr(item,"state")=="blocked" && std.json.encode(member(item,"actions"))==r#"["plan-retry"]"#
+    let again = retry.replace(rev,attr(blocked,"revision"))
+    let _ = wh_call(h,"in-flight",again.replace("plan-retry","plan-accept"),409)?
+    let fixed = r#"{"match":"Check the inventory now.","reply":"Inventory verified."}"#
+    std.sys.write_text(path,"$launch\n$fixed")?
+    let next = wh_call(h,"in-flight",again,200)?
+    assert next==wh_call(h,"in-flight",again,200)?
+    let two = wh_event(h,"tool",3)?
+    assert flag(two,"ok")
+    let other = attr(wh_json(attr(two,"text"))?,"threadId")
+    assert other!=thread
+    let _ = wh_settled(h,other,1)?
+    wh_reported(h,other)?
+    wh_idle(h)?
+    let current = setting(h.host,"ordered-work","{}")?
+    assert scalar(h.host,"SELECT ?->>'$.items[0].attempt'",current,"")?=="3"
+    assert scalar(h.host,"SELECT ?->>'$.items[0].previousAttempt.threadId'",current,"")?==thread
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="2"
+    let prompt = first(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id GLOB 'ordered-*' ORDER BY rowid DESC LIMIT 1",[],"")?
+    assert prompt.contains(thread) && prompt.contains("Missing inventory file.")
+    let worker_input = attr(wh_event(h,"turn",6)?,"text")
+    assert worker_input.contains(thread) && worker_input.contains("Missing inventory file.")
+}
+
+test "ordered pause and resume preserve a separate approval gate" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Ask me before starting."
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let raw = r#"{"version":0,"evidence":"Ask me before starting.","items":[
+            {"id":"a","title":"Check","request":"Check the project","finishCriteria":"Checked","gate":"check","completion":"outcome"}]}"#
+        assert order_request(host,"origin-0001",words,std.json.decode<std.json.Value>(raw)?)?!=""
+        let env = connected_environment(host)?
+        for action in ["plan-pause","plan-resume","plan-continue"] {
+            let view = ordered_overview(host,tx,env)?
+            let expected = if action=="plan-resume" { "paused" } else { "approval" }
+            assert scalar(host,"SELECT ?->>'$.items[0].state'",view,"")?==expected
+            let revision = scalar(host,"SELECT ?->>'revision'",view,"")?
+            let _ = ordered_signal(host,tx,"foreign",action,"a",revision)?
+            assert ordered_overview(host,tx,env)?==view
+            let _ = ordered_signal(host,tx,env,action,"a",revision)?
+        }
+        assert scalar(host,"SELECT ?->>'$.items[0].state'",ordered_overview(host,tx,env)?,"")?=="ready"
+    }
+}

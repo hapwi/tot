@@ -83,6 +83,8 @@ enum WorkerTranscript {
         var nextTextOffset: Int?
         var clientRequestId: String?
         var attachments: [Attachment]? = nil
+        var photos: [Photo]? = nil
+        var hasAttachments: Bool { photos?.isEmpty == false || attachments?.isEmpty == false }
         var projectActivityOnly: Bool? = nil
         var timelineAt: String? = nil
         var senderIdentity: MessageSenderIdentity? = nil
@@ -91,6 +93,7 @@ enum WorkerTranscript {
         var questionAnswers: [QuestionAnswer]? = nil
 
         func previews(in worker: WorkerReference) -> [Photo] {
+            if let photos, !photos.isEmpty { return photos }
             guard let itemId else { return [] }
             return (attachments ?? []).compactMap {
                 $0.preview(threadId: worker.threadId, environmentId: worker.environmentId, itemId: itemId)
@@ -99,6 +102,7 @@ enum WorkerTranscript {
         mutating func preserveContent(from previous: Item) {
             clientRequestId = clientRequestId ?? previous.clientRequestId
             questionAnswers = questionAnswers ?? previous.questionAnswers
+            if (photos?.count ?? 0) < (previous.photos?.count ?? 0) { photos = previous.photos }
             if (attachments?.count ?? 0) < (previous.attachments?.count ?? 0) {
                 attachments = previous.attachments
             }
@@ -205,10 +209,12 @@ enum WorkerTranscript {
         func isAcknowledged(by item: Item) -> Bool {
             let files = photos.count(where: \.isFile)
             let saved = item.attachments ?? []
-            let savedFiles = saved.count { $0.type == "file" }
+            let stored = item.photos ?? []
+            let savedFiles = stored.isEmpty ? saved.count { $0.type == "file" } : stored.count(where: \.isFile)
+            let count = stored.isEmpty ? saved.count : stored.count
             return item.isUser && item.clientRequestId == id &&
                 (text.isEmpty || item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) &&
-                savedFiles >= files && saved.count - savedFiles >= photos.count - files
+                savedFiles >= files && count - savedFiles >= photos.count - files
         }
     }
 
@@ -379,7 +385,7 @@ enum WorkerTranscript {
                 rows.append(contentsOf: visuals.map(Row.visual))
                 guard item.projectActivityOnly != true, item.isUser || item.isAssistant else { continue }
                 let message = item.presented(inProjectBot: true)
-                if message.attachments?.isEmpty == false || (visuals.isEmpty &&
+                if message.hasAttachments || (visuals.isEmpty &&
                     (message.nextTextOffset != nil || !(message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) {
                     rows.append(.message(message))
                 }
@@ -438,9 +444,9 @@ enum WorkerTranscript {
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)
                 rows.append(contentsOf: visuals.map(Row.visual))
-                if item.attachments?.isEmpty == false { rows.append(.message(item)) }
+                if item.hasAttachments { rows.append(.message(item)) }
                 boundary = id
-            } else if item.isAssistant, item.attachments?.isEmpty == false {
+            } else if item.isAssistant, item.hasAttachments {
                 flush(closed: true)
                 rows.append(.message(item))
                 boundary = item.id
@@ -602,7 +608,8 @@ enum WorkerTranscript {
     }
     private static var memory: [String: MemoryEntry] = [:]
     private static var recent: [String] = []
-    private static var warming: Set<String> = []
+    private static var warming: [String: UUID] = [:]
+    private static var restoring: [UUID: String] = [:]
     private static var recentReads: [ObjectIdentifier: [String: Task<WorkerTranscript.Page, Error>]] = [:]
 
     static func key(instance: String, worker: WorkerReference) -> String {
@@ -629,7 +636,20 @@ enum WorkerTranscript {
         revisit(key, api: api)
     }
 
+    static func forgetHost(_ instance: String) {
+        let prefix = instance + ":"
+        restoring = restoring.filter { !$0.value.hasPrefix(prefix) }
+        warming = warming.filter { !$0.key.hasPrefix(prefix) }
+        memory = memory.filter { !$0.key.hasPrefix(prefix) }
+        recent.removeAll { $0.hasPrefix(prefix) }
+        for tasks in recentReads.values {
+            for (key, task) in tasks where key.hasPrefix(prefix) { task.cancel() }
+        }
+    }
+
     static func forget(_ key: String) {
+        restoring = restoring.filter { $0.value != key }
+        warming[key] = nil
         memory[key] = nil
         recent.removeAll { $0 == key }
         guard let url = file(key) else { return }
@@ -639,12 +659,15 @@ enum WorkerTranscript {
     static func restore(_ key: String) async -> Entry? {
         if let entry = entry(key) { return entry }
         guard let url = file(key) else { return nil }
+        let ticket = UUID()
+        restoring[ticket] = key
         let saved = await Task.detached(priority: .userInitiated) {
             guard let data = try? Data(contentsOf: url), data.count <= maxBytes else { return nil as Entry? }
             return try? JSONDecoder().decode(Entry.self, from: data)
         }.value
+        guard restoring.removeValue(forKey: ticket) == key, !Task.isCancelled else { return nil }
         if let entry = entry(key) { return entry }
-        guard let saved, !Task.isCancelled else { return nil }
+        guard let saved else { return nil }
         store(saved, key: key, persist: false)
         return saved
     }
@@ -714,13 +737,15 @@ enum WorkerTranscript {
     /// for the view's own continuation read, so warming never rewinds what a reader has.
     static func warm(_ worker: WorkerReference, instance: String, api: BackendClient) {
         let cacheKey = key(instance: instance, worker: worker)
-        guard !warming.contains(cacheKey), entry(cacheKey) == nil else { return }
-        warming.insert(cacheKey)
+        guard warming[cacheKey] == nil, entry(cacheKey) == nil else { return }
+        let ticket = UUID()
+        warming[cacheKey] = ticket
         Task {
-            defer { WorkerThreadCache.warming.remove(cacheKey) }
-            guard await WorkerThreadCache.restore(cacheKey) == nil,
+            defer { if warming[cacheKey] == ticket { warming[cacheKey] = nil } }
+            guard warming[cacheKey] == ticket, await WorkerThreadCache.restore(cacheKey) == nil,
+                  warming[cacheKey] == ticket,
                   let page = try? await WorkerThreadCache.recentPage(worker, instance: instance, api: api),
-                  WorkerThreadCache.entry(cacheKey) == nil else { return }
+                  warming[cacheKey] == ticket, WorkerThreadCache.entry(cacheKey) == nil else { return }
             let items = page.items.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
             WorkerThreadCache.store(Entry(items: items, page: page, before: page.historyBefore,
                                           after: items.last?.position.map { max(0, $0 - 1) }), key: cacheKey, verifiedBy: api)

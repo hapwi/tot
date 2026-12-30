@@ -5,6 +5,13 @@ CREATE TABLE IF NOT EXISTS tot_photos (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, uploaded INTEGER NOT NULL, meta TEXT NOT NULL, data TEXT NOT NULL,
     thread_id TEXT, message_id TEXT, position INTEGER, UNIQUE(thread_id,message_id,position)
 );
+CREATE TABLE IF NOT EXISTS tot_html_visuals (
+    photo_id TEXT PRIMARY KEY REFERENCES tot_photos(id) ON DELETE CASCADE, html TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tot_upload_tickets (
+    id TEXT PRIMARY KEY, token_hash TEXT UNIQUE, owner TEXT NOT NULL, run_id TEXT NOT NULL, meta TEXT NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_upload_tickets_expires ON tot_upload_tickets(expires);
 CREATE INDEX IF NOT EXISTS tot_pending_photos ON tot_photos(uploaded) WHERE message_id IS NULL;
 -- Keep the stored schema readable by older sqlite3 maintenance tools. They
 -- reject the entire database if a view uses ORDER BY inside an aggregate.
@@ -241,7 +248,34 @@ CREATE TABLE IF NOT EXISTS tot_codex_queue (
     runtime_mode TEXT NOT NULL, interaction_mode TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tot_local_captures (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL);
+-- Reserve external mutations before starting the CLI. Retain only the
+-- identity digest and a small receipt. Interrupted writes stay uncertain.
+CREATE TABLE IF NOT EXISTS tot_forge_writes (
+    id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, result TEXT
+);
+CREATE TABLE IF NOT EXISTS tot_pull_subscriptions (
+    environment_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, ref TEXT NOT NULL,
+    chat_thread TEXT NOT NULL, epoch TEXT NOT NULL, origin TEXT NOT NULL, watch_until TEXT NOT NULL,
+    baseline TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(environment_id,thread_id,ref)
+);
+CREATE INDEX IF NOT EXISTS tot_pull_due ON tot_pull_subscriptions(environment_id,chat_thread,epoch,checked_at);
+-- Polling may overlap a long reply or an unavailable client. A change and
+-- its baseline commit together. Unlinking or cancelling retires both.
+CREATE TABLE IF NOT EXISTS tot_pull_notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    ref TEXT NOT NULL, change TEXT NOT NULL, detail TEXT NOT NULL, generation TEXT NOT NULL,
+    UNIQUE(environment_id,thread_id,ref,change),
+    FOREIGN KEY (environment_id,thread_id,ref) REFERENCES tot_pull_subscriptions(environment_id,thread_id,ref) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS tot_forge_guides (
+    environment_id TEXT NOT NULL, project_id TEXT NOT NULL, ref TEXT NOT NULL, guide TEXT NOT NULL,
+    PRIMARY KEY(environment_id,project_id,ref)
+);
 CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tot_forced_turns (
+    run_id TEXT PRIMARY KEY REFERENCES tot_codex_starts(run_id) ON DELETE CASCADE, attempt_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_pending_inputs (
     key TEXT PRIMARY KEY,environment_id TEXT NOT NULL,thread_id TEXT NOT NULL,run_id TEXT NOT NULL,
     request_id TEXT NOT NULL,schema_hash TEXT NOT NULL,questions TEXT NOT NULL,title TEXT NOT NULL,
@@ -249,6 +283,7 @@ CREATE TABLE IF NOT EXISTS tot_pending_inputs (
     kind TEXT NOT NULL DEFAULT 'question',rpc_id TEXT NOT NULL DEFAULT 'null',
     native_thread TEXT NOT NULL DEFAULT '',native_turn TEXT NOT NULL DEFAULT '',item TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS tot_action_approvals (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS tot_permission_choices (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE, choices TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_optional_inputs (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS tot_pending_run ON tot_pending_inputs(run_id,status);
@@ -320,6 +355,18 @@ priv fn claim_next(db: u64, worker: str, kind: str, now: str, lease_ms: i64, ski
 
 fn claim_effect_tx(tx: Tx, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool,
     local_codex: bool, eligible: str) -> Option<EffectClaim> needs { SQLite } fails { DbError, std.json.Bad } {
+    // When the wall clock moves back, an already accepted job can appear to
+    // have been written in the future. Keep each retry's delay and the FIFO
+    // barrier, and only touch pending work eligible for this local queue.
+    run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox
+        SET updated_at=?1,available_at=CASE WHEN available_at<=updated_at THEN ?1
+          ELSE strftime('%Y-%m-%dT%H:%M:%fZ',?1,printf('+%.3f seconds',
+            unixepoch(available_at,'subsec')-unixepoch(updated_at,'subsec'))) END
+        WHERE status='pending' AND effect_type=?2 AND available_at>?1 AND updated_at>?1
+          AND (?3='' OR effect_id IN (SELECT value FROM json_each(nullif(?3,''))))
+          AND (?4='false' OR ?3!='' OR effect_id IN (SELECT effect_id FROM tot_provider_jobs))
+          AND unixepoch(available_at,'subsec') IS NOT NULL AND unixepoch(updated_at,'subsec') IS NOT NULL"#,
+        [now.clone(),kind.clone(),eligible.clone(),"$local_codex"])?
     let raw = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',
         attempt_count=attempt_count+1,lease_owner=?1,
         lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?2,printf('+%.3f seconds',?3/1000.0)),

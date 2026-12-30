@@ -58,6 +58,10 @@ fn direct_target(host: Tx, tx: Tx, env: str, bot: str, chosen: str) -> DirectTar
         let root = attr(record,"workspaceRoot")
         let base = attr(runtime,"baseDir")
         if root == "" || root == workspace || (base != "" && root == "$base/scratch") { return no_target("Choose a registered project folder.") }
+        if chosen!="" && chosen!=main {
+            if !independent_thread(host,tx,env,bot,attr(record,"id"),chosen)? { return no_target("Choose a conversation in this project.") }
+            main = chosen.clone()
+        }
         return DirectTarget { project: attr(record,"id"), root, title: attr(record,"title"), thread: main, error: "" }
     }
     let found: Option<Persona> = if persona_exists(bot) { try read_persona(bot) } else { .None }

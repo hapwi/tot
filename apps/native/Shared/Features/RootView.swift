@@ -38,6 +38,7 @@ struct RootView: View {
     }
     @State private var activityDrawer: ActivityDrawerRoute?
     @State private var notificationRoutine: NativeNotifications.Route?
+    @State private var notificationReply: NativeNotifications.Route?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
     private var channelsPresented: Bool { channelsOpen || channelsDismissal != nil }
@@ -84,7 +85,7 @@ struct RootView: View {
                         openChannel: { channel in
                             warmPhoneChannel(channel)
                             switchChatFromChannels {
-                                if phoneChannel?.id != channel.id { phoneChannel = channel }
+                                if phoneChannel?.conversationKey != channel.conversationKey { phoneChannel = channel }
                             }
                         },
                         activeChannel: phoneChannel?.id,
@@ -233,16 +234,19 @@ struct RootView: View {
                     .navigationDestination(item: $phoneChannel) { channel in
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
                                          openChannels: openChannels, openTeam: openProjectTeam)
-                            .id(channel.id)
+                            .id(channel.conversationKey)
                             .navigationBarBackButtonHidden()
                     }
             }
         }
         .sheet(isPresented: $showingFind) {
-            ThreadMessageSearch(source: .main(store.conversationRows)) { id in
+            ThreadMessageSearch(source: { .main(store.conversationRows) },
+                                cursor: { store.searchCursor },
+                                readEarlier: { await store.loadOlder() }) { id in
                 store.jumpTarget = id
                 showingFind = false
             }
+            .id(store.connection?.instanceId)
         }
         .sheet(isPresented: $showPhonePersonas) {
             NavigationStack {
@@ -300,6 +304,23 @@ struct RootView: View {
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
             if phase == .active { openNotification(); openLiveActivity() }
         }
+        .overlay(alignment: .top) {
+            if notificationReply != nil {
+                HStack {
+                    ProgressView("Opening reply…")
+                    Button("Cancel") { notificationReply = nil }
+                }
+                .padding().background(.regularMaterial, in: Capsule())
+            }
+        }
+        .task(id: notificationReply) {
+            guard let route = notificationReply else { return }
+            do { try await store.openReply(route) }
+            catch {
+                if !Task.isCancelled, notificationReply == route { store.error = error.localizedDescription }
+            }
+            if !Task.isCancelled, notificationReply == route { notificationReply = nil }
+        }
         .sheet(item: $notificationRoutine) { route in
             NavigationStack { NativeRoutines(routineID: route.routineId).toolbar { Button("Done") { notificationRoutine = nil } } }
                 .sheetSizing()
@@ -330,7 +351,7 @@ struct RootView: View {
             .accessibilityAction(.escape) { activityDrawer = nil }
         }
         .onOpenURL { url in
-            guard url.scheme == "tot", url.host == "project" else { return }
+            guard url.scheme == "tot", url.host == "project" || url.host == "work" else { return }
             activityLink = url
             openLiveActivity()
         }
@@ -361,7 +382,7 @@ struct RootView: View {
     }
 
     private func openDrawerChannel(_ channel: TotStore.PhoneChannel) {
-        if phoneChannel?.id != channel.id { selectPhoneChannel(channel) }
+        if phoneChannel?.conversationKey != channel.conversationKey { selectPhoneChannel(channel) }
         activityDrawer = nil
     }
 
@@ -436,6 +457,7 @@ struct RootView: View {
         notificationWorker = nil
         workerQuestion = nil
         notificationRoutine = nil
+        notificationReply = nil
         activityDrawer = nil
         store.jumpTarget = nil
         showBrowser = false
@@ -446,12 +468,34 @@ struct RootView: View {
     private func openLiveActivity() {
         guard let url = activityLink, scenePhase == .active, store.phase == "Connected", !store.restoredSnapshot else { return }
         activityLink = nil
+        if url.host == "work" {
+            guard url.query == nil, url.fragment == nil, url.user == nil, url.port == nil else { return }
+            // Widget URLs can navigate only. They never send a message or execute work.
+            guard ["/active", "/review", "/terminals", "/routines", "/chat"].contains(url.path) else { return }
+            closeChannels()
+            showBrowser = false
+            section = nil
+            phoneChannel = nil
+            notificationWorker = nil
+            notificationRoutine = nil
+            notificationReply = nil
+            activityDrawer = nil
+            switch url.path {
+            case "/active": openInFlight()
+            case "/review": section = .review
+            case "/terminals": section = .terminals
+            case "/routines": section = .routines
+            default: break
+            }
+            return
+        }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
         closeChannels()
         showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
+        notificationReply = nil
         if let group = store.projectActivity.first(where: { $0.id == key }) { activityDrawer = .project(group, team: false) }
         else if key.hasPrefix("thread:") {
             // A thread's own activity, keyed "thread:<environment>\u{0}<thread>", opens that exact thread.
@@ -471,6 +515,11 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
+        channelsOpen = false
+        channelsDismissal = nil
+        showingFind = false
+        showPhonePersonas = false
+        notificationReply = nil
         phoneChannel = nil
         activityDrawer = nil; section = nil; showBrowser = false
         notificationWorker = nil; workerQuestion = nil; questionTarget = nil
@@ -482,10 +531,7 @@ struct RootView: View {
             return
         }
         if route.kind == "reply" {
-            if let workId = route.workId,
-               let message = store.messages.last(where: { $0.role == "assistant" && $0.work_id == workId }) {
-                store.jumpTarget = message.id
-            }
+            notificationReply = route
             return
         }
         if route.kind == "question" {
@@ -518,6 +564,7 @@ struct RootView: View {
             ThreadsView()
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
+        case .routines: NativeRoutines()
         case .limits: TokenUsageView()
         }
     }

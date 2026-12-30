@@ -120,7 +120,7 @@ fn provider_frame(db: u64, plan: CodexStart, started: CodexStarted, mut child: s
 // every control deadline, never while an older fragment is waiting to commit.
 fn poll_provider_tools(db: u64, plan: CodexStart, started: CodexStarted, mut mcp: OpenCodeMcpServer,
     mut batch: AssistantDeltas, controls_due: bool)
-    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { CodexError, DbError, std.json.Bad, std.os.Errno } {
     if batch.fragments != 0 {
         if !controls_due && std.sys.Clock.now() < batch.next_flush { return }

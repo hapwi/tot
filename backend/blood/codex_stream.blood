@@ -4,7 +4,7 @@ namespace tot
 // Drain those in order before touching the pipe again.
 fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std.sys.IoChild,
     mut wire: CodexWire, deadline: u64, mut usage: CodexTurnTokenUsageState) -> str
-    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     begin_codex_turn_token_usage(mut usage,started.native_turn)
     wire.poll = true
     let next_poll = 0u64
@@ -12,6 +12,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     let streak = ToolStreak {}
     let apps = AppSessions {}
     defer close_apps(move apps)
+    start_eager_apps(mut apps,Tx { db },plan,started)
     let steer_id = ""
     let steer_effect = ""
     let steer_message = ""
@@ -19,6 +20,16 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     let tx = Tx { db }
     loop {
         let clock = std.sys.Clock.now()
+        if interrupt_id!="" && clock>=next_poll {
+            next_poll = clock + 100_000_000
+            if forced_turn(tx,plan)? {
+                flush_assistant(db,plan,started,mut wire.deltas)?
+                let total = peek_codex_turn_token_usage(usage,started.native_turn,false)
+                transaction(db,true,|mut t: Tx| -> () { settle_codex(t,plan,started,"interrupted",total)? })?
+                let _ = complete_codex_turn_token_usage(mut usage,started.native_turn,false)
+                return "interrupted"
+            }
+        }
         if interrupt_id == "" && clock >= next_poll {
             flush_assistant(db,plan,started,mut wire.deltas)?
             next_poll = clock + 100_000_000
@@ -218,7 +229,7 @@ fn native_item_node(tx: Tx, plan: CodexStart, run: str, suffix: str, turn: str, 
         ["node:$suffix",run.clone(),status.clone(),turn.clone(),native.clone(),since.clone(),now.clone(),kind.clone(),plan.driver.clone()],"")?
 }
 
-fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, change: AssistantChange, phase: str)
+fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, change: AssistantChange, phase: str, attachments: str="[]")
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if native == "" { fail DbError { code: 20 } }
     let run = active_provider_run(tx,plan,started)?
@@ -255,14 +266,15 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     }
     if record == "" { fail DbError { code: 19 } }
     let body = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'runId',
-        'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json_array(),
+        'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json(?5),
         'text',?3,'streaming',json(CASE WHEN ?2->>'status'='completed' THEN 'false' ELSE 'true' END),
-        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message,record.clone(),full,now.clone()],"")?
+        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message,record.clone(),full,now.clone(),attachments.clone()],"")?
     let item = first(tx,r#"SELECT json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun','$.kind',
         '$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type','assistant_message',
         '$.parentItemId',NULL,'$.ordinal',ordinal,'$.title',NULL,'$.text',?3->>'text','$.messageId',?3->>'id',
         '$.streaming',json(?3->'streaming'),'$.updatedAt',?3->>'updatedAt') FROM orchestration_v2_turn_item_positions
         WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,[record.clone(),item_id,body.clone()],"")?
+    if attachments!="[]" { item=first(tx,"SELECT json_set(?,'$.attachments',json(?))",[item,attachments.clone()],"")? }
     let label = if phase == "" { attr(old,"phase") } else { phase.clone() }
     if label == "commentary" || label == "partial_answer" || label == "final_answer" {
         item = first(tx,"SELECT json_set(?,'$.phase',?)",[item,label],"")?
@@ -327,6 +339,7 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
         return
     }
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
+    if status=="interrupted" { run_sql(tx,"DELETE FROM tot_forced_turns WHERE run_id=?",[plan.run.clone()])? }
     finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?
     if status != "failed" {
         let request = first(tx,"SELECT json_object('type','checkpoint.capture','runId',?1,'scopeId',?2->>'checkpointScopeId')",

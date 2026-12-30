@@ -51,8 +51,7 @@
         }
         return text.trim().slice(0, limit);
     };
-    const lookup = () => {
-        const locator = input.locator ?? input.selector;
+    const lookup = (locator = input.locator ?? input.selector) => {
         if (locator?.startsWith("aria-ref=")) {
             const state = globalThis.totAutomationRefs;
             return state?.scope === scope ? state.entries.get(locator.slice(9)) : null;
@@ -118,9 +117,9 @@
             const target = input.locator || input.selector ? lookup() : null;
             return done({ matched: (!(input.locator || input.selector) || visible(target)) &&
                 (!input.text || visibleText(16_000).includes(input.text)) &&
-                (!input.urlIncludes || location.href.includes(input.urlIncludes)) });
+                (!input.urlIncludes || location.href.split(/[?#]/, 1)[0].includes(input.urlIncludes)) });
         }
-        const el = lookup();
+        const el = lookup(input.source ?? input.locator ?? input.selector);
         if (kind === "scroll") {
             if ((input.locator || input.selector || input.x !== undefined) && !visible(el)) return "null";
             const dx = input.deltaX ?? 0, dy = input.deltaY ?? 0;
@@ -136,10 +135,64 @@
             return done({ scrolled: true });
         }
         if (!actionable(el)) return "null";
+        const point = node => {
+            const r = node.getBoundingClientRect();
+            return { clientX: input.x ?? r.left + r.width / 2, clientY: input.y ?? r.top + r.height / 2 };
+        };
+        const mouse = (node, type, extra = {}) => node.dispatchEvent(new MouseEvent(type,
+            { ...point(node), view: window, bubbles: true, composed: true, cancelable: true, ...extra }));
+        if (kind === "hover" && unobscured(el, input.x, input.y)) {
+            mouse(el, "mouseover");
+            mouse(el, "mouseenter", { bubbles: false });
+            mouse(el, "mousemove");
+            return done({ hovered: true });
+        }
+        if (kind === "drag") {
+            const target = lookup(input.target);
+            if (!actionable(target) || !unobscured(el) || !unobscured(target)) return "null";
+            const dataTransfer = new DataTransfer();
+            const drag = (node, type) => node.dispatchEvent(new DragEvent(type,
+                { ...point(node), dataTransfer, bubbles: true, cancelable: true }));
+            if (!drag(el, "dragstart")) return "null";
+            drag(target, "dragenter");
+            const allowed = !drag(target, "dragover");
+            if (allowed && actionable(target)) drag(target, "drop");
+            drag(el, "dragend");
+            return allowed ? done({ dragged: true }) : "null";
+        }
         if (kind === "click") {
-            return click(el, input.x, input.y) ? done({ clicked: true }) : "null";
+            const button = { left: 0, middle: 1, right: 2 }[input.button ?? "left"];
+            for (let detail = 1; detail <= (input.clickCount ?? 1); detail++) {
+                if (!actionable(el) || !unobscured(el, input.x, input.y)) return "null";
+                if (button) {
+                    mouse(el, button === 2 ? "contextmenu" : "auxclick", { detail, button });
+                } else {
+                    if (!click(el, input.x, input.y)) return "null";
+                    if (detail === 2) mouse(el, "dblclick", { detail });
+                }
+            }
+            return done({ clicked: true });
         }
         if (kind === "press" && unobscured(el)) {
+            if (input.key !== "Enter" || input.modifiers?.length) {
+                const mods = new Set(input.modifiers);
+                const init = { key: input.key === "Space" ? " " : input.key, code: input.key,
+                    altKey: mods.has("Alt"), shiftKey: mods.has("Shift"),
+                    ctrlKey: mods.has("Control") || (mods.has("ControlOrMeta") && !navigator.platform.includes("Mac")),
+                    metaKey: mods.has("Meta") || (mods.has("ControlOrMeta") && navigator.platform.includes("Mac")),
+                    bubbles: true, cancelable: true, composed: true };
+                const proceed = el.dispatchEvent(new KeyboardEvent("keydown", init));
+                if (proceed && input.key === "Tab") {
+                    const fields = [...document.querySelectorAll("a[href],button,textarea,input,select,[tabindex],[contenteditable]")]
+                        .filter(node => node.tabIndex >= 0 && visible(node) && !node.matches(":disabled"));
+                    const step = init.shiftKey ? -1 : 1;
+                    fields[(fields.indexOf(el) + step + fields.length) % fields.length]?.focus();
+                } else if (proceed && input.key === "Space" && el.matches("button,input[type=checkbox],input[type=radio]")) {
+                    click(el);
+                }
+                el.dispatchEvent(new KeyboardEvent("keyup", init));
+                return done({ pressed: true });
+            }
             if (el.form && (el.type === "submit" || el.type === "image")) {
                 return submit(el.form, el) ? done({ pressed: true }) : "null";
             }
@@ -190,7 +243,7 @@
             for (const option of el.options) option.selected = selected.includes(option);
             el.dispatchEvent(new Event("input", { bubbles: true }));
             el.dispatchEvent(new Event("change", { bubbles: true }));
-            return done({ selected: input.values });
+            return done({ selected: selected.map(option => option.value) });
         }
     } catch {
         // Never echo page/native errors or capture data outside the structured result.

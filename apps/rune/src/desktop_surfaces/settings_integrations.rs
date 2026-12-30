@@ -1449,7 +1449,8 @@ pub fn settings_apps_body<S: 'static>(
                                         "Reconnect"
                                     },
                                     false,
-                                    !can_write || busy || (!enabled && conn.local && !s.client.is_loopback()),
+                                    !can_write || busy || (!enabled && (conn.configuration_enabled == Some(false)
+                                        || conn.local && !s.client.is_loopback())),
                                     c,
                                     move |root: &mut S| {
                                         if enabled { write(root).disable_app_connection(cid_connect.clone()); }
@@ -1497,9 +1498,16 @@ pub fn settings_apps_body<S: 'static>(
                     }
 
                     if enabled && !view.sessions.is_empty() {
-                        card = card.child(txt("Who can use it", META_ON, c.text).pt(4.));
+                        let mut first = true;
                         for session in &view.sessions {
                             let granted = conn.grants.contains(&session.grant_key());
+                            let allowed = conn.allowed_thread_ids.as_ref().is_none_or(|ids| ids.contains(&session.thread_id));
+                            if !allowed && !granted { continue; }
+                            if first {
+                                card = card.child(txt("Who can use it", META_ON, c.text).pt(4.));
+                                first = false;
+                            }
+                            let reason = if allowed { session.reason.as_str() } else { "Disabled for this project. You can revoke the saved grant." };
                             let disabled = !can_write
                                 || busy
                                 || (!granted
@@ -1518,7 +1526,7 @@ pub fn settings_apps_body<S: 'static>(
                                             .min_w(0.)
                                             .gap(2.)
                                             .child(txt(&session.title, META, c.text).w_full().wrap())
-                                            .child(txt(&session.reason, META, c.muted).w_full().wrap()),
+                                            .child(txt(reason, META, c.muted).w_full().wrap()),
                                     )
                                     .child(toggle_pill(
                                         format!("app-grant-{}-{}", conn.id, session.thread_id),

@@ -75,6 +75,25 @@ fn rects(els: &[ElementInfo], prefix: &str) -> Vec<[f32; 4]> {
 }
 
 #[test]
+fn launcher_reopens_a_page_after_the_last_tab_closed() {
+    for width in [375., 900.] {
+        let mut rt = runtime(0, true, (width, 680.));
+        assert!(rt.find("launcher-reopen").is_none());
+        rt.state.browser.new_tab("https://docs.example.org/");
+        rt.state.browser.close_tab(0);
+        rt.invalidate();
+        for _ in 0..18 { rt.frame(1. / 60.); }
+        let [left, top, w, h] = rect(&rt.elements(), "launcher-reopen");
+        let (x, y) = (left + w / 2., top + h / 2.);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert!(rt.state.wa.is_browser_visible(), "width {width} at ({x}, {y})");
+        assert_eq!(rt.state.browser.tabs[0].url, "https://docs.example.org/");
+    }
+}
+
+#[test]
 fn launcher_centres_in_wide_panes_with_equal_gutters() {
     for dark in [true, false] {
         for (size, projects) in [((960., 720.), 6), ((1400., 900.), 3), ((960., 720.), 0)] {
@@ -239,6 +258,40 @@ fn search_filters_the_full_list_in_place_keeping_recent_order() {
     settle(&mut rt);
     assert!(project_rows(&rt).is_empty());
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("launcher-projects-empty")));
+}
+
+#[test]
+fn large_launcher_mounts_a_window_and_keyboard_reaches_the_last_project() {
+    use rune::{Key, KeyEvent};
+    let mut rt = runtime(2000, true, (960., 900.));
+    let rows = project_rows(&rt);
+    assert!(rows.len() < 64, "built {} project rows", rows.len());
+    assert_eq!(rows[0], "launcher-project-p0");
+    let key = |rt: &mut Runtime<Fixture>, key| {
+        rt.key(KeyEvent { key, mods: Default::default() });
+        settle(rt);
+    };
+    let search = rect(&rt.elements(), "launcher-project-search");
+    rt.pointer_down(search[0] + 10., search[1] + search[3] / 2.);
+    rt.pointer_up(search[0] + 10., search[1] + search[3] / 2.);
+    rt.frame(0.);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::End);
+    let focused = |rt: &Runtime<Fixture>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused(&rt).as_deref(), Some("launcher-project-p1999"));
+    let well = rect(&rt.elements(), super::PROJECTS_VIEWPORT);
+    let last = rect(&rt.elements(), "launcher-project-p1999");
+    assert!(last[1] >= well[1] && last[1] + last[3] <= well[1] + well[3] + 0.5);
+    crate::tests::capture_surface(&mut rt, "launcher-end", 960, 900);
+    key(&mut rt, Key::Up);
+    assert_eq!(focused(&rt).as_deref(), Some("launcher-project-p1998"));
+    key(&mut rt, Key::Home);
+    assert_eq!(focused(&rt).as_deref(), Some("launcher-project-p0"));
+    let first = rect(&rt.elements(), "launcher-project-p0");
+    assert!(first[1] >= well[1] && first[1] + first[3] <= well[1] + well[3] + 0.5);
+    rt.state.wa.launcher_filter = TextEdit::new("1999");
+    settle(&mut rt);
+    assert_eq!(project_rows(&rt), ["launcher-project-p1999"]);
 }
 
 #[test]

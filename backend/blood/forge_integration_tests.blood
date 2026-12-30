@@ -1,0 +1,190 @@
+namespace tot
+
+test "compiled project forge tools validate the live owner and deliver issue and PR receipts" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-forge-live", |dir: str| -> () { wh_case(dir,"project_forge")? })?
+    }
+}
+
+fn forge_scenario(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let bin = "${h.root}/bin"
+    std.sys.Fs.make_dir_all(bin)?
+    let _ = fixture_git(h.repo,["switch","-qc","worker"])?
+    let head = integration_head(h.repo)
+    let f = forge_fixture(h.repo,"source.tanstack.com")
+    let run = "42dc589a-580f-4d82-e802-82dea0678f5e"
+    let job = "21873c5a-e680-4891-a82d-57d1bdc56db2"
+    let identity = "\"databaseId\":\"$run\",\"headSha\":\"$head\",\"headBranch\":\"worker\""
+    let extra = r#","files":[{"path":"src/test.rs","additions":2,"deletions":1}],"changedFiles":1,"statusCheckRollup":[{"name":"Build","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"JOB_LINK"}]"#
+    let extras = extra.replace("JOB_LINK",forge_url(f,"jobs",job))
+    let checked = "{\"name\":\"Build\",\"url\":\"${forge_url(f,"ci",run)}?job=build\",\"databaseId\":\"$job\"}"
+    std.sys.write_text("${h.repo}/runs","[{$identity}]")?
+    std.sys.write_text("${h.repo}/detail","{$identity,\"status\":\"completed\",\"jobs\":[$checked]}")?
+    std.sys.write_text("${h.repo}/pull",fake_pull(f,head,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",extras))?
+    forge_peer(bin,"src",r#"#!/bin/sh
+set -eu
+issue='{"number":2,"state":"OPEN","title":"Track","url":"https://source.tanstack.com/@acme/demo/issues/2"}'
+case "$1 $2" in
+    'repo view') echo '{"nameWithOwner":"acme/demo","defaultBranchRef":{"name":"main"}}';;
+    'issue list') echo "[$issue]";;
+    'issue view') echo "$issue";;
+    'issue create') cat > body; echo filed >> changes; echo 'https://source.tanstack.com/@acme/demo/issues/2';;
+    'issue comment') cat >> changes;;
+    'issue close') echo closed >> changes;;
+    'pr list') echo '[]';;
+    'pr create') echo "$*" | grep -q -- --private || exit 4; cat > pr-body; echo 'https://source.tanstack.com/@acme/demo/pull/1';;
+    'pr view') cat pull;;
+    'api repos/acme/demo/pulls/1/stack') echo '{"members":[]}';;
+    'pr merge') echo "$*" >> merged;;
+    'api repos/acme/demo/issues/1') echo '{"kind":"pull","number":1,"htmlUrl":"https://source.tanstack.com/@acme/demo/pull/1","timeline":[{"id":7,"comment":"Already handled"}]}';;
+    'api repos/acme/demo/pulls/1/comments') echo '[{"id":13,"comments":[{"id":14}]}]';;
+    'api repos/acme/demo/pulls/1/reviews') cat > review; echo sent >> review-log;;
+    'pr-comment reply') test "$3 $4" = "1 13"; cat > reply;;
+    'pr-comment resolve') test "$3 $4" = "1 13"; echo "$*" > resolved;;
+    'pr edit') echo "$*" > edit; cat > edited-body;;
+    'pr ready') echo "$*" > ready;;
+    'pr diff') echo 'diff --git a/src/test.rs b/src/test.rs';;
+    'run list') cat runs;;
+    'run view') case "$*" in *--log*) echo 'access_token=never-display'; echo 'Build failed';; *) cat detail;; esac;;
+    'run rerun') echo "$*" >> reruns;;
+    *) exit 3;;
+esac
+"#)?
+    let _ = fixture_git(h.repo,["remote","add","origin","https://source.tanstack.com/@acme/demo.git"])?
+    let request = "File a tracker issue, post a comment, close it, open a private PR and rerun its failed CI job. Edit its title, post a reply and submit a comment review. Merge PR 1 if approved."
+    let actions = r#"{"tool":"tot_forge_list_issues","arguments":{},"then":[
+        {"tool":"tot_forge_read_issue","arguments":{"number":2}},
+        {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"not authorised","clientRequestId":"bad"}},
+        {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"File a tracker issue","clientRequestId":"file"}},
+        {"tool":"tot_forge_create_issue","arguments":{"title":"Track","body":"Details","evidence":"File a tracker issue","clientRequestId":"file"}},
+        {"tool":"tot_forge_comment_on_issue","arguments":{"number":2,"body":"comment\n","evidence":"post a comment","clientRequestId":"comment"}},
+        {"tool":"tot_forge_set_issue_state","arguments":{"key":"acme/demo#2","state":"closed","evidence":"close it","clientRequestId":"close"}},
+        {"tool":"tot_forge_list_thread_issues","arguments":{}},
+        {"tool":"tot_forge_unlink_issue","arguments":{"number":2}},
+        {"tool":"tot_forge_link_issue","arguments":{"number":2}},
+        {"tool":"tot_forge_list_thread_issues","arguments":{"threadId":"another"}},
+        {"tool":"tot_forge_pull_request_create","arguments":{"title":"Change","body":"To review","private":true,"clientRequestId":"create"}},
+        {"tool":"tot_forge_unlink_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_link_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_unlink_pull_requests","arguments":{"states":["open"]}},
+        {"tool":"tot_forge_write_pull_request_guides","arguments":{"pullRequests":[{"number":1},{"number":1}]}},
+        {"tool":"tot_forge_read_pull_request_guide","arguments":{"number":1}},
+        {"tool":"tot_forge_ci_logs","arguments":{"number":1}},
+        {"tool":"tot_forge_list_thread_pull_requests","arguments":{}},
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","clientRequestId":"stale"}},
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}},
+        {"tool":"tot_forge_ci_rerun","arguments":{"number":1,"expectedHead":"CURRENT","check":"Build","clientRequestId":"retry"}},
+        {"tool":"tot_forge_link_pull_requests","arguments":{"urls":["https://source.tanstack.com/@acme/demo/pull/1","https://other.invalid/pull/2"]}},
+        {"tool":"tot_forge_link_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_watch_pull_request","arguments":{"number":1,"until":"merged"}},
+        {"tool":"tot_forge_list_thread_pull_requests","arguments":{"states":["open"]}},
+        {"tool":"tot_forge_unwatch_pull_request","arguments":{"number":1}},
+        {"tool":"tot_forge_pull_request_update","arguments":{"number":1,"title":"Review this","body":"edited","addLabels":["test"],"ready":false,"evidence":"Edit its title","clientRequestId":"edit"}},
+        {"tool":"tot_forge_pull_request_respond","arguments":{"number":1,"reviewThreadId":"13","body":"reply","resolved":true,"evidence":"post a reply","clientRequestId":"reply"}},
+        {"tool":"tot_forge_pull_request_review","arguments":{"number":1,"verdict":"comment","comments":[{"path":"src/test.rs","line":12,"startLine":10,"body":"Check this"}],"evidence":"submit a comment review","clientRequestId":"review"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"No merge","clientRequestId":"no-merge"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"Merge PR 1 if approved","clientRequestId":"decline"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"Merge PR 1 if approved","clientRequestId":"merge"}},
+        {"tool":"tot_forge_pull_request_merge","arguments":{"number":1,"expectedHeadSha":"CURRENT","evidence":"Merge PR 1 if approved","clientRequestId":"merge"}},
+        {"tool":"tot_forge_watch_pull_request","arguments":{"number":1}}
+    ]}"#.replace("\n","").replace("CURRENT",head)
+    let calls: Vec<str> = [
+        "{\"match\":\"Probe project operations.\",\"reply\":\"Verified.\",\"call\":$actions}",
+        r#"{"match":"Project coordination context supplied by Tot","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Track","task":"Probe project operations.","clientRequestId":"job","isolation":"shared","readOnly":false}}}"#,
+        "{\"match\":\"$request\",\"reply\":\"Passed on.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Follow the original request.\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(calls,"\n"))?
+    let _ = wh_call(h,"message","{\"id\":\"forge-work-00001\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let _ = wh_event(h,"tool",32)?
+    for choice in ["decline","accept"] {
+        let deadline = wh_deadline()
+        loop {
+            let requests = wh_call(h,"coordinator/status","",200)?.get("workerPermissions")?
+            if requests.len()==0 { wh_pause(deadline); continue }
+            let card = requests.at(0)?
+            assert attr(card,"summary").contains("acme/demo") && attr(card,"summary").contains(head)
+            let answer = std.json.object()
+            for key in ["key","environmentId","projectId","threadId","runId"] { answer.push(key,card.get(key)?) }
+            answer.push("decision",json_text(choice))
+            let reply = std.json.encode(std.json.ObjectBuilder.finish(move answer))
+            let _ = wh_call(h,"worker-permission/answer",reply,200)?
+            let _ = wh_call(h,"worker-permission/answer",reply,409)?
+            break
+        }
+    }
+    let _ = wh_event(h,"tool",36)?
+    let events = wh_events(h,"tool")?
+    for i in 0..37 {
+        let ok = i!=4 && i!=12 && i!=21 && i!=32 && i!=33
+        if flag(events[i],"ok")!=ok { std.sys.Stdio.eprintln("forge step $i: ${attr(events[i],"text")}") }
+        assert flag(events[i],"ok")==ok
+    }
+    let starts = wh_events(h,"thread/start")?
+    assert !std.json.encode(starts[0].get("tools")?).contains("tot_forge_")
+    assert std.json.encode(starts[1].get("tools")?).contains("tot_forge_list_issues")
+    assert !std.json.encode(starts[1].get("tools")?).contains("tot_forge_create_issue")
+    assert std.json.encode(starts[2].get("tools")?).contains("tot_forge_create_issue")
+    assert attr(events[5],"text")==attr(events[6],"text")
+    assert std.sys.Fs.read_text("${h.repo}/changes")?=="filed\ncomment\nclosed\n"
+    assert std.sys.Fs.read_text("${h.repo}/pr-body")?=="To review"
+    assert attr(events[9],"text").contains("closed")
+    assert attr(events[18],"text").contains("src/test.rs")
+    assert attr(events[19],"text").contains("Build failed") && !attr(events[19],"text").contains("never-display")
+    assert attr(events[20],"text").contains("\"pullRequests\":[]")
+    assert attr(events[21],"text").contains("head or state changed")
+    assert attr(events[22],"text").contains("requested") && attr(events[22],"text")==attr(events[23],"text")
+    assert attr(events[24],"text").contains("other.invalid") && attr(events[24],"text").contains("\"linkedCount\":1")
+    assert attr(events[25],"text").contains("\"alreadyLinked\":true")
+    assert attr(events[26],"text").contains("\"watching\":true") && attr(events[27],"text").contains("\"watching\":\"merged\"")
+    assert attr(events[28],"text").contains("\"wasWatching\":true")
+    assert attr(events[34],"text")==attr(events[35],"text")
+    assert std.sys.Fs.read_text("${h.repo}/merged")?=="pr merge 1 --squash --match-head-commit $head --repo acme/demo\n"
+    assert std.sys.Fs.read_text("${h.repo}/edited-body")?=="edited"
+    assert std.sys.Fs.read_text("${h.repo}/ready")?.contains("--undo")
+    assert std.sys.Fs.read_text("${h.repo}/reply")?=="reply" && std.sys.Fs.read_text("${h.repo}/resolved")?.contains("resolve 1 13")
+    let review = std.sys.Fs.read_text("${h.repo}/review")?
+    assert review.contains(head) && review.contains("commented") && review.contains("\"startLine\":10")
+    assert std.sys.Fs.read_text("${h.repo}/reruns")?=="run rerun $run --job build --repo acme/demo\n"
+    wh_idle(h)?
+    let batch = r#"{"action":"inline-review","projectId":"PROJECT","forge":"source.tanstack.com","repository":"acme/demo",
+        "number":1,"headSha":"HEAD","baseSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","clientRequestId":"batch",
+        "verdict":"approve","comments":[{"path":"src/test.rs","line":8,"side":"old","body":"On the old line"},
+        {"path":"src/test.rs","line":12,"startLine":10,"body":"On the added lines"}]}"#.replace("PROJECT",h.project).replace("HEAD",head)
+    let route = "workbench/github/pull-request/action"
+    let _ = wh_call(h,route,batch.replace(head,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),409)?
+    let _ = wh_call(h,route,batch.replace("acme/demo","other/project"),409)?
+    let _ = wh_call(h,route,batch.replace("src/test.rs","../outside"),400)?
+    let _ = wh_call(h,route,batch,200)?
+    let _ = wh_call(h,route,batch,200)?
+    let _ = wh_call(h,route,batch.replace("On the old line","Different note"),409)?
+    assert std.sys.Fs.read_text("${h.repo}/review-log")?=="sent\nsent\n"
+    let direct = std.sys.Fs.read_text("${h.repo}/review")?
+    assert direct.contains("commented") && !direct.contains("approved") && direct.contains("On the old line") && direct.contains(head)
+    let env = channel_environment(h.tx,h.tx)?
+    run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
+    observe_pull_subscriptions(h.tx,env,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
+    assert first(h.tx,"SELECT 1 FROM tot_pull_subscriptions WHERE checked_at>0 AND watch_until='checks'",[],"")?=="1"
+    // Observe even with no selected chat, but deliver only to the original owner.
+    let selected = setting(h.tx,"chat-current-session","null")?
+    save_setting(h.tx,"chat-current-session","null")?
+    for _ in 0..4 {
+        run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
+        observe_pull_subscriptions(h.tx,env,"$bin/missing") catch { std.os.Errno { .. } => assert false, other => fail other }
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_pull_notices WHERE change LIKE 'watch unavailable%'",[],"0")?=="1"
+    let changed = std.sys.Fs.read_text("${h.repo}/pull")?.replace("FAILURE","SUCCESS")
+    std.sys.write_text("${h.repo}/pull",changed)?
+    run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
+    observe_pull_subscriptions(h.tx,env,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
+    assert first(h.tx,"SELECT 1 FROM tot_pull_subscriptions WHERE baseline->>'checks'='passed'",[],"")?=="1"
+    deliver_pull_notices(h.tx) catch { std.os.Errno { .. } => assert false, other => fail other }
+    assert first(h.tx,"SELECT count(*) FROM tot_pull_notices",[],"")?=="2"
+    save_setting(h.tx,"chat-current-session",selected)?
+    for _ in 0..2 {
+        deliver_pull_notices(h.tx) catch { std.os.Errno { .. } => assert false, other => fail other }
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_pull_notices",[],"")?=="0"
+    assert first(h.tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages
+        WHERE payload_json->>'text' LIKE 'A watched pull request changed.%checks passed%'"#,[],"")?=="1"
+}

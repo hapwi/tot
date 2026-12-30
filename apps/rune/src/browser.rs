@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 mod controls;
+mod inline_visual;
 mod device;
 mod device_channel;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -240,12 +241,14 @@ type Presentation = (TabId, [i32; 4], ViewportCuts);
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
+    closed_pages: std::collections::VecDeque<(std::time::Instant, String)>,
     pub(crate) office_tab: Option<TabId>,
     pub(crate) active: usize,
     pub address: TextEdit,
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
+    inline: Option<inline_visual::Active>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     extension_runtime: extension_runtime::Client,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -377,11 +380,13 @@ impl Browser {
         Self {
             tabs: vec![],
             office_tab: None,
+            closed_pages: Default::default(),
             active: 0,
             address: TextEdit::new(""),
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
+            inline: None,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             extension_runtime: Default::default(),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -495,6 +500,21 @@ impl Browser {
             self.dismiss_panel();
         }
         let tab = self.tabs.remove(index);
+        // Never retain a handoff, pop-up, automation binding or callback URL.
+        // Reopening creates a fresh page with no opener, grants or stored content.
+        if tab.shareable() && !tab.blank() && !tab.extension_page && tab.opener.is_none()
+            && tab.binding.is_none() && !tab.agent_disposable && !tab.bot_controlled()
+            && self.office_tab != Some(tab.id) && tab.url.len() <= 8192
+            && !tab.url.contains(['?', '#']) && Page::new(&tab.url, "").is_some()
+            && let Ok(url) = reqwest::Url::parse(&tab.url)
+            && url.host_str() != Some("accounts.google.com")
+            && !url.path().to_ascii_lowercase().split('/').any(|part|
+                matches!(part, "login" | "signin" | "sign-in" | "oauth" | "oauth2" | "authorize" | "callback" | "auth"))
+        {
+            self.closed_pages.retain(|(_, page)| page != &tab.url);
+            self.closed_pages.push_front((std::time::Instant::now(), tab.url.clone()));
+            self.closed_pages.truncate(20);
+        }
         self.device.tab_closed(&tab);
         self.opened.remove(&tab.id);
         self.send(Cmd::Close { id: tab.id });
@@ -510,6 +530,20 @@ impl Browser {
         }
         self.sync_address();
     }
+    pub(crate) fn has_closed_page(&self) -> bool {
+        self.closed_pages.iter().any(|(_, url)| !self.tabs.iter().any(|tab| &tab.url == url))
+    }
+
+    pub(crate) fn reopen_after(&mut self, tool: Option<std::time::Instant>) -> bool {
+        while self.closed_pages.front().is_some_and(|(at, _)| tool.is_none_or(|time| *at > time)) {
+            let (_, url) = self.closed_pages.pop_front().unwrap();
+            if self.tabs.iter().any(|tab| tab.url == url) { continue; }
+            self.new_tab(&url);
+            return true;
+        }
+        false
+    }
+
     /// The pages in strip order and the active one.
     pub(crate) fn pages(&self) -> (&[Tab], usize) {
         (&self.tabs, self.active)
@@ -714,7 +748,7 @@ impl Browser {
             changed = true;
         }
         let background = self.tabs.iter().any(|tab| tab.binding.is_some());
-        if (visible || background) && self.engine.is_none() && !self.tabs.is_empty() {
+        if self.engine.is_none() && (self.inline.is_some() || ((visible || background) && !self.tabs.is_empty())) {
             match (capability(), &window, wake) {
                 (Capability::Unsupported(reason), ..) => {
                     changed |= self.error.as_ref() != Some(&reason);
@@ -746,6 +780,7 @@ impl Browser {
         if self.engine.as_ref().and_then(|e| e.chromium.as_ref()).is_some_and(|e| e.starting_extensions()) {
             return changed;
         }
+        changed |= self.mount_visual();
         for tab in &self.tabs {
             if !tab.blank() && !self.opened.contains(&tab.id) {
                 if let Some((_, html)) = &tab.artifact {
@@ -1004,6 +1039,10 @@ impl Browser {
                 false
             }
             Event::AnnotationImage { request, bytes } => {
+                if request & crate::browser_engine::RECORD_CAPTURE != 0 {
+                    self.finish_recording_frame(request, bytes);
+                    return false;
+                }
                 if request & device::DEVICE_CAPTURE != 0 {
                     self.finish_device_capture(request & !device::DEVICE_CAPTURE, bytes);
                     return false;
@@ -1090,7 +1129,7 @@ impl Browser {
     /// Applies a shortcut; `tx` focuses the address field.
     pub(crate) fn shortcut(&mut self, s: Shortcut, tx: &mut Tx) {
         if self.tab().is_some_and(|t| t.artifact.is_some())
-            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ToggleWorkArea | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
+            && !matches!(s, Shortcut::NewTab | Shortcut::ReopenTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ToggleWorkArea | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
             return;
         }
         match s {
@@ -1120,9 +1159,10 @@ impl Browser {
                     self.attach_annotation();
                 }
             }
-            Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ToggleWorkArea | Shortcut::ExpandWorkArea => {
+            Shortcut::ReopenTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ToggleWorkArea | Shortcut::ExpandWorkArea => {
                 self.send(Cmd::FocusParent);
                 let (key, shift) = match s {
+                    Shortcut::ReopenTab => ('t', true),
                     Shortcut::ProjectPalette => ('k', false),
                     Shortcut::ToggleWorkArea => ('e', false),
                     Shortcut::ExpandWorkArea => ('b', true),
@@ -1200,7 +1240,8 @@ impl Browser {
         }
         let s = match &key.key {
             _ if key.is_command('l') => Shortcut::Address,
-            _ if key.is_command('t') => Shortcut::NewTab,
+            _ if key.is_command('t') && m.shift && !m.alt => Shortcut::ReopenTab,
+            _ if key.is_command('t') && !m.shift && !m.alt => Shortcut::NewTab,
             _ if key.is_command('w') => Shortcut::CloseTab,
             _ if key.is_command('r') && m.shift => Shortcut::HardReload,
             _ if key.is_command('r') => Shortcut::Reload,
@@ -1635,6 +1676,15 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 .child(text(title).font(HEADING).color(c.text).single_line())
         } else if let Some(label) = b.device_control_label() {
             let id = active.map(|t| t.id);
+            let toolbar = if id.is_some_and(|id| b.recording_tab(id)) {
+                toolbar.child(controls::button("browser-stop-recording", "Stop recording", true, c, move |s: &mut S, _| {
+                    let b = get(s);
+                    if id.is_some_and(|id| b.recording_tab(id)) {
+                        b.discard_recording();
+                        b.notice = Some("Recording stopped and discarded.".into());
+                    }
+                }).help("Stop Tot’s recording of this tab and discard the video."))
+            } else { toolbar };
             toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, tx| {
                 let b = get(s);
                 if b.tab().map(|t| t.id) == id && b.device_control_label() == Some(label) {
@@ -1824,6 +1874,38 @@ mod tests {
             let favorite = elements.iter().find(|e| e.key.as_deref() == Some("browser-remove-favorite")).unwrap();
             assert!(favorite.rect[0] + favorite.rect[2] <= width - 20.);
         }
+    }
+
+    #[test]
+    fn reopening_never_restores_sign_in_documents_popups_or_automation() {
+        let mut b = super::Browser::new();
+        for url in ["about:blank", "https://example.com/office.html", "https://example.com/oauth/callback",
+                    "https://example.com/auth", "https://example.com/?code=abc", "https://example.com/#token"] {
+            b.new_tab(url);
+            b.close_tab(0);
+        }
+        for i in 0..4 {
+            b.new_tab("https://example.com/");
+            let tab = &mut b.tabs[0];
+            match i {
+                0 => tab.private_sign_in = true,
+                1 => tab.opener = Some(tab.id),
+                2 => tab.agent_disposable = true,
+                _ => tab.extension_page = true,
+            }
+            b.close_tab(0);
+        }
+        b.open_project_artifact("Draft".into(), "Private document".into());
+        b.close_tab(0);
+        assert!(!b.reopen_after(None));
+        for i in 0..22 {
+            b.new_tab(&format!("https://example.com/{i}"));
+            b.close_tab(0);
+        }
+        assert_eq!(b.closed_pages.len(), 20);
+        b.new_tab("https://example.com/21");
+        assert!(b.reopen_after(None));
+        assert_eq!(b.tab().unwrap().url, "https://example.com/20");
     }
 
     #[test]

@@ -275,7 +275,8 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
         return TaskReference.strip(body)
     }
     var personaReply: (id: String, text: String)? {
-        guard role == "assistant", let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }
+        guard role == "assistant", let first = text.first, first == "[" || first.isWhitespace,
+              let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }
         return (String(match.1), String(text[match.range.upperBound...]))
     }
     var taskReferences: [TaskReference] { TaskReference.unpack(presentationText).tasks }

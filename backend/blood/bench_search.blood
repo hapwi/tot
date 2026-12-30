@@ -1,0 +1,126 @@
+namespace tot
+
+// A search page is bounded independently by files, bytes and results. The
+// cursor is tied to the query and the ordered set of visible paths. A page
+// break inside a file additionally pins that file's contents.
+@derive(std.Json)
+priv struct SearchLine { path: str, line: u64, text: str }
+
+@derive(std.Json)
+priv struct SearchPage {
+    matches: Vec<SearchLine>, cursor: str, scanned: u64, total: u64, skipped: u64
+}
+
+priv fn search_paths(root: str, denied: regex.Matcher) -> Option<Vec<str>> needs { std.sys.Fs, WorkspaceFiles, std.sys.Process } {
+    let paths: Vec<str> = []
+    if (try std.sys.Fs.lstat("$root/.git")).is_ok() {
+        // Ask Git only for names. Never use git grep or external text
+        // converters to read data outside the pinned preview path.
+        let .Some(names) = bench_run_limited(root,["ls-files","--cached","--others","--exclude-standard","--deduplicate","-z"],false,16*1024*1024) else { return .None }
+        for path in names.split("\0") {
+            if path!="" && bench_checked_path(path,denied)==.Some(path.clone()) { paths.push(path.clone()) }
+        }
+    } else {
+        let dirs: Vec<str> = [""]
+        let i = 0u64
+        while i<dirs.len() {
+            if dirs.len()>4096 || paths.len()>50000 { return .None }
+            let dir = dirs[i].clone()
+            i+=1
+            let .Some(entries) = bench_list(root,dir) else { continue }
+            for e in entries {
+                let name = if dir=="" { e.name.clone() } else { "$dir/${e.name}" }
+                if e.kind==.Dir { dirs.push(name) } else { paths.push(name) }
+            }
+        }
+    }
+    paths.sort_by(|a: str,b: str| -> std.Ordering { std.text.cmp(a,b) })
+    .Some(paths)
+}
+
+priv fn search_expression(query: str, pattern: bool, sensitive: bool) -> str {
+    let value = if sensitive { "" } else { "(?i)" }
+    if pattern { value.push(query) }
+    else {
+        for ch in query.chars() {
+            if ch=='\\' || ch=='.' || ch=='^' || ch=='$' || ch=='*' || ch=='+' || ch=='?' ||
+                ch=='(' || ch==')' || ch=='[' || ch==']' || ch=='{' || ch=='}' || ch=='|' { value.push("\\") }
+            value.push_char(ch)
+        }
+    }
+    value
+}
+
+priv fn bench_search(req: http.Request, workspace: str) -> http.Response
+    needs { std.sys.Process, std.sys.Fs, WorkspaceFiles } fails { std.json.Bad } {
+    let selected = std.json.decode<std.json.Value>(workspace)?
+    let root = attr(selected,"root")
+    let query = query_arg(req,"q","")
+    if query.trim()=="" || query.len()>512 || query.contains("\0") || query.contains("\n") {
+        return denied(400,"Enter a single line of up to 512 bytes.")
+    }
+    let cursor = query_arg(req,"cursor","")
+    let exact = query_arg(req,"case","")=="1"
+    let word = query_arg(req,"word","")=="1"
+    let pattern = query_arg(req,"regex","")=="1"
+    let expression = search_expression(query,pattern,exact)
+    let .Ok(needle) = try regex.Matcher.compile(expression,.{ word:word }) else {
+        return denied(400,"The search expression is invalid or too complex.")
+    }
+    let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { return denied(503,"File policy unavailable.") }
+    let .Some(paths) = search_paths(root,filter) else {
+        return denied(422,"Unable to read a complete project file list. Check the checkout and its size.")
+    }
+    let prefix = digest("search\0$root\0${attr(selected,"threadId")}\0$query\0$exact$word$pattern\0${std.text.join(paths,"\0")}")
+    let start = 0u64
+    let skip = 0u64
+    let pinned = ""
+    if cursor!="" {
+        let parts = cursor.split(":")
+        if parts.len()!=4 || parts[0]!=prefix { return denied(409,"The search or file list changed. Search again.") }
+        start = std.text.parse_u64(parts[1]) ?? paths.len()
+        skip = std.text.parse_u64(parts[2]) ?? 1048577u64
+        pinned = parts[3].clone()
+        if start>=paths.len() || skip>1048576 || (skip==0)!=(pinned=="") { return denied(400,"Invalid search position.") }
+    }
+    let result = SearchPage { matches:[],cursor:"",scanned:start,total:paths.len(),skipped:0 }
+    let bytes = 0u64
+    for i in start..paths.len() {
+        if i-start>=800 || bytes>=16*1024*1024 {
+            result.cursor = "$prefix:$i:0:"
+            break
+        }
+        let path = paths[i]
+        let file = "$root/$path"
+        let resume = i==start && skip!=0
+        result.scanned=i+1
+        let input = search_text(file)
+        if resume && (input.is_none() || digest(input ?? "")!=pinned) { return denied(409,"A matching file changed. Search again.") }
+        let .Some(text) = input else { result.skipped+=1; continue }
+        bytes+=text.len()
+        if !pattern && !regex.is_match(needle,text) { continue }
+        let line = 0u64
+        for row in text.split("\n") {
+            line+=1
+            if resume && line<=skip { continue }
+            let .Some(span) = regex.find(needle,row) else { continue }
+            if result.matches.len()==100 {
+                result.cursor = if line==1 { "$prefix:$i:0:" } else { "$prefix:$i:${line-1}:${digest(text)}" }
+                result.scanned=i
+                return http.Response.json(200,result)
+            }
+            let pos = if span.lo>72 { std.bytes.utf8_safe_prefix_len(std.bytes.of_str(row),span.lo-72) } else { 0u64 }
+            let excerpt = clip(row[pos..row.len()].trim(),240)
+            result.matches.push(SearchLine { path:path.clone(),line,text:if pos==0 { excerpt } else { "…$excerpt" } })
+        }
+    }
+    http.Response.json(200,result)
+}
+
+priv fn search_text(path: str) -> Option<str> needs { std.sys.Fs, WorkspaceFiles } {
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return .None }
+    if info.kind!=.File || info.len>1048576 || (std.sys.Fs.resolve(path) ?? "")!=path { return .None }
+    let .Some(open) = bench_read_target(path,1048576) else { return .None }
+    if open.size!=open.data.len() { return .None }
+    bench_text(open.data,false)
+}

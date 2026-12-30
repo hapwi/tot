@@ -863,8 +863,12 @@ fn search_opens_the_extensions_panel_it_names_and_loads_it_once() {
     for (size, click) in [((1360., 860.), false), ((1360., 860.), true), ((390., 844.), false), ((390., 844.), true)] {
         let (origin, requests) = self_update_tests::spawn_http_server(|req| {
             let body = if req.path == "/api/app-connections" {
-                json!({"connections": [{"id": "docs", "name": "Docs search", "status": "connected", "detail": "https://docs.example/mcp"}],
-                    "discovered": [], "sessions": []})
+                json!({"connections": [{"id": "docs", "name": "Docs search", "status": "connected", "detail": "https://docs.example/mcp",
+                    "allowedThreadIds": ["here"], "configurationEnabled": true}],
+                    "discovered": [], "sessions": [
+                        {"environmentId": "env", "threadId": "here", "providerInstanceId": "codex", "title": "Design", "supported": true},
+                        {"environmentId": "env", "threadId": "elsewhere", "providerInstanceId": "codex", "title": "Operations", "supported": true}
+                    ]})
             } else if req.path.starts_with("/api/provider-plugins?") {
                 json!({"instanceId": "codex", "profileKey": "p", "entries": [{"id": "linear", "name": "Linear", "description": "Issues.",
                     "kind": "Plugin", "state": "Installed", "actions": ["Remove"]}]})
@@ -899,6 +903,8 @@ fn search_opens_the_extensions_panel_it_names_and_loads_it_once() {
             let at = format!("{step} at {} (click: {click})", size.0);
             assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Apps, "{at}");
             assert_eq!(shown(rt, "app-conn-row-docs"), mcp, "{at}: MCP rows");
+            assert_eq!(shown(rt, "app-grant-docs-here"), mcp, "{at}: current project");
+            assert!(!shown(rt, "app-grant-docs-elsewhere"), "{at}: hidden project");
             assert_eq!(shown(rt, "plugin-row-linear"), !mcp, "{at}: provider rows");
             let refresh = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("apps-refresh")).unwrap();
             assert_eq!(refresh.label.as_deref(), Some(if mcp { "Refresh MCP servers" } else { "Refresh provider extensions" }), "{at}");

@@ -36,6 +36,7 @@ struct Tab {
     // all the mouse moves a single Browse click generates.
     guard: Arc<Mutex<Option<DeviceCommandGuard>>>,
     action: tokio::sync::Mutex<()>,
+    appearance: Mutex<Option<(super::PageAppearance, Arc<std::sync::atomic::AtomicBool>)>>,
     url: Mutex<String>,
     native: u64,
     waking: tokio::sync::watch::Sender<bool>,
@@ -96,6 +97,7 @@ use std::{
 
 enum Reply {
     Agent(TabId, Value),
+    Appearance(TabId, u64, String, super::PageAppearance, DeviceCommandGuard),
     Capture(TabId, String, Option<u64>),
     Video(TabId),
     StoreClick(TabId, String, Instant),
@@ -141,6 +143,8 @@ fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<Idle
 mod extensions;
 #[path = "chromium/prompts.rs"]
 pub(crate) mod prompts;
+#[path = "chromium/actions.rs"]
+mod actions;
 #[path = "chromium/menus.rs"]
 pub(crate) mod menus;
 
@@ -150,7 +154,7 @@ struct State {
     tabs: HashMap<TabId, Arc<Tab>>,
     pages: HashMap<TabId, Page>,
     pending: HashMap<u64, (Instant, Reply)>,
-    artifacts: HashMap<u64, String>,
+    artifacts: HashMap<u64, PrivatePage>,
     rx: Receiver<Work>,
     status: EngineStatus,
     last_idle_check: Instant,
@@ -162,6 +166,8 @@ pub(crate) struct Engine {
     state: RefCell<State>,
     runtime: tokio::runtime::Runtime,
     shown: Cell<Option<TabId>>,
+    inline: Cell<Option<TabId>>,
+    recording: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
     prompt_deadline: Cell<Option<rune::time::Instant>>,
     frame_wake: std::cell::OnceCell<rune::Waker>,
@@ -246,6 +252,8 @@ impl Engine {
             tx,
             runtime,
             shown: Cell::new(None),
+            inline: Cell::new(None),
+            recording: Cell::new(None),
             floating: Cell::new(None),
             prompt_deadline: Default::default(),
             frame_wake: Default::default(),
@@ -291,13 +299,21 @@ impl Engine {
             return;
         }
         let agent = super::bot_input(id);
+        let visual = html.is_some();
         let native = if let Some(html) = html {
-            let spec = PreviewSpec::Artifact {
-                artifact_id: uuid::Uuid::new_v4().to_string(),
-                path: "index.html".into(),
+            let page = match PrivatePage::new(&html) {
+                Ok(page) => page,
+                Err(_) => {
+                    self.out.post(Event::Notice("Couldn’t prepare a private visual.".into()));
+                    return;
+                }
+            };
+            let spec = PreviewSpec::Local {
+                root: page.0.to_string_lossy().into_owned(),
+                document: "index.html".into(),
             };
             let n = s.host.open_preview_tab("index.html", spec, false);
-            s.artifacts.insert(n, html);
+            s.artifacts.insert(n, page);
             n
         } else {
             s.host.open_tab_with_context(
@@ -312,7 +328,7 @@ impl Engine {
                 agent,
             )
         };
-        if agent
+        if (agent || visual)
             && let Some(old) = self
                 .shown
                 .get()
@@ -376,6 +392,7 @@ impl Engine {
                 url: Mutex::new(url),
                 state: Default::default(),
                 action: Default::default(),
+                appearance: Default::default(),
             }),
         );
     }
@@ -456,7 +473,7 @@ impl Engine {
         }), Reply::StoreClick(id, url, Instant::now()));
     }
     fn visible(&self, id: TabId) -> bool {
-        self.shown.get() == Some(id) || self.floating.get() == Some(id)
+        self.shown.get() == Some(id) || self.floating.get() == Some(id) || self.inline.get() == Some(id)
     }
     // Thaw before publishing visibility. The engine drops the Frozen marker
     // when a tab becomes visible, so reversing this order loses the wake.
@@ -472,6 +489,15 @@ impl Engine {
         }
     }
 
+    pub(crate) fn set_recording(&self, id: TabId, active: bool) {
+        self.recording.set(active.then_some(id));
+        let mut s = self.state.borrow_mut();
+        if active { Self::awaken(&mut s, id, false); }
+        if let Some(tab) = s.tabs.get(&id).cloned() {
+            s.host.set_tab_unthrottled(tab.native, active || tab.action.try_lock().is_err());
+        }
+    }
+
     fn trim_hidden(&self, s: &mut State) {
         if s.last_idle_check.elapsed() < Duration::from_secs(10) || !s.host.engine_tab_hibernation() {
             return;
@@ -483,7 +509,7 @@ impl Engine {
             let n = t.native;
             let Some(page) = s.host.tab(n) else { continue };
             let residency = page.residency();
-            if residency.inactive_since().is_none() || self.visible(id) || page.loading
+            if residency.inactive_since().is_none() || self.visible(id) || self.recording.get() == Some(id) || page.loading
                 || !page.engine_confirmed() || page.audible || page.inspecting
                 || !matches!(page.context, ContextKind::Default) || page.prompts.waiting_on_user()
                 || !page.prompts.visit_permissions.is_empty() || page.prompts.agent_auth_required.is_some()
@@ -515,7 +541,7 @@ impl Engine {
 
     fn visibility(&self, s: &mut State) {
         let mut ids = Vec::new();
-        for id in [self.shown.get(), self.floating.get()]
+        for id in [self.shown.get(), self.floating.get(), self.inline.get()]
             .into_iter()
             .flatten()
         {
@@ -528,9 +554,24 @@ impl Engine {
         }
         s.host.set_visible_tabs(&ids);
     }
+    pub(crate) fn tab_scheme(&self, id: TabId) -> super::PageAppearance {
+        self.tab(id).and_then(|t| t.appearance.lock().unwrap().as_ref().map(|p| p.0)).unwrap_or_default()
+    }
+
     pub(super) fn scheme(&self, dark: bool) {
         self.state.borrow().host.set_color_scheme(dark);
     }
+    // This frame belongs to chat. Showing it must not select or replace the
+    // user's active browser tab, including when the work area is open.
+    pub(crate) fn inline_size(&self, id: TabId, width: f32, height: f32) {
+        let mut s = self.state.borrow_mut();
+        let Some(n) = s.tabs.get(&id).map(|tab| tab.native) else { return };
+        if !s.artifacts.contains_key(&n) { return; }
+        let scale = self.parent.as_ref().and_then(|p| p.scale()).unwrap_or(1.).clamp(1., 2.) as f32;
+        s.host.embed_resize(n, width, height, scale);
+        if self.inline.replace(Some(id)) != Some(id) { self.visibility(&mut s); }
+    }
+
     pub(super) fn resize_float(&self, id: TabId, (w, h): (f32, f32), scale: f32) {
         if self.floating.get() == Some(id) {
             self.with_tab(id, |host, n| host.embed_resize(n, w, h, scale));
@@ -557,6 +598,7 @@ impl Engine {
                     s.artifacts.remove(&t.native);
                     s.host.close_tab(t.native);
                 }
+                if self.inline.get() == Some(id) { self.inline.set(None); }
                 if self.shown.get() == Some(id) {
                     self.shown.set(None);
                 }
@@ -629,6 +671,16 @@ impl Engine {
                         s.pages.entry(id).or_default().interacted = true;
                     }
                 }
+                if let Some(scheme) = action.appearance() {
+                    if !guard.live() || !super::bot_input(id) || self.tab(id).is_none_or(|t| *t.url.lock().unwrap() != url) {
+                        return self.out.post(Event::DeviceAction { request, result: None });
+                    }
+                    // This is a fixed native page control, like Find. There is
+                    // no model-supplied script, CDP method or execution context.
+                    self.script(id, &super::safe_action::appearance_script(scheme),
+                        Reply::Appearance(id, request, url, scheme, guard));
+                    return;
+                }
                 let (out, tab, tx) = (self.out.clone(), self.tab(id), self.tx.clone());
                 self.runtime.spawn(async move {
                     let result = if let Some(tab) = tab {
@@ -646,7 +698,7 @@ impl Engine {
                             // selecting the tab or taking keyboard focus from the user.
                             let _ = tx.send(Work::AgentActive(id, true));
                             let result = tokio::time::timeout(
-                                Duration::from_secs(7),
+                                Duration::from_millis(action.budget() + 1000),
                                 browse(tab.clone(), action, &url),
                             )
                             .await
@@ -830,7 +882,13 @@ impl Engine {
             self.complete(reply, Err("The page changed before capture.".into()));
             return;
         }
-        self.request(id, "Page.captureScreenshot", json!({"format":"png"}), reply);
+        let params = if request.is_some_and(|n| n & super::RECORD_CAPTURE != 0) {
+            if self.recording.get() != Some(id) || !super::bot_input(id) || self.human_step(id).is_some() {
+                return self.complete(reply, Err("Recording ended".into()));
+            }
+            json!({"format":"jpeg","quality":78,"captureBeyondViewport":false})
+        } else { json!({"format":"png"}) };
+        self.request(id, "Page.captureScreenshot", params, reply);
     }
     fn request(&self, id: u64, method: &str, params: Value, reply: Reply) {
         let result = {
@@ -861,6 +919,21 @@ impl Engine {
     }
     fn complete(&self, reply: Reply, result: Result<Value, String>) {
         match reply {
+            Reply::Appearance(id, request, url, scheme, guard) => {
+                let tab = self.tab(id);
+                let response = result.ok().and_then(|v| {
+                    let data = PageAction::result(v["result"]["value"].as_str()?)?;
+                    let tab = tab.as_ref()?;
+                    if data["colorScheme"] != json!(scheme) || *tab.url.lock().unwrap() != url { return None; }
+                    if !guard.live() || !super::bot_input(id) {
+                        self.script(id, &super::safe_action::appearance_script(super::PageAppearance::System), Reply::Control);
+                        return None;
+                    }
+                    *tab.appearance.lock().unwrap() = (scheme != super::PageAppearance::System).then(|| (scheme, guard.session));
+                    Some(json!({"colorScheme":scheme, "partial":data["partial"] == true}))
+                });
+                self.out.post(Event::DeviceAction { request, result: response });
+            }
             Reply::Agent(id, request) => {
                 if let Some(tab) = self.tab(id) {
                     tab.cdp.receive(match result {
@@ -1033,6 +1106,7 @@ impl Engine {
             ..
         } = &mut *s;
         let mut store_pages = Vec::new();
+        let mut schemes = Vec::new();
         for (&id, t) in tabs.iter() {
             let n = t.native;
             let Some(page) = host.tab(n) else { continue };
@@ -1068,6 +1142,17 @@ impl Engine {
                 let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
             }
             let changed = old.url != page.url;
+            {
+                let mut saved = t.appearance.lock().unwrap();
+                if let Some((scheme, session)) = saved.as_ref() {
+                    if !agent || !session.load(std::sync::atomic::Ordering::Acquire) {
+                        schemes.push((id, super::PageAppearance::System));
+                        *saved = None;
+                    } else if !page.loading && (old.loading || changed) {
+                        schemes.push((id, *scheme));
+                    }
+                }
+            }
             if page.url.starts_with("https://chromewebstore.google.com/") && !page.context.is_isolated() {
                 let action = crate::browser_extensions::listing_id(&page.url).filter(|_| !agent).map(|ext| {
                     if extensions.installed(&ext) { "Manage extension" } else { "Add to Tot" }
@@ -1147,39 +1232,6 @@ impl Engine {
                 self.out.post(Event::CloseTab { id: t.id });
             }
         }
-        for req in host.drain_preview_fetches() {
-            let responder = host.preview_responder().for_generation(req.engine_gen);
-            let id = req.req_id;
-            let Some(html) = artifacts
-                .get(&req.tab_id)
-                .filter(|_| req.path.trim_start_matches('/') == "index.html")
-            else {
-                responder.send_head(id, false, 404, String::new(), None, None);
-                continue;
-            };
-            let data = html.clone();
-            self.runtime.spawn_blocking(move || {
-                if !responder.send_head(
-                    id,
-                    true,
-                    200,
-                    "text/html".into(),
-                    Some(data.len() as u64),
-                    None,
-                ) {
-                    return;
-                }
-                let alive = std::sync::atomic::AtomicBool::new(true);
-                if req.method != "HEAD" {
-                    for chunk in data.as_bytes().chunks(32768) {
-                        if !responder.send_chunk(id, chunk.len(), STANDARD.encode(chunk), &alive) {
-                            return;
-                        }
-                    }
-                }
-                responder.send_end(id, true);
-            });
-        }
         while let Some(req) = host.pop_download_save_request() {
             if !tabs
                 .values()
@@ -1215,6 +1267,9 @@ impl Engine {
             (self.out.wake)();
         }
         drop(s);
+        for (id, scheme) in schemes {
+            self.script(id, &super::safe_action::appearance_script(scheme), Reply::Control);
+        }
         for (id, action) in store_pages {
             let script = format!("({})({})", include_str!("chromium/store.js"), json!(action));
             self.script(id, &script, Reply::Control);
@@ -1229,7 +1284,7 @@ impl Engine {
             match msg {
                 Work::AgentActive(id, active) => {
                     if let Some(tab) = self.tab(id) {
-                        self.state.borrow_mut().host.set_tab_unthrottled(tab.native, active);
+                        self.state.borrow_mut().host.set_tab_unthrottled(tab.native, active || self.recording.get() == Some(id));
                     }
                 }
                 Work::Save(tab, request, path) => self
@@ -1269,6 +1324,7 @@ impl Drop for Engine {
 }
 async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     let started = tokio::time::Instant::now();
+    let budget = action.budget();
     let (kind, mut args, scope) = action.browse_input();
     {
         let mut state = tab.state.lock().unwrap();
@@ -1283,6 +1339,7 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     };
     let wants_image = args["includeImage"] == true;
     let options = args.as_object_mut().unwrap();
+    actions::normalize(kind, options)?;
     if let Some(locator) = options
         .remove("locator")
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -1310,19 +1367,22 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
             options.insert("selector".into(), json!(":focus"));
         }
     }
-    // The host polls unmatched conditions. Avoid a full page query while the
+    // The desktop polls unmatched conditions. Avoid a full page query while the
     // requested URL is still loading, and recheck it after a DOM wait.
     let includes = options.remove("urlIncludes");
     let needle = includes.as_ref().and_then(Value::as_str);
     if kind == "wait_for" && let Some(part) = needle {
-        let matched = url.contains(part);
+        let matched = url.split(['?', '#']).next().unwrap_or_default().contains(part);
         if !matched || !["selector", "text", "ref"].iter().any(|k| options.contains_key(*k)) {
             return Ok(json!({"matched":matched,"url":url}));
         }
     }
-    let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(4800).clamp(1, 4800);
+    let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(budget).clamp(1, 30_000);
     for ignored in ["clear", "includeImage", "confirm"] {
         options.remove(ignored);
+    }
+    if kind == "wait_for" {
+        options.insert("exact".into(), json!(true));
     }
     if kind == "snapshot" {
         // Keep early navigation refs as well as a useful amount of page structure.
@@ -1339,12 +1399,13 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
                 .map(|tool| (tool.spec().name, tool))
                 .collect()
         });
+    let ctx = ToolContext { browser: tab.clone(), file_roots: vec![] };
+    if kind == "upload" { return actions::upload(&tab, url, ctx, args).await; }
+    if matches!(kind, "type" | "press") && !actions::can_enter(&ctx, tab.id, &args, url, timeout).await {
+        return Ok(json!({"browserError":"Use a visible, non-private field in the current document."}));
+    }
     let tool = TOOLS.get(name)
         .ok_or_else(|| anyhow::anyhow!("Unsupported managed browser action"))?;
-    let ctx = ToolContext {
-        browser: tab.clone(),
-        file_roots: vec![],
-    };
     if kind == "snapshot" {
         // A slow accessibility walk (or a frame detaching during a redirect) must
         // not consume the budget for independent reads or a requested screenshot.
@@ -1431,7 +1492,8 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .unwrap_or_else(|| json!({})));
     if kind == "wait_for" {
-        let on_page = needle.is_none_or(|part| tab.url.lock().unwrap().contains(part));
+        let on_page = needle.is_none_or(|part| tab.url.lock().unwrap()
+            .split(['?', '#']).next().unwrap_or_default().contains(part));
         data["matched"] = json!(data["ok"] == true && on_page);
     }
     Ok(data)
@@ -1659,6 +1721,41 @@ fn cef_managed_smoke() {
     until(3, &|| e.state.borrow().pages[&id].title == "search result");
     assert_eq!(action("wait_for", json!({"urlIncludes":"127.0.0.1"}))["matched"], true);
     assert_eq!(action("wait_for", json!({"urlIncludes":"wrong/path","text":"Seattle"}))["matched"], false);
+    e.script(id, r##"
+        const examples = document.createElement("section");
+        examples.innerHTML = '<select aria-label="Shade" id="shade"><option>Red</option><option value="b">Blue</option></select>' +
+            '<input type="password" id="private"><button draggable="true">Drag item</button>' +
+            '<button id="target" style="margin-left:110px">Drop here</button>';
+        document.body.prepend(examples);
+        const target = document.querySelector("#target");
+        target.addEventListener("mouseover", () => document.title = "Hovered", { once: true });
+        target.ondblclick = () => document.title = "Double";
+        target.ondragover = e => e.preventDefault();
+        target.ondrop = e => { e.preventDefault(); document.title = "Dropped"; };
+        target.onkeydown = e => { if (e.ctrlKey && e.key === "Enter") document.title = "Pressed" };
+        document.title = "Inputs ready";
+    "##, Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Inputs ready");
+    assert!(action("type", json!({"selector":"#private","text":"blocked"}))["browserError"].is_string());
+    let result = action("select", json!({"selector":"#shade","values":["Blue"]}));
+    assert_eq!(result["selected"], json!(["b"]));
+    let snap = action("snapshot", json!({}));
+    let locator = |label: &str| {
+        let line = snap["accessibilityTree"].as_str().unwrap().lines()
+            .find(|s| s.contains(label) && s.contains("ref=")).unwrap();
+        let id = line.split_once("ref=").unwrap().1.split(|c: char| !c.is_alphanumeric()).next().unwrap();
+        format!("aria-ref={id}")
+    };
+    let target = locator("Drop here");
+    action("hover", json!({"locator":target}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Hovered");
+    action("click", json!({"locator":target,"clickCount":2}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Double");
+    action("press", json!({"key":"Enter","modifiers":["Control"]}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Pressed");
+    let dragged = action("drag", json!({"source":locator("Drag item"), "target":target}));
+    assert!(dragged["browserError"].is_null(), "{dragged}");
+    until(5, &|| e.state.borrow().pages[&id].title == "Dropped");
     action("scroll", json!({"deltaY":400}));
     show(680);
     until(5, &|| e.surface(id).unwrap().latest().is_some());
@@ -1796,4 +1893,85 @@ fn cef_managed_smoke() {
     "#, Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Scaled input");
     crate::browser::scaled_page_input(super::Engine { events, imp: None, chromium: Some(e) }, id);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the verified desktop Chromium engine"]
+fn cef_chat_visual_interaction() {
+    let root = std::path::PathBuf::from(std::env::var_os("TOT_BROWSER_TEST_ROOT").unwrap());
+    let dirs = || rune::dirs::AppDirs::rooted(root.clone(), "tot.visual");
+    prefetch_in(dirs());
+    let (send, _events) = mpsc::channel();
+    let e = Engine::new(None, Outbox { send, wake: Arc::new(|| {}) }, dirs()).unwrap();
+    let mut viewer = rune::Runtime::new((), |_, _| rune::el(), (420., 288.), rune::Env::new(true, 1.));
+    viewer.frame(0.);
+    e.connect_frames(Some(60.), || viewer.surface_waker());
+    let id = super::next_tab_id();
+    let artifact = crate::work_area_project::state::ProjectArtifact::new("Private chart".to_owned(),
+        r#"<button style="width:100px;height:64px" onclick="parent.postMessage('chosen','*')">Choose</button><script>onload=()=>requestAnimationFrame(()=>requestAnimationFrame(()=>parent.postMessage('ready','*')))</script>"#);
+    // Only the test shell receives this event, outside the opaque child.
+    let shell = artifact.html.replace("<iframe title=",
+        "<script>document.title='Shell';onmessage=e=>{if(e.data==='chosen')document.title='Selected';if(e.data==='ready')document.title='Ready'}</script><iframe title=");
+    e.send(Cmd::OpenArtifact { id, html: shell });
+    e.inline_size(id, 420., 288.);
+    let until = |title: &str| {
+        let start = Instant::now();
+        loop {
+            e.poll();
+            let state = e.state.borrow();
+            if state.pages.get(&id).is_some_and(|p| p.title == title && !p.loading) { break; }
+            assert!(start.elapsed() < Duration::from_secs(7), "waiting for {title}, {:?}, {:?}",
+                state.status, state.host.tabs().iter().map(|p| (&p.url, &p.title, &p.load_error, &p.refusal)).collect::<Vec<_>>());
+            drop(state);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until("Ready");
+    let page = e.state.borrow().artifacts.values().next().unwrap().0.clone();
+    let start = Instant::now();
+    while !e.surface(id).unwrap().latest().is_some_and(|frame| frame.size == [420, 288]) {
+        e.poll();
+        assert!(start.elapsed() < Duration::from_secs(7), "frame size {:?}", e.surface(id).unwrap().latest().map(|p| p.size));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    viewer.frame(1.);
+    assert_eq!(e.shown.get(), None);
+    assert!(e.visible(id) && e.surface(id).is_some());
+    e.input(id, Input::Focus);
+    e.input(id, Input::Move { x:32., y:28., mods:rune::Mods::default(), leave:false });
+    for up in [false, true] {
+        e.input(id, Input::Button { x: 32., y: 28., button: rune::PointerButton::Primary, up, clicks: 1,
+            mods: rune::Mods::default() });
+    }
+    until("Selected");
+    e.send(Cmd::Close { id });
+    assert!(!e.visible(id) && e.surface(id).is_none());
+    assert!(e.state.borrow().artifacts.is_empty());
+    assert!(!page.exists());
+}
+
+// A local preview grant is confined to one owner-only directory with one
+// document. Pass a relative name to the engine and keep the root out of
+// navigation history, address events and agent tabs.
+struct PrivatePage(std::path::PathBuf);
+
+impl PrivatePage {
+    fn new(html: &str) -> std::io::Result<Self> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = std::env::temp_dir().canonicalize()?.join(format!("tot-visual-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let page = Self(dir);
+        fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(page.0.join("index.html"))?.write_all(html.as_bytes())?;
+        Ok(page)
+    }
+}
+
+impl Drop for PrivatePage {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join("index.html"));
+        let _ = fs::remove_dir(&self.0);
+    }
 }

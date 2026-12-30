@@ -1,0 +1,107 @@
+namespace tot
+
+priv struct RecoveryPoint { env: str, project: str, root: str, thread: str, run: str }
+
+// Resolve the repository from an owned local assignment. The client cannot
+// supply a checkout path or ask to run Git in an imported thread.
+priv fn recovery_point(tx: Tx, input: std.json.Value) -> Option<RecoveryPoint>
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let owner = chat_owner(tx,tx)?
+    let thread = attr(input,"threadId")
+    if owner=="" || !local_work_enabled(tx)? || !valid_id(thread) || marked(tx,"group-member-thread:$thread")? { return .None }
+    let env = scalar(tx,"SELECT ?->>'environmentId'",owner,"")?
+    if env=="" || (input.get_view("environmentId").is_some() && attr(input,"environmentId")!=env) { return .None }
+    let project = scalar(tx,r#"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?
+        AND deleted_at IS NULL AND archived_at IS NULL AND coalesce(payload_json->>'historyOrigin','native')='native'"#,thread,"")?
+    if project=="" || !authorized(tx,project)? { return .None }
+    let root = main_project_root(tx,tx,project)?
+    if root=="" || !is_folder(root) { return .None }
+    if thread.starts_with("tot-project-bot:") {
+        if !project_conversation(tx,tx,env,project,thread)? { return .None }
+    } else if thread.starts_with("tot-") || marked(tx,"closed-worker:$env:$thread")? || marked(tx,"dismissed-worker:$env:$thread")? ||
+       first(tx,r#"SELECT 1 FROM tot_delegations d JOIN tot_worker_results w ON w.worker_run=d.run_id
+          WHERE d.thread_id=?1 AND d.environment_id=?2 AND d.binding->>'projectId'=?3
+            AND w.chat_thread=?4->>'threadId' AND w.epoch=CAST(?4->>'epoch' AS TEXT) LIMIT 1"#,
+            [thread.clone(),env.clone(),project.clone(),owner],"")?!="1" { return .None }
+    .Some(RecoveryPoint { env,project,root,thread,run:attr(input,"runId") })
+}
+
+// Roll back by materializing a separate checkout. No reset, clean, branch
+// switch or file rewrite is issued in the working directory being inspected.
+priv fn recovery_snapshot(tx: Tx, point: RecoveryPoint, before: bool) -> str
+    needs { SQLite, std.sys.Process } fails { DbError } {
+    let row = first(tx,r#"SELECT json_object('scope',c.scope_id,'ordinal',c.ordinal_within_scope,
+              'ref',c.payload_json->>'ref','id',c.checkpoint_id,'at',c.captured_at,
+              'changes',json_array_length(k.payload_json,'$.files'))
+        FROM orchestration_v2_projection_runs r
+        JOIN orchestration_v2_projection_checkpoints k ON k.run_id=r.run_id AND k.thread_id=r.thread_id
+          AND k.checkpoint_id=r.payload_json->>'checkpointId'
+        JOIN orchestration_v2_projection_checkpoints c ON c.thread_id=k.thread_id AND c.scope_id=k.scope_id
+          AND c.checkpoint_id=CASE WHEN ?3='before' THEN k.parent_checkpoint_id ELSE k.checkpoint_id END
+        WHERE r.thread_id=?1 AND r.run_id=?2 AND r.status IN ('completed','failed','cancelled','interrupted')
+          AND c.status='ready'"#,[point.thread.clone(),point.run.clone(),if before { "before" } else { "after" }],"")?
+    if row=="" { return "null" }
+    let scope = scalar(tx,"SELECT ?->>'scope'",row,"")?
+    let ordinal = std.num.parse_i64(scalar(tx,"SELECT ?->>'ordinal'",row,"")?) ?? -1i64
+    if scope=="" || ordinal<0 { return "null" }
+    let reference = checkpoint_ref(tx,scope,ordinal)?
+    if reference!=scalar(tx,"SELECT ?->>'ref'",row,"")? { return "null" }
+    let oid = snapshot_oid(CheckpointGit { cwd: point.root.clone(), index: "/dev/null" },reference)
+    if oid=="" { return "null" }
+    let saved = setting(tx,"checkpoint-object:${digest(reference)}","")?
+    if saved!="" && saved!=std.json.encode(oid) { return "null" }
+    first(tx,r#"SELECT json_object('commit',?2,'capturedAt',?1->>'at','changedFiles',coalesce(?1->>'changes',0))"#,[row,oid],"null")?
+}
+
+priv fn recover_checkout(tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if req.body_bytes().len>16384 { return denied(413,"Select a project run.") }
+    let .Ok(input) = try std.json.Value.parse_bytes(req.body_bytes()) else { return denied(400,"Select a project run.") }
+    let thread = attr(input,"threadId")
+    if thread=="" || !terminal_control(tx,request_hash(req))? || chat_access_mode(tx)?!="full-access" {
+        return denied(403,"Code recovery requires a full-control device and full access.")
+    }
+    let .Some(point) = recovery_point(tx,input)? else { return denied(403,"This project run is unavailable.") }
+    if attr(input,"action")=="list" {
+        let page = first(tx,r#"SELECT json_object('runs',json_group_array(json(row))) FROM (
+            SELECT json_object('runId',r.run_id,'number',r.ordinal,'status',r.status,'capturedAt',k.captured_at,
+                'changedFiles',coalesce(json_array_length(k.payload_json,'$.files'),0)) row
+            FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_checkpoints k
+              ON k.thread_id=r.thread_id AND k.run_id=r.run_id AND k.checkpoint_id=r.payload_json->>'checkpointId'
+            WHERE r.thread_id=?1 AND r.status IN ('completed','failed','cancelled','interrupted')
+              AND (?2='' OR r.ordinal<(SELECT ordinal FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND run_id=?2))
+            ORDER BY r.ordinal DESC LIMIT 30)"#,[thread.clone(),attr(input,"beforeRunId")],"")?
+        return http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+    }
+    if !valid_id(point.run) { return denied(400,"Select a run.") }
+    if attr(input,"action")=="snapshots" {
+        let before = recovery_snapshot(tx,point,true)?
+        let after = recovery_snapshot(tx,point,false)?
+        if before=="null" && after=="null" { return denied(404,"No saved code checkpoint is available for this run.") }
+        return http.Response.json(200,std.json.decode<std.json.Value>("{\"before\":$before,\"after\":$after}")?)
+    }
+    if attr(input,"action")!="restore" { return denied(400,"Choose a recovery action.") }
+    let when = attr(input,"snapshot")
+    let expected = attr(input,"expectedCommit")
+    if (when!="before" && when!="after") || !full_commit(expected) { return denied(400,"Review the checkpoint first.") }
+    let snapshot = recovery_snapshot(tx,point,when=="before")?
+    if snapshot=="null" || scalar(tx,"SELECT ?->>'commit'",snapshot,"")?!=expected {
+        return denied(409,"This checkpoint changed. Reload the available checkpoints.")
+    }
+    let id = "restore-${routine_digest([point.env.clone(),point.project.clone(),thread,point.run.clone(),when,expected.clone()])}"
+    let .Some(dest) = checkout_identity(point.root,id) else { return denied(409,"This checkout cannot be restored here.") }
+    let existing = writable_checkout(point.root,id,dest.path,dest.branch)
+    if existing {
+        if clean_head(dest.path)!=expected { return denied(409,"The previous recovery checkout has changed. Your edits are still at ${dest.path}.") }
+    } else {
+        // Worktree creation reserves its path exclusively, and is pinned to the
+        // reviewed commit even if the reference is moved during this request.
+        let .Some(created) = create_worker_checkout(point.root,id,expected) else {
+            return denied(409,"Could not create a fresh recovery checkout. Check ${dest.path} before retrying.")
+        }
+        if created.path!=dest.path || created.branch!=dest.branch { return denied(409,"Check the recovery checkout at ${created.path}.") }
+    }
+    let result = first(tx,r#"SELECT json_object('path',?1,'branch',?2,'commit',?3,'existing',json(?4))"#,
+        [dest.path.clone(),dest.branch.clone(),expected,std.json.encode(existing)],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}

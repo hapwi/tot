@@ -1,7 +1,7 @@
 namespace tot
 
 test "review files restricts evidence to filtered registered text and pages by UTF-16 offset" {
-    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-review", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let db = SQLite.open(":memory:")
@@ -21,7 +21,9 @@ test "review files restricts evidence to filtered registered text and pages by U
             let prefix = scalar(tx,"SELECT replace(hex(zeroblob(3000)),'0',?)","🌙","")?
             std.sys.write_text("$root/src/demo","${prefix}tail")?
             let list = review_files(tx,tx,"p",std.json.decode<std.json.Value>(r#"{"action":"list","path":"./src"}"#)?)?
-            assert list==r#"{"path":"src","entries":[{"name":"demo","path":"src/demo","kind":"file"}],"truncated":false}"#
+            assert list==r#"{"path":"src","entries":[{"name":"demo","path":"src/demo","kind":"file"}],"truncated":false,"offset":0,"total":1,"nextOffset":null}"#
+            let end = review_files(tx,tx,"p",std.json.decode<std.json.Value>(r#"{"action":"list","path":"src","offset":1}"#)?)?
+            assert end==r#"{"path":"src","entries":[],"truncated":false,"offset":1,"total":1,"nextOffset":null}"#
             let read = r#"{"action":"read","path":"src/demo","offset":0}"#
             let page = review_files(tx,tx,"p",std.json.decode<std.json.Value>(read)?)?
             assert scalar(tx,"SELECT ?->>'nextOffset'",page,"")?=="12000"

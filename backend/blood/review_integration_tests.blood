@@ -39,8 +39,8 @@ priv fn review_call(h: HandoffHost, action: str, n: i64, more: str, status: u64)
 }
 
 priv fn offline_review_list(h: HandoffHost, fresh: bool) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
-    if fresh { run_sql(h.host,"UPDATE tot_review_projects SET at=0",[])? }
-    std.json.encode(wh_call(h,"review",r#"{"action":"list"}"#,200)?)
+    let request = if fresh { r#"{"action":"list","refresh":true}"# } else { r#"{"action":"list"}"# }
+    std.json.encode(wh_call(h,"review",request,200)?)
 }
 
 priv fn review_row(h: HandoffHost, queue: str, n: i64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
@@ -83,6 +83,13 @@ fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Are
     }
     let _ = offline_review_list(h,false)?
     assert review_log(h,"reads")?.len()==1
+    // Explicit refresh skips the passive cache. A clock correction must
+    // not leave an observation from the future in use indefinitely.
+    let _ = offline_review_list(h,true)?
+    assert review_log(h,"reads")?.len()==2
+    run_sql(h.host,"UPDATE tot_review_projects SET at=at+86400000",[])?
+    let _ = offline_review_list(h,false)?
+    assert review_log(h,"reads")?.len()==3
     let env = channel_environment(h.host,h.tx)?
     let unrelated = r#"{"events":[{"key":"unrelated","state":"open"}]}"#
     save_setting(h.host,pull_events_key(h.host,"other",h.project)?,unrelated)?
@@ -142,12 +149,43 @@ priv fn offline_source_cards(h: HandoffHost) needs { std.sys.Host, SQLite, std.m
         AND value->>'key' IN ('github.com/acme/demo#1','source.tanstack.com/acme/demo#1')"#,queue,"")?=="2"
     assert first(h.host,r#"SELECT count(*) FROM json_each(?1,'$.chatPullRequests') WHERE value->>'url'=?2
         AND value->>'host'='source.tanstack.com' AND value->>'state'='open'"#,[queue.clone(),url.clone()],"")?=="1"
-    assert wh_json(queue)?.get("items")?.len()==0
+    assert attr(wh_json(queue)?.get("items")?.at(0)?,"key")=="source.tanstack.com/acme/demo#1"
     let project = wh_call(h,"workbench/pull-requests?projectId=${h.project}","",200)?
     assert attr(project.get("pullRequests")?.at(0)?,"url")==url
+    assert flag(wh_call(h,"workbench/capabilities","",200)?,"pullRequests") && flag(wh_json(queue)?,"sourceDetail")
     let desktop = wh_call(h,"workbench/github/pull-requests?projectId=${h.project}","",200)?
-    assert attr(desktop.get("pullRequests")?.at(0)?,"url")==url
+    assert flag(desktop,"sourceDetail") && attr(desktop.get("pullRequests")?.at(0)?,"url")==url
     assert attr(review_call(h,"read",1,"{}",400)?,"error").contains("Source")
+    let view = first(h.host,r#"SELECT json_patch(?1->'$[0]',json_object('body','Source description','headRefOid',?2,'baseRefOid',?3,
+        'changedFiles',1,'files',json('[{"path":"marker","additions":2,"deletions":1}]'),
+        'statusCheckRollup',json('[{"name":"Test","status":"COMPLETED","conclusion":"SUCCESS"}]'),
+        'commits',json_array(json_object('oid',?2,'messageHeadline','Update marker','authoredDate','2026-09-02T00:00:00Z'))))"#,
+        [rows.clone(),GH_HEAD.clone(),"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"")?
+    let bin = "${h.root}/bin"
+    std.sys.write_text("$bin/source-view",view)?
+    std.sys.write_text("$bin/source-discussion",r#"{"number":1,"kind":"pull","htmlUrl":"https://source.tanstack.com/@acme/demo/pull/1",
+        "updatedAt":1798551989340,"timeline":[{"id":7,"comment":"Look here","at":1798551989340,"author":{"login":"kai"}},
+          {"id":8,"comment":"Do not show","moderation":"hidden","at":1798551989340}]}"#)?
+    let patch = r#"{"available":true,"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "truncated":false,"patch":"diff --git a/marker b/marker\n"}"#
+    std.sys.write_text("$bin/source-patch",patch)?
+    let read = review_call(h,"read",1,r#"{"ref":{"host":"source.tanstack.com"}}"#,200)?
+    assert attr(read,"baseSha")=="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert attr(read,"body")=="Source description" && !flag(read,"canMerge") && read.get("allChecks")?.len()==1
+    let _ = review_call(h,"approve",1,r#"{"ref":{"host":"source.tanstack.com"}}"#,403)?
+    let detail = gh_get(h,"pull-request?number=1&forge=source.tanstack.com&repository=acme%2Fdemo",200)?
+    assert !flag(detail,"canWrite") && attr(detail,"url")==url && attr(detail,"headSha")==GH_HEAD
+    assert detail.get("timeline")?.len()==2 && std.json.encode(detail).contains("Look here") && !std.json.encode(detail).contains("Do not show")
+    assert attr(detail.get("files")?.at(0)?,"path")=="marker" && attr(detail.get("checkRuns")?.at(0)?,"status")=="success"
+    let _ = gh_get(h,"pull-request?number=1&forge=github.com",409)?
+    let request = "pull-request/diff?number=1&head=$GH_HEAD"
+    assert attr(gh_get(h,request,200)?,"patch").starts_with("diff --git")
+    let _ = gh_get(h,"$request&base=stale",409)?
+    let _ = gh_get(h,"pull-request/diff?number=1&head=stale",409)?
+    std.sys.write_text("$bin/source-patch",patch.replace("false","true"))?
+    let _ = gh_get(h,request,413)?
+    std.sys.write_text("$bin/source-view",view.replace("acme/demo","acme/other"))?
+    let _ = gh_get(h,"pull-request?number=1",502)?
     std.sys.write_text(path,rows.replace("OPEN","MERGED"))?
     let merged = offline_review_list(h,true)?
     assert scalar(h.host,r#"SELECT group_concat(value->>'state') FROM json_each(?1,'$.pullEvents')

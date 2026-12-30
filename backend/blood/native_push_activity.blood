@@ -43,11 +43,14 @@ fn push_activities(host: Tx, tx: Tx, push: ApplePush, now: i64)
         if std.tasks.scope_cancelled() { return }
         let content = activity_content(host,inventory,id,now)?
         if content=="" { continue }
+        let dispatch_at = std.sys.Clock.wall().ns/1000000
         let info = first(host,r#"SELECT json_object('token',token,'previous',content->>'status') FROM native_live_activities a
             JOIN settings s ON s.key='pairing:devices' JOIN json_each(s.value) d ON d.value->>'deviceId'=a.device_id
             WHERE activity_id=?1 AND ended_at=0 AND (content IS NOT ?2 OR ?3-sent_at>=600000)
-            AND d.value->>'revokedAt' IS NULL AND coalesce(d.value->>'expiresAt',9223372036854775807)>CAST(?3 AS INTEGER)"#,
-            [id.clone(),content.clone(),"$now"],"")?
+            AND d.value->>'revokedAt' IS NULL AND coalesce(d.value->>'expiresAt',9223372036854775807)>CAST(?3 AS INTEGER)
+            AND d.value->>'instanceId'=(SELECT value->>'$' FROM settings WHERE key='pairing:instanceId')
+            AND EXISTS(SELECT 1 FROM json_each(d.value,'$.scopes') WHERE value='read')"#,
+            [id.clone(),content.clone(),"$dispatch_at"],"")?
         if info=="" { continue }
         let row = std.json.decode<std.json.Value>(info)?
         let token = attr(row,"token")
@@ -58,7 +61,7 @@ fn push_activities(host: Tx, tx: Tx, push: ApplePush, now: i64)
             CASE WHEN ?2->>'status'='finished' THEN json_object('event','end','dismissal-date',?1/1000+600)
             ELSE json_object('event','update','stale-date',?1/1000+900,'relevance-score',
               CASE WHEN ?2->>'status' IN ('question','approval') THEN 1 ELSE 0.5 END) END))"#,["$now",content.clone()],"")?
-        let code = send_apple(push,token,payload,true,priority,now)
+        let code = send_apple(push,token,payload,true,priority,dispatch_at)
         run_sql(host,r#"UPDATE native_live_activities SET content=CASE WHEN ?1='200' THEN ?2 ELSE content END,
             attempts=CASE WHEN ?1='200' THEN 0 ELSE attempts+1 END,attempted_at=?3,sent_at=CASE WHEN ?1='200' THEN ?3 ELSE sent_at END,
             ended_at=CASE WHEN ?1='410' OR (?1='200' AND ?2->>'status'='finished') THEN ?3 ELSE 0 END

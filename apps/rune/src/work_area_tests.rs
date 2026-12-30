@@ -1007,6 +1007,65 @@ fn browser_pages_share_the_single_work_area_strip() {
 }
 
 #[test]
+fn reopen_interleaved_tabs_reads_the_original_worker_and_resets_on_host_change() {
+    let server = MockWorkbenchServer::start(false);
+    let mut wa = make_state(&server.endpoint);
+    let mut browser = Browser::new();
+    let catalog = sample_catalog();
+    let key = KeyEvent { key: Key::Command('t'), mods: Mods { cmd: true, shift: true, ..Default::default() } };
+    wa.open_project("proj-demo", "Demo App");
+    wa.select_target("thread:thr-worker-1");
+    let id = wa.active_tab().unwrap().id;
+    wa.load_files(id, "src");
+    wa.open_file_tab(id, "src/lib.rs");
+    let original = wa.active_tab().unwrap().id;
+    wa.close_tab(1);
+    wa.show_browser();
+    browser.new_tab("https://docs.example.org/manual");
+    let page = browser.tabs[0].id;
+    browser.close_tab(0);
+    wa.close_tab(wa.browser_slot().unwrap());
+    wa.close_tab(0);
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &key));
+    assert!(matches!(&wa.active_tab().unwrap().kind, WorkTabKind::Project(p)
+        if p.target=="thread:thr-worker-1" && p.path=="src"));
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &key));
+    assert!(wa.is_browser_visible());
+    assert_ne!(browser.tabs[0].id, page);
+    assert_eq!(browser.tabs[0].url, "https://docs.example.org/manual");
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &key));
+    assert_ne!(wa.active_tab().unwrap().id, original);
+    wait_until(&mut wa, &catalog, |wa| matches!(&wa.active_tab().unwrap().kind,
+        WorkTabKind::File(p) if p.target=="thread:thr-worker-1" && p.file_content.is_some()
+            && p.selected_file.as_deref()==Some("src/lib.rs")));
+    assert!(wa.last_closed().is_none());
+    wa.close_tab(wa.active.unwrap());
+    assert!(wa.last_closed().is_some());
+    wa.set_client(WorkAreaClient::unconfigured());
+    assert!(wa.last_closed().is_none());
+}
+
+#[test]
+fn project_picker_reuses_the_catalog_and_preserves_authoritative_titles() {
+    use crate::work_area_client::HostProject;
+    let mut wa = make_state("http://127.0.0.1:1");
+    let mut catalog = sample_catalog();
+    let project = |id: &str, title: &str| HostProject { id: id.into(), title: title.into(), workspace_root: Some("/repo".into()) };
+    wa.host_projects = vec![project("b", "Beta"), project("proj-demo", "Zed"), project("a", "alpha")];
+    wa.sync_catalog(&catalog);
+    let title = wa.catalog_projects[0].title.as_ptr();
+    let list = wa.available_projects().as_ptr();
+    assert_eq!(wa.available_projects().iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Zed", "alpha", "Beta"]);
+    wa.sync_catalog(&catalog);
+    assert_eq!(title, wa.catalog_projects[0].title.as_ptr());
+    assert_eq!(list, wa.available_projects().as_ptr());
+    catalog.project_bots[0].project_id = Some("new".into());
+    wa.sync_catalog(&catalog);
+    assert_eq!(wa.available_projects()[0].id, "new");
+    assert_eq!(wa.available_projects().len(), 4);
+}
+
+#[test]
 fn newly_added_browser_page_follows_interleaved_tools_and_cycles_in_order() {
     use crate::work_area::{Stop, cycle, stops};
     let server = MockWorkbenchServer::start(false);
@@ -1417,6 +1476,7 @@ fn sidebar_switches_mini_chat_without_leaving_the_expanded_work_area() {
     assert_eq!(rt.state.page, crate::Page::Project("bot-demo".into()));
     assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
     rt.state.editor = rune::TextEdit::new("project draft");
+    rt.state.editor.set_selection(2, 7);
     click_app(&mut rt, "mini-chat-close");
     click_app(&mut rt, "main");
     assert_eq!(rt.state.page, crate::Page::Main);
@@ -1425,6 +1485,7 @@ fn sidebar_switches_mini_chat_without_leaving_the_expanded_work_area() {
     click_app(&mut rt, "mini-chat-size");
     click_app(&mut rt, "project/bot-demo");
     assert_eq!(rt.state.editor.text, "project draft");
+    assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (2, 7));
     assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat") && on(&rt, "transcript"));
 }
 
@@ -1452,7 +1513,7 @@ fn mini_chat_preserves_the_open_project_thread_and_draft() {
     click_app(&mut rt, "work-area-size-toggle");
     assert_eq!(rt.state.page, project);
     assert_eq!(rt.state.editor.text, "updated project draft");
-    assert_eq!(rt.state.drafts.get(&crate::Page::Main).map(String::as_str), Some("main draft"));
+    assert_eq!(rt.state.draft_text(&crate::Page::Main), "main draft");
 }
 
 #[test]
@@ -2277,4 +2338,43 @@ fn geist_project_code_preserves_source_and_patch_text() {
             assert_eq!(line.text_style.as_ref().unwrap().family.as_deref(), Some("Geist Mono HighlightDark"));
         }
     }
+}
+
+#[test]
+fn project_search_navigates_lines_by_keyboard_and_clears_on_workspace_change() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.open_work_area();
+        s.work_area_state.open_project("demo", "Demo");
+    });
+    settle_app(&mut rt);
+    assert!(on(&rt, "files-search"));
+    rt.key(chord('f', true));
+    settle_app(&mut rt);
+    assert!(on(&rt, "project-query"));
+    rt.update(|s, _| {
+        let wa = &mut s.work_area_state;
+        let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+        p.search.query.text = "needle".into();
+        p.search.page = Some(serde_json::from_value(json!({"matches":[
+            {"path":"a.rs","line":1,"text":"needle"},
+            {"path":"src/b.rs","line":398,"text":"let needle = 2;"}
+        ], "total":20,"scanned":12,"skipped":1,"cursor":"next"})).unwrap());
+    });
+    settle_app(&mut rt);
+    assert!(on(&rt, "project-hit-1") && on(&rt,"next-search-page"));
+    for key in [Key::Down, Key::Enter] {
+        rt.key(KeyEvent {key, mods: Mods::default()});
+        settle_app(&mut rt);
+    }
+    rt.update(|s, _| {
+        let wa = &mut s.work_area_state;
+        let id = wa.active_tab().unwrap().id;
+        let p = wa.project_tab_mut(id).unwrap();
+        assert_eq!(p.selected_file.as_deref(), Some("src/b.rs"));
+        assert_eq!(p.extra.document.line.map(|line|line.0), Some(398));
+        wa.select_target("thread:thr-worker-1");
+        let p = wa.project_tab_mut(id).unwrap();
+        assert!(!p.search.open && p.search.page.is_none());
+    });
 }

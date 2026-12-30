@@ -89,6 +89,12 @@ struct ThreadsView: View {
             child.childThreadId.map { !listed.contains("\(environment ?? ""):\($0)") && !grouped.contains($0) } ?? true
         }
         return ActivityDrawerContent {
+            if let plan = store.phoneWorkPlan, !plan.items.isEmpty, let environment {
+                ActivityDrawerCard {
+                    WorkPlanView(plan: plan, environment: environment)
+                        .id(environment)
+                }
+            }
             if let unfinished = store.phoneUnfinishedWork, !unfinished.isEmpty {
                 ActivityDrawerCard {
                     ForEach(unfinished) { work in unfinishedRow(work, environment: environment) }

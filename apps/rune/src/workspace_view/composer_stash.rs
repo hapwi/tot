@@ -108,7 +108,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         Err(error) => { s.stash.note = Some(error); return true; }
         Ok(Operation::Saved(page, text, ids)) => {
             let same_files = s.attachments.entries(&page).iter().map(|f| &f.id).eq(ids.iter());
-            let same_text = if s.page == page { s.editor.text == text } else { s.drafts.get(&page).map(String::as_str).unwrap_or("") == text };
+            let same_text = s.draft_text(&page) == text;
             if same_files && same_text {
                 if page == s.page { s.editor = TextEdit::new(""); }
                 s.drafts.remove(&page);
@@ -117,7 +117,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             s.stash.note = Some("Draft saved.".into());
         }
         Ok(Operation::Restored(page, id, text, files)) => {
-            let empty = if s.page == page { s.editor.text.is_empty() } else { s.drafts.get(&page).is_none_or(String::is_empty) };
+            let empty = s.draft_text(&page).is_empty();
             if !empty || !s.attachments.entries(&page).is_empty() {
                 let host = s.host.clone();
                 std::thread::spawn(move || { for f in files { let _ = host.discard_attachment(&f.id); } });
@@ -125,7 +125,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 return true;
             }
             if page == s.page { s.editor = TextEdit::new(&text); }
-            s.drafts.insert(page.clone(), text);
+            else { s.drafts.insert(page.clone(), TextEdit::new(&text)); }
             s.attachments.restore(page, files);
             remove(s, id);
             s.stash.open = false;

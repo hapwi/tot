@@ -16,6 +16,7 @@ pub(crate) const ACTIVITY: u8 = 8;
 pub(crate) const MAIN_STATUS: u8 = 16;
 pub(crate) const SUGGESTION: u8 = 32;
 pub(crate) const PULL_REQUESTS: u8 = 64;
+const LIVE: u8 = 128;
 
 #[derive(Default)]
 struct Pending {
@@ -25,8 +26,7 @@ struct Pending {
     /// The event stream is open. Each (re)connect starts with a full `ready` signal.
     connected: AtomicBool,
     history: Mutex<(Option<HistoryPage>, bool)>,
-    /// Tot's live thread frames for the main conversation, oldest first, as raw JSON.
-    live: Mutex<Vec<String>>,
+    live: crate::live_replies::LiveReplies,
 }
 
 pub(crate) struct ChatUpdates {
@@ -195,14 +195,17 @@ fn compact_history_still_rejects_oversized_materialized_windows() {
     assert_eq!(compact.identities(), vec![(1, "r".into())]);
 }
 
+// Allow the host's 900 KB main snapshot plus SSE framing. Scoped pages
+// retain their smaller wire and materialized budgets.
+const MAIN_LINE_LIMIT: usize = 900_016;
 const SSE_LINE_LIMIT: usize = 132_000;
 
-fn next_event_line<'a>(buffer: &'a [u8], consumed: &mut usize) -> Result<Option<&'a str>, ()> {
+fn next_event_line<'a>(buffer: &'a [u8], consumed: &mut usize, limit: usize) -> Result<Option<&'a str>, ()> {
     let rest = &buffer[*consumed..];
     let Some(newline) = rest.iter().position(|&byte| byte == b'\n') else {
-        return if rest.len() > SSE_LINE_LIMIT { Err(()) } else { Ok(None) };
+        return if rest.len() > limit { Err(()) } else { Ok(None) };
     };
-    if newline >= SSE_LINE_LIMIT {
+    if newline >= limit {
         return Err(());
     }
     let line = std::str::from_utf8(&rest[..newline]).map_err(|_| ())?;
@@ -214,19 +217,19 @@ fn next_event_line<'a>(buffer: &'a [u8], consumed: &mut usize) -> Result<Option<
 fn event_lines_consume_complete_lines_and_keep_the_split_tail() {
     let mut buffer = b"id: 1\r\nevent: thread-history-v1\r\ndata: caf\xc3".to_vec();
     let mut consumed = 0;
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("id: 1")));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(Some("id: 1")));
     assert_eq!(
-        next_event_line(&buffer, &mut consumed),
+        next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT),
         Ok(Some("event: thread-history-v1"))
     );
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(None));
     buffer.drain(..consumed);
     assert_eq!(buffer, b"data: caf\xc3");
     buffer.extend_from_slice(b"\xa9\r\n\r\n");
     consumed = 0;
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("data: café")));
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("")));
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(Some("data: café")));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(Some("")));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(None));
     assert_eq!(consumed, buffer.len());
 }
 
@@ -235,19 +238,19 @@ fn event_line_limit_applies_after_previous_lines_in_the_same_chunk() {
     let mut buffer = b"id: 1\n".to_vec();
     buffer.resize(buffer.len() + SSE_LINE_LIMIT - 1, b'x');
     let mut consumed = 0;
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("id: 1")));
-    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(Some("id: 1")));
+    assert_eq!(next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT), Ok(None));
     buffer.push(b'\n');
     assert_eq!(
-        next_event_line(&buffer, &mut consumed).unwrap().unwrap().len(),
+        next_event_line(&buffer, &mut consumed, SSE_LINE_LIMIT).unwrap().unwrap().len(),
         SSE_LINE_LIMIT - 1
     );
 
     let mut consumed = 0;
     let mut at_limit = vec![b'x'; SSE_LINE_LIMIT];
-    assert_eq!(next_event_line(&at_limit, &mut consumed), Ok(None));
+    assert_eq!(next_event_line(&at_limit, &mut consumed, SSE_LINE_LIMIT), Ok(None));
     at_limit.push(b'\n');
-    assert_eq!(next_event_line(&at_limit, &mut consumed), Err(()));
+    assert_eq!(next_event_line(&at_limit, &mut consumed, SSE_LINE_LIMIT), Err(()));
 }
 
 #[test]
@@ -342,7 +345,7 @@ impl ChatUpdates {
                         request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
-                    let path = if live_main { "/api/events?chatUpdates=1&live=1" } else { "/api/events?chatUpdates=1" };
+                    let path = if live_main { "/api/events?chatUpdates=1&live=1&delta=1" } else { "/api/events?chatUpdates=1" };
                     host.sse_client.get(host.origin.join(path).unwrap())
                 };
                 request = request
@@ -380,10 +383,19 @@ impl ChatUpdates {
                             None => return,
                             _ => break,
                         };
+                        // The retained tail has no newline. Scan only the new
+                        // bytes until a complete line is available.
+                        if !chunk.contains(&b'\n') {
+                            let limit = if thread_event && live_main { MAIN_LINE_LIMIT } else { SSE_LINE_LIMIT };
+                            if buf.len() + chunk.len() > limit { break 'stream; }
+                            buf.extend_from_slice(&chunk);
+                            continue;
+                        }
                         buf.extend_from_slice(&chunk);
                         let mut consumed = 0;
                         loop {
-                            let line = match next_event_line(&buf, &mut consumed) {
+                            let limit = if thread_event && live_main { MAIN_LINE_LIMIT } else { SSE_LINE_LIMIT };
+                            let line = match next_event_line(&buf, &mut consumed, limit) {
                                 Ok(Some(line)) => line,
                                 Ok(None) => break,
                                 Err(()) => break 'stream,
@@ -412,13 +424,16 @@ impl ChatUpdates {
                             }
                             if thread_event {
                                 if let Some(data) = line.strip_prefix("data: ") {
-                                    let mut live = pending.live.lock().unwrap();
-                                    // A client that stopped reading keeps the newest frames; a
-                                    // snapshot or the next history read repairs the rest.
-                                    if live.len() >= 4096 { live.drain(..2048); }
-                                    live.push(data.to_owned());
-                                    drop(live);
-                                    wake();
+                                    match pending.live.receive(data) {
+                                        Ok(true) => {
+                                            if pending.flags.fetch_or(LIVE, Ordering::AcqRel) & LIVE == 0 { wake(); }
+                                        }
+                                        Ok(false) => {}
+                                        Err(()) => {
+                                            if pending.flags.fetch_or(MAIN, Ordering::AcqRel) & MAIN == 0 { wake(); }
+                                            break 'stream;
+                                        }
+                                    }
                                 }
                                 if line.is_empty() { thread_event = false; }
                                 continue;
@@ -479,7 +494,10 @@ impl ChatUpdates {
                         }
                     }
                 }
-                if let Some(pending) = owner.upgrade() { pending.connected.store(false, Ordering::Release); }
+                if let Some(pending) = owner.upgrade()
+                    && pending.connected.swap(false, Ordering::AcqRel) && live_main {
+                    pending.live.reset();
+                }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {
                     if pending.suggestion.lock().unwrap().take().is_some() {
                         pending.flags.fetch_or(SUGGESTION, Ordering::AcqRel);
@@ -509,8 +527,11 @@ impl ChatUpdates {
         self.pending.suggestion.lock().unwrap().clone()
     }
     pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.pending.history.lock().unwrap()) }
-    /// Live thread frames received since the last call, oldest first.
-    pub(crate) fn live_frames(&self) -> Vec<String> { std::mem::take(&mut *self.pending.live.lock().unwrap()) }
+    /// Whether a streaming reply has recently received text.
+    pub(crate) fn flowing(&self) -> bool { self.pending.live.flowing() }
+    pub(crate) fn overlay(&self, messages: &mut [crate::transcript::Message], fresh_page: bool) -> bool {
+        (self.take(LIVE) || fresh_page) && self.pending.live.overlay(messages)
+    }
     pub(crate) fn content_live(&self) -> bool { self.pending.content_live.load(Ordering::Acquire) }
     pub(crate) fn connected(&self) -> bool { self.pending.connected.load(Ordering::Acquire) }
     #[cfg(test)]

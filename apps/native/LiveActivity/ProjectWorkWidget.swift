@@ -7,6 +7,7 @@ import WidgetKit
 struct TotLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         ProjectWorkWidget()
+        WorkLauncherWidget()
     }
 }
 
@@ -382,4 +383,69 @@ private extension ProjectWorkPhase {
                                        count: 3, startedAt: Date.now.addingTimeInterval(-754).timeIntervalSince1970)
     ProjectWorkAttributes.ContentState(title: "Run database migration", status: "approval",
                                        count: 1, startedAt: Date.now.timeIntervalSince1970)
+}
+
+// Only navigation links live in this widget. The host session and its
+// credentials remain in the app. Project progress stays in Live Activities.
+private struct WorkLauncherEntry: TimelineEntry {
+    let date: Date
+}
+
+private struct WorkLauncherProvider: TimelineProvider {
+    func placeholder(in context: Context) -> WorkLauncherEntry { .init(date: .now) }
+    func getSnapshot(in context: Context, completion: @escaping (WorkLauncherEntry) -> Void) {
+        completion(.init(date: .now))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<WorkLauncherEntry>) -> Void) {
+        completion(.init(entries: [.init(date: .now)], policy: .never))
+    }
+}
+
+private struct WorkLauncherWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "Tot.Work", provider: WorkLauncherProvider()) { _ in
+            WorkLauncherView().containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Developer controls")
+        .description("Jump to your work, reviews, terminals or saved routines.")
+        .supportedFamilies([.systemMedium, .accessoryCircular, .accessoryRectangular])
+    }
+}
+
+private struct WorkLauncherView: View {
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        switch family {
+        case .accessoryCircular:
+            Image(systemName: "terminal").accessibilityLabel("Open terminals")
+                .widgetURL(URL(string: "tot://work/terminals"))
+        case .accessoryRectangular:
+            Label("Work in flight", systemImage: "list.bullet.clipboard").font(.headline)
+                .widgetURL(URL(string: "tot://work/active"))
+        default:
+            VStack(alignment: .leading, spacing: 10) {
+                Link(destination: URL(string: "tot://work/chat")!) {
+                    Label("Ask Tot", systemImage: "bubble.left").font(.headline)
+                }
+                HStack(spacing: 6) {
+                    item("In flight", "list.bullet.clipboard", "active")
+                    item("Reviews", "doc.text.magnifyingglass", "review")
+                    item("Terminals", "terminal", "terminals")
+                    item("Routines", "calendar.badge.clock", "routines")
+                }
+            }
+        }
+    }
+
+    private func item(_ name: String, _ icon: String, _ route: String) -> some View {
+        Link(destination: URL(string: "tot://work/" + route)!) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.title3)
+                Text(name).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
 }

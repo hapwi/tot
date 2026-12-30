@@ -17,10 +17,12 @@ priv fn benchmark_ms(us: u64) -> str {
     "${us/1000}.${fraction[1..4]}"
 }
 
-priv fn cold_reads(dir: str, origin: str, history: bool) -> Map<str,str>
+struct ColdReads { ms: Map<str,str>, wire_bytes: u64 }
+
+priv fn cold_reads(dir: str, origin: str, history: bool) -> ColdReads
     needs { std.sys.Host } fails { Failure,std.sys.IoError } {
     let args: Vec<str> = ["-q","-fsS","--noproxy","*","--max-time","4","-H","Origin: $origin","-H","X-Tot-Request: 1",
-        "-w","%{http_code} %{filename_effective} %{time_total}\n"]
+        "-w","%{http_code} %{filename_effective} %{time_total} %{size_request} %{size_header} %{size_download}\n"]
     if history {
         for a in ["--parallel","--parallel-max","2","-o","catalog","$origin/api/act-as","-o","history","$origin/api/messages?limit=50&view=native"] {
             args.push(a.clone())
@@ -30,29 +32,53 @@ priv fn cold_reads(dir: str, origin: str, history: bool) -> Map<str,str>
         args.push("identity")
         args.push("$origin/api/machines?identity=1")
     }
+    let wire_bytes = 0u64
     let result: Map<str,str> = Map.new()
     for line in invoke("/usr/bin/curl",args.view_of(),dir,true)?.lines() {
         let columns=line.split(" ")
-        require(columns.len()==3 && columns[0]=="200","Failed host benchmark request.")?
+        require(columns.len()==6 && columns[0]=="200","Failed host benchmark request.")?
+        // TX request plus RX headers and body. Plain loopback HTTP, no TLS or TCP framing.
+        for k in 3u64..6 {
+            let size=std.text.parse_u64(columns[k]) ?? 0u64
+            require(size>0,"Missing transfer measurement.")?
+            wire_bytes+=size
+        }
         result.insert(columns[1].clone(),benchmark_ms(transfer_us(columns[2])?))
     }
-    result
+    ColdReads { ms:result, wire_bytes }
 }
 
-priv fn cold_trial(bundle: str, dir: str, side: u64, pass: u64, expected: str) -> str
+struct ColdTrial {
+    digest: str
+    listening_us: u64
+    ready_us: u64 = 0
+    rss_kib: u64 = 0
+    wire_bytes: u64 = 0
+}
+
+priv fn cold_trial(bundle: str, dir: str, side: u64, pass: u64, expected: str) -> ColdTrial
     needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
     let home="$dir/home"
+    let development=std.sys.Fs.stat(bundle)?.kind==.File
     if pass==0 {
         std.sys.Fs.make_dir_all(home)?
+        if development { std.sys.Fs.make_dir_all("$dir/data")? }
         std.sys.write_text("$home/.gitconfig","[url \"/nonexistent/\"]\n insteadOf = https://github.com/\n")?
     }
     if pass==1 { seed_history(dir)? }
     let port=desktop_port()?
     let origin="http://127.0.0.1:$port"
-    let cmd=std.sys.command("$bundle/bin/tot-host")
-    cmd.cwd=bundle.clone()
-    cmd.env=.Some(["PATH=/usr/bin:/bin","HOME=$home","TMPDIR=$home","TOT_HOST_RELEASE=1",
-        "TOT_APP_SERVICE_LEASE=1","TOT_BLOOD_CODEX=/bin/false","TOT_PORT=$port","TOT_DATA_DIR=$dir/data"])
+    let cmd=std.sys.command(if development { bundle.clone() } else { "$bundle/bin/tot-host" })
+    cmd.cwd=if development { "$dir/data" } else { bundle.clone() }
+    let env: Vec<str> = ["PATH=/usr/bin:/bin","HOME=$home","TMPDIR=$home",
+        "TOT_APP_SERVICE_LEASE=1","TOT_BLOOD_CODEX=/bin/false"]
+    if development { env.push("TOT_BLOOD_PORT=$port") }
+    else {
+        env.push("TOT_HOST_RELEASE=1")
+        env.push("TOT_PORT=$port")
+        env.push("TOT_DATA_DIR=$dir/data")
+    }
+    cmd.env=.Some(env)
     let start=std.sys.Clock.now()
     let host=std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Pipe,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true})?
     defer std.sys.IoChild.abort(move host)
@@ -60,36 +86,91 @@ priv fn cold_trial(bundle: str, dir: str, side: u64, pass: u64, expected: str) -
     while bytes.len()<128 && host.read_stdout_within(mut bytes,5000000000)?!=0 {
         if bytes.to_str()?.contains("\n") { break }
     }
-    let listening=benchmark_ms((std.sys.Clock.now()-start)/1000)
-    require(bytes.to_str()?.trim()==origin,"The staged host did not start on the expected port.")?
-    let digest=expected.clone()
+    let trial=ColdTrial { digest:expected.clone(), listening_us:(std.sys.Clock.now()-start)/1000 }
+    require(bytes.to_str()?.trim()==origin,"The host did not start on the expected port.")?
     if pass>0 {
-        let identity=cold_reads(dir,origin,false)?.get("identity")?
+        let first=cold_reads(dir,origin,false)?
+        let identity=first.ms.get("identity")?
         require(attr(std.json.decode<std.json.Value>(std.sys.Fs.read_text("$dir/identity")?)?,"instanceId")!="","Missing host identity.")?
         let reads=cold_reads(dir,origin,true)?
+        trial.ready_us=(std.sys.Clock.now()-start)/1000
+        trial.wire_bytes=first.wire_bytes+reads.wire_bytes
+        let rss=invoke("ps",["-o","rss=","-p","${host.pid()}"],dir,true)?.trim()
+        trial.rss_kib=std.text.parse_u64(rss) ?? 0u64
+        require(trial.rss_kib>0,"Could not sample the host resident memory.")?
         let catalog=std.json.decode<std.json.Value>(std.sys.Fs.read_text("$dir/catalog")?)?
         let body=std.sys.Fs.read_text("$dir/history")?
         let history=std.json.decode<std.json.Value>(body)?
         let rows=history.get("messages")?
         require(attr(catalog,"latestReplyId")=="reply-4999" && rows.len()==50 && attr(rows.at(49)?,"id")=="reply-4999","Unexpected conversation history.")?
-        digest=sha(std.bytes.of_str(std.json.encode(history)))
-        require(expected=="" || digest==expected,"Conversation history changed across host launches.")?
-        let sample="{\"trial\":${pass-1},\"digest\":\"$digest\",\"side\":$side,\"listeningMs\":$listening,\"identityMs\":$identity,\"catalogMs\":${reads.get("catalog")?},\"historyMs\":${reads.get("history")?},\"responseBytes\":${body.len()}}"
+        trial.digest=sha(std.bytes.of_str(std.json.encode(history)))
+        require(expected=="" || trial.digest==expected,"Conversation history changed across host launches.")?
+        let sample="{\"trial\":${pass-1},\"digest\":\"${trial.digest}\",\"side\":$side,\"listeningMs\":${benchmark_ms(trial.listening_us)},\"readyMs\":${benchmark_ms(trial.ready_us)},\"identityMs\":$identity,\"catalogMs\":${reads.ms.get("catalog")?},\"historyMs\":${reads.ms.get("history")?},\"responseBytes\":${body.len()},\"wireBytes\":${trial.wire_bytes},\"rssKiB\":${trial.rss_kib}}"
         std.sys.Stdio.write_out("$sample\n")?
     }
     host.close_stdin()
     require(host.wait_within(5000000000)? is .Some(.Code {code:0}),"The staged host did not shut down cleanly.")?
-    digest
+    trial
 }
 
-fn benchmark_cold(programs: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+// Keep the median robust to an occasional slow runner. Bytes must meet the
+// budget on every launch. The very first launch also initializes the store.
+priv fn check_cold_budget(trials: [ColdTrial]) fails { Failure } {
+    let listening: Vec<u64> = []
+    let ready: Vec<u64> = []
+    let rss: Vec<u64> = []
+    require(trials.len()==8,"Incomplete host performance sample.")?
+    for t in trials {
+        require(t.wire_bytes>0 && t.wire_bytes<=65536,"Host startup requests exceeded 64 KiB of HTTP traffic.")?
+        listening.push(t.listening_us)
+        ready.push(t.ready_us)
+        rss.push(t.rss_kib)
+    }
+    require(middle(listening.view_of())<=1000000,"Host median startup exceeded 1 s.")?
+    require(middle(ready.view_of())<=1500000,"Host median time to first history and catalog exceeded 1.5 s.")?
+    require(middle(rss.view_of())<=131072,"Host median resident memory exceeded 128 MiB.")?
+}
+
+priv fn middle(values: [u64]) -> u64 {
+    let sorted: Vec<u64> = []
+    for value in values { sorted.push(value) }
+    sorted.sort_by(|a: u64,b: u64| -> std.Ordering { if a<b { .Less } else if a>b { .Greater } else { .Equal } })
+    let n = sorted.len()
+    (sorted[(n-1)/2]+sorted[n/2])/2
+}
+
+fn benchmark_cold(programs: [str], check: bool=false) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    require(programs.len()>0,"Provide a host executable or bundle.")?
     let root=scratch()?
     defer { let _=try std.sys.Fs.remove_tree(root) }
     let digest=""
+    let candidate: Vec<ColdTrial> = []
     for pass in 0u64..9 {
         for i in 0..programs.len() {
             let side=if pass==0 || pass%2==1 { i } else { programs.len()-1-i }
-            digest=cold_trial(std.sys.Fs.resolve(programs[side])?,"$root/$side",side,pass,digest)?
+            let trial=cold_trial(std.sys.Fs.resolve(programs[side])?,"$root/$side",side,pass,digest)?
+            digest=trial.digest.clone()
+            if pass>0 && side+1==programs.len() { candidate.push(move trial) }
         }
     }
+    if check { check_cold_budget(candidate.view_of())? }
+}
+
+test "cold budgets reject excessive traffic and sustained startup or memory regressions" {
+    let trials: Vec<ColdTrial> = []
+    for i in 0u64..8 {
+        trials.push(ColdTrial { digest:"", listening_us:200000, ready_us:250000, rss_kib:24000, wire_bytes:45000 })
+    }
+    assert (try check_cold_budget(trials.view_of())).is_ok()
+    trials[3].wire_bytes=68000
+    assert (try check_cold_budget(trials.view_of())).is_err()
+    trials[3].wire_bytes=45000
+    trials[0].listening_us=3000000
+    assert (try check_cold_budget(trials.view_of())).is_ok()
+    for i in 0u64..5 { trials[i].listening_us=1100000 }
+    assert (try check_cold_budget(trials.view_of())).is_err()
+    for i in 0u64..5 { trials[i].listening_us=200000; trials[i].ready_us=1800000 }
+    assert (try check_cold_budget(trials.view_of())).is_err()
+    for i in 0u64..5 { trials[i].ready_us=250000; trials[i].rss_kib=150000 }
+    assert (try check_cold_budget(trials.view_of())).is_err()
 }

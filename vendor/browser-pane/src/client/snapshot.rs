@@ -67,6 +67,7 @@ impl BrowserHost {
             } else {
                 (Vec::new(), Vec::new())
             };
+            if !snap.loading { t.prompts.agent_auth_pending = false; }
             if let Some(banner) = preserved_notice {
                 t.prompts.blocked_guard = banner;
             }

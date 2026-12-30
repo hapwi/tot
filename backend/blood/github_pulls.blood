@@ -1,6 +1,6 @@
 namespace tot
 
-// Pull requests come straight from the host's own GitHub sign-in, through gh,
+// Pull requests come straight from the host's own forge sign-in, through its CLI,
 // in the project's checkout. Every read here runs on a slow lane, without a
 // database lock, and the project is checked again before the reply.
 priv const PULL_ROW: str = r#"fragment Row on PullRequest {
@@ -29,7 +29,7 @@ priv const PULL_SEARCH: str = r#"query($q: String!, $limit: Int!) {
     pageInfo { hasNextPage }
   }
 } "#
-priv const PULL_FIELDS: str = "number,title,url,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,mergedAt,closedAt,additions,deletions,reviewDecision,statusCheckRollup,labels,body,headRefOid,changedFiles,files,commits,comments,reviews,latestReviews,reviewRequests,mergeable,mergeStateStatus"
+priv const PULL_FIELDS: str = "number,title,url,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,mergedAt,closedAt,additions,deletions,reviewDecision,statusCheckRollup,labels,body,headRefOid,baseRefOid,changedFiles,files,commits,comments,reviews,latestReviews,reviewRequests,mergeable,mergeStateStatus"
 
 // SQLite reads GitHub's JSON. `pull` holds one pull request, `runs` its checks:
 // a rerun reports every attempt, so only the last result for each name counts.
@@ -126,7 +126,7 @@ priv fn pull_list(host: Tx, root: str, origin: (str,str), filter: str, wanted: s
         let rows = source_pull_rows(host,root,origin.1,state,limit+1,search)?
         if rows=="" { fail GitHubError { status: 502, error: "Could not read pull requests from Source." } }
         return first(host,"""
-            WITH ${pull_rows_sql()} SELECT json_object('repository',?2,
+            WITH ${pull_rows_sql()} SELECT json_object('repository',?2,'sourceDetail',json('true'),
               'pullRequests',json_group_array(json(data) ORDER BY at),
               'hasMore',json(CASE WHEN json_array_length(?1)>CAST(?3 AS INT) THEN 'true' ELSE 'false' END))
               FROM summary WHERE at<CAST(?3 AS INT)
@@ -175,6 +175,10 @@ priv fn pull_list(host: Tx, root: str, origin: (str,str), filter: str, wanted: s
 priv fn pull_detail(host: Tx, root: str, repository: str, number: str) -> str
     needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
     let raw = gh(["pr","view",number.clone(),"--repo",scalar(host,"SELECT ?->>'repository'",repository,"")?,"--json",PULL_FIELDS.clone()],root)?
+    pull_detail_data(host,repository,raw)?
+}
+
+priv fn pull_detail_data(host: Tx, repository: str, raw: str) -> str needs { SQLite } fails { DbError, GitHubError } {
     let rows = scalar(host,"SELECT CASE WHEN json_valid(?1) THEN json_array(json(?1)) ELSE '[]' END",raw,"[]")?
     let review = "CASE e.value->>'state' WHEN 'APPROVED' THEN 'approved' WHEN 'CHANGES_REQUESTED' THEN 'changes-requested' WHEN 'DISMISSED' THEN 'dismissed' ELSE 'commented' END"
     let author = person_sql("e.value->'author'")
@@ -198,7 +202,7 @@ priv fn pull_detail(host: Tx, root: str, repository: str, number: str) -> str
         reviewers AS (SELECT login,row_number() OVER (PARTITION BY login ORDER BY part DESC,at DESC) AS latest,state,
             first_value(part*100000+at) OVER (PARTITION BY login ORDER BY part,at) AS place FROM people WHERE login!='')
         SELECT json_set(data,'$$.repository',?2->>'repository','$$.body',coalesce(v->>'body',''),'$$.headSha',coalesce(v->>'headRefOid',''),
-          '$$.changedFiles',max(coalesce(v->>'changedFiles',0),0),
+          '$$.baseSha',coalesce(v->>'baseRefOid',''),'$$.changedFiles',max(coalesce(v->>'changedFiles',0),0),
           '$$.files',json((SELECT json_group_array(json_object('path',f.value->>'path','additions',max(coalesce(f.value->>'additions',0),0),
               'deletions',max(coalesce(f.value->>'deletions',0),0)) ORDER BY f.key) FROM json_each(coalesce(v->'files','[]')) f WHERE f.type='object' AND coalesce(f.value->>'path','')!='')),
           '$$.checkRuns',json((SELECT json_group_array(json_object('name',name,'workflow',workflow,'status',status,'url',url,'description',description) ORDER BY first) FROM runs)),
@@ -209,7 +213,7 @@ priv fn pull_detail(host: Tx, root: str, repository: str, number: str) -> str
           '$$.mergeState',nullif(v->>'mergeStateStatus',''),'$$.canWrite',json(?2->'canWrite'),'$$.mergeMethods',json(?2->'mergeMethods')) FROM summary
         """,
         [rows,repository.clone()],"")?
-    if data=="" { fail GitHubError { status: 502, error: "GitHub returned an unreadable pull request." } }
+    if data=="" { fail GitHubError { status: 502, error: "The forge returned an unreadable pull request." } }
     data
 }
 
@@ -272,15 +276,44 @@ fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
     if workspace=="" { return denied(403,"This checkout is unavailable or no longer registered here.") }
     let root = scalar(host,"SELECT ?->>'root'",workspace,"")?
     let origin = pull_origin(root)
-    if route!=150 && origin.0=="source.tanstack.com" {
-        return denied(400,"Open this pull request on Source to review it.")
+    let source = origin.0=="source.tanstack.com"
+    let inline = route==153 && field(node,"action")=="inline-review"
+    if route==153 && source && !inline {
+        return denied(403,"Open this pull request on Source to make changes.")
+    }
+    let forge = if route==153 { field(node,"forge") } else { query_arg(req,"forge","") }
+    let requested = if route==153 { field(node,"repository") } else { query_arg(req,"repository","") }
+    if (forge!="" && forge!=(if source { "source.tanstack.com" } else { "github.com" }))
+        || (requested!="" && origin.0!="" && std.text.lower(requested)!=std.text.lower(origin.1)) {
+        return denied(409,"This project now points to another repository. Refresh before reviewing it.")
     }
     let data = try {
+        if inline {
+            let number = pull_number(host,std.json.encode((node.get("number") ?? node).to_value()))?
+            let scope = ForgeScope { environment:env.clone(),project:project.clone(),thread:"desktop-review",root:root.clone(),
+                cwd:root.clone(),domain:origin.0.clone(),repo:origin.1.clone(),program:if source { "src" } else { "gh" } }
+            if !source && scalar(host,"SELECT ?->'canWrite'",github_repository(host,root)?,"false")? != "true" {
+                return denied(403,"This account cannot post reviews to the project.")
+            }
+            workbench_review(host,tx,scope,number,node.to_value())?
+        }
         if route==150 {
             pull_list(host,root,origin,query_arg(req,"state",""),query_arg(req,"search",""),query_arg(req,"limit","30"))?
+        } else if source {
+            let number = pull_number(host,if inline { std.json.encode((node.get("number") ?? node).to_value()) } else { query_arg(req,"number","") })?
+            if route==152 {
+                source_patch(host,root,origin.1,number,query_arg(req,"head",""),query_arg(req,"base",""))?
+            } else {
+                let raw = source_view(host,root,origin.1,number,true)?
+                let repo = scalar(host,"SELECT json_object('repository',?,'canWrite',json('false'),'mergeMethods',json_array())",origin.1,"")?
+                pull_detail_data(host,repo,raw)?
+            }
         } else {
             let number = pull_number(host,if route==153 { std.json.encode((node.get("number") ?? node).to_value()) } else { query_arg(req,"number","") })?
             let repository = github_repository(host,root)?
+            if requested!="" && std.text.lower(scalar(host,"SELECT ?->>'repository'",repository,"")?)!=std.text.lower(requested) {
+                return denied(409,"This project now points to another repository. Refresh before reviewing it.")
+            }
             if route==152 {
                 let patch = try {
                     gh(["pr","diff",number.clone(),"--repo",scalar(host,"SELECT ?->>'repository'",repository,"")?,"--color","never"],root)?
@@ -294,9 +327,17 @@ fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
                     },
                     other => fail other
                 }
+                let head = query_arg(req,"head","")
+                let base = query_arg(req,"base","")
+                if head!="" {
+                    let ref = gh(["pr","view",number.clone(),"--repo",scalar(host,"SELECT ?->>'repository'",repository,"")?,"--json","headRefOid,baseRefOid"],root)?
+                    if first(host,"SELECT CASE WHEN json_valid(?1) THEN ?1->>'headRefOid'=?2 AND (?3='' OR ?1->>'baseRefOid'=?3) END",[ref,head,base],"")?!="1" {
+                        return denied(409,"This pull request changed. Refresh before reviewing the diff.")
+                    }
+                }
                 scalar(host,"SELECT json_object('patch',?)",patch,"")?
             } else {
-                if route==153 { pull_action(host,root,repository,number,node)? }
+                if route==153 && !inline { pull_action(host,root,repository,number,node)? }
                 pull_detail(host,root,repository,number)?
             }
         }
@@ -304,7 +345,7 @@ fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
         GitHubError { status, error } => return denied(status,error),
         other => fail other
     }
-    if main_project_root(host,tx,project)?!=root || bench_workspace(host,tx,project,"")?=="" || pull_origin(root)!=origin {
+    if channel_environment(host,tx)?!=env || main_project_root(host,tx,project)?!=root || bench_workspace(host,tx,project,"")?=="" || pull_origin(root)!=origin {
         return denied(403,"The authorized checkout changed. Refresh before browsing.")
     }
     http.Response.json(200,std.json.decode<std.json.Value>(data)?)

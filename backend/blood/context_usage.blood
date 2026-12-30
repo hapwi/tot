@@ -89,7 +89,7 @@ fn context_tool_group(name: str) -> str {
        name.starts_with("tot_act_as") || name.starts_with("delegate_task") || name.starts_with("task_") {
         return "Coordination"
     }
-    if name.starts_with("tot_pr_") || name.starts_with("tot_pull_requests") ||
+    if name.starts_with("tot_forge_") || name.starts_with("tot_pr_") || name.starts_with("tot_pull_requests") ||
        word_prefixed(name, "pull_request") || word_prefixed(name, "issue") {
         return "Code review"
     }
@@ -600,7 +600,7 @@ priv fn extract_base_instructions(payload: std.json.Value) -> str {
 // Replay only the matching active Codex session rollout up to the exact measured token_count.
 // Refuses symlinks, foreign session IDs, mismatched turns, and timestamps outside +/-5s.
 fn codex_context(id: str, reading: ContextReading, home: str, turn_id: Option<str>, dates: Vec<str>) -> Option<NativeContextResult>
-    needs { std.sys.Fs } {
+    needs { std.sys.Fs, WorkspaceFiles } {
     let .Some(at) = parse_iso_ms(reading.updated) else { return .None }
     let .Some(_) = parse_uuid_v7_ms(id) else { return .None }
     let .Some(target) = find_rollout_path(home, id, dates) else { return .None }
@@ -608,7 +608,7 @@ fn codex_context(id: str, reading: ContextReading, home: str, turn_id: Option<st
     if before.kind != .File || before.len == 0 { return .None }
     let .Ok(fd) = try std.sys.Fs.open(target, .ReadNonBlockNoFollow) else { return .None }
     defer { std.sys.Fs.close(move fd) ?? () }
-    if !bench_pinned(fd, target) { return .None }
+    if !WorkspaceFiles.pinned(fd, target) { return .None }
     let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
     if info != before || info.len == 0 { return .None }
     let .Some(start) = find_replay_start(fd, info.len, at) else { return .None }
@@ -1098,7 +1098,7 @@ priv fn check_agent_context_access(host: Tx, tx: Tx, req: http.Request, thread: 
 // Never holds database locks across filesystem rollout reads; re-verifies auth and
 // conversation ownership afterward so switching conversations or revoking access cannot leak stale data.
 fn context_usage_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, codex_home: str) -> http.Response
-    needs { SQLite, std.sys.Fs, std.sys.Clock } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock } fails { DbError, std.json.Bad } {
     let meter_only = query_arg(req, "meter", "") == "1"
     let is_main = req.route_id() == 36
     let access = transaction(db, false, |mut host: Tx| -> ContextAccess {

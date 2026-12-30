@@ -6,7 +6,7 @@ struct ProjectSend {
     // The verified conversation, or empty to open one. Addressed input also shows in main chat.
     target: str, addressed: bool, origin: str,
     // A group member answers its room. `note` tells it about the room.
-    room: str, note: str
+    room: str, note: str, sender: str = ""
 }
 
 fn intake_id(id: str) -> bool {
@@ -50,7 +50,7 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     if context=="" { return denied(400,"The reply context is unreadable. Your draft is retained.") }
     if ids == "" || (route==41 || route==137 || route==139) != (ids!="[]") { return denied(400,"Invalid photo selection.") }
     if (input.get("replyTo").is_some() && (reply == "" || units(reply)>512)) || !intake_id(source) || (text == "" && ids == "[]") || units(text)>20000 ||
-       (project_route && !bot.starts_with("project-bot-")) || (persona_route && bot.starts_with("project-bot-")) || (input.get("threadId").is_some() && (!persona_route || !valid_id(chosen))) ||
+       (project_route && !bot.starts_with("project-bot-")) || (persona_route && bot.starts_with("project-bot-")) || (input.get("threadId").is_some() && ((!persona_route && !project_route) || !valid_id(chosen))) ||
        (input.get("afterMessageId").is_some() && (!intake_id(after) || after == source ||
         scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) {
         return denied(400,if project_route { "Choose a project and a valid message." } else { "Choose a saved persona and write a message." })
@@ -75,12 +75,13 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
         let from = relayed_thread(host,bot,reply)?
         if from != "" { if chosen != "" && from != chosen { return denied(400,"Choose a message in this persona conversation.") }; chosen = from }
     }
-    let target = direct_target(host,Tx { db: execution },env,bot,if bot.starts_with("project-bot-") { "" } else { chosen.clone() })?
+    let target = direct_target(host,Tx { db: execution },env,bot,chosen)?
     if target.error != "" { return denied(403,target.error) }
     let device = chat_device(host,req)?
     let identity = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',nullif(?2,''),
         ?3,?4,nullif(?5,''),json_array(),json(?6),json(?7))"#,[session.clone(),device.clone(),bot.clone(),text.clone(),reply.clone(),ids.clone(),context],"")?
     if project_route { identity = scalar(host,"SELECT json_insert(?,'$[#]','project-chat')",identity,"")? }
+    if project_route && chosen!="" { identity = first(host,"SELECT json_insert(?,'$[#]',?)",[identity,chosen.clone()],"")? }
     if persona_route { identity = first(host,"SELECT json_insert(?,'$[#]','persona-chat','$[#]',nullif(?,''))",[identity,field(input,"threadId")],"")? }
     let prior = stored_json(host,"project-bot-input:$source")?
     if (!prior.is_null() && prior.as_str() != .Some(identity.clone())) ||
@@ -179,7 +180,7 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     if send.reply != "" && reference == "" {
         return denied(409,"Choose a completed response in this project conversation.")
     }
-    let saved = setting(host,"project-bot-model:$bot","null")?
+    let saved = setting(host,"project-thread-model:$target",setting(host,"project-bot-model:$bot","null")?)?
     let own = if persona { persona_selection(host,bot)? } else { "null" }
     let selection = if persona { first(host,"SELECT coalesce(nullif(?1->>'selection','null'),nullif(?2,'null'),?3->>'selection','{}')",
         [saved,own,send.session.clone()],"")? } else { first(host,r#"SELECT coalesce(
@@ -201,9 +202,14 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     let parked = false
     let binding = ""
     if thread == "" {
-        if !persona && send.room == "" && (first(tx,"SELECT 1 FROM tot_project_chat WHERE environment_id=? AND bot_id=? LIMIT 1",
-            [send.env.clone(),bot.clone()],"")? != "" || marked(host,"act-as-threads:$bot")?) {
-            return denied(409,"Recover the existing project conversation first.")
+        if !persona && send.room=="" {
+            let delivered = first(tx,"SELECT json_group_array(DISTINCT thread_id) FROM tot_project_chat WHERE environment_id=? AND bot_id=?",
+                [send.env.clone(),bot.clone()],"[]")?
+            if first(host,r#"SELECT 1 FROM (SELECT value FROM json_each(?1) UNION SELECT value FROM json_each(?2)) j
+                WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='project-conversation:'||j.value) LIMIT 1"#,
+                [delivered,setting(host,"act-as-threads:$bot","[]")?],"")?!="" {
+                return denied(409,"Recover the existing project conversation first.")
+            }
         }
         if send.origin == "" && send.room == "" && !bind_window(host,source,send.raw,window_device(send.device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
         thread = "${if persona { "tot-persona" } else { "tot-project-bot" }}:${std.text.replace(std.Uuid.v4()?.text(),"-","")}"
@@ -215,6 +221,12 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
         let receipt = Receipt { command: "create:$thread", kind: "thread", target: thread.clone(), command_type: "thread.create",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    } else if independent_thread(host,tx,send.env,bot,send.project,thread)? &&
+              scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")?=="" {
+        if !project_conversation(host,tx,send.env,send.project,thread)? { return denied(409,"The conversation owner changed.") }
+        if send.origin=="" && !bind_window(host,source,send.raw,window_device(send.device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
+        if scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?!=mode &&
+           !set_runtime_mode(tx,thread,"project-bot-access:$message",mode,now)? { return denied(409,"The access policy changed.") }
     } else {
         if (if persona { !thread.starts_with("tot-persona:") || persona_of(tx,send.env,thread)? != bot } else {
             !thread.starts_with("tot-project-bot:") || stored_json(host,"project-bot-thread:$thread")?.as_str() != .Some(bot.clone()) }) ||
@@ -310,10 +322,13 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
         'context',json_object('version',1,'records',json(coalesce(?8->'records','[]')),'totDirectChat',json('true'),'totProjectContext',?4),
         'dispatchMode',json_object('type',?5))"#,[message.clone(),thread.clone(),send.text.clone(),if persona || send.room != "" { direct_brief(host,send,thread,provider_inst)? } else { project_brief(host,send)? },
          if active == "" { "start_immediately" } else { "queue_after_active" },attachments,model.clone(),context],"")?
+    if send.sender!="" {
+        command=first(tx,"SELECT json_set(?,'$.createdBy','agent','$.senderThreadId',?)",[command,send.sender.clone()],"")?
+    }
     let cmd = std.json.decode<std.json.Value>(command)?
     // Each input keeps its own grant and return address, even when several
     // messages reach the same running project lead.
-    let steered = !parked && steer_chat(tx,cmd,active,now)?
+    let steered = send.sender=="" && !parked && steer_chat(tx,cmd,active,now)?
     if !steered {
         run_sql(tx,"INSERT INTO tot_project_models(thread_id,message_id,selection_json) VALUES(?,?,?)",
             [thread.clone(),message.clone(),model])?
@@ -365,7 +380,9 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
         if send.room != "" {
             save_setting(host,"group-member-thread:$thread","true")?
             save_setting(host,"act-as-room-thread:$bot:room:${send.room}:$project",std.json.encode(thread))?
-        } else if !persona || current == "" || (send.target == "" && current != thread) { save_setting(host,"act-as-thread:$bot",std.json.encode(thread))? }
+        } else if !marked(host,"project-conversation:$thread")? && (!persona || current == "" || (send.target == "" && current != thread)) {
+            save_setting(host,"act-as-thread:$bot",std.json.encode(thread))?
+        }
         save_setting(host,"act-as-thread-project:$thread",std.json.encode(project))?
         if !persona { save_setting(host,"project-bot-thread:$thread",std.json.encode(bot))? }
         let list = setting(host,"act-as-threads:$bot","[]")?
@@ -410,11 +427,12 @@ fn project_conversation(host: Tx, tx: Tx, env: str, project: str, thread: str) -
     needs { SQLite } fails { DbError, std.json.Bad } {
     if thread.starts_with("tot-persona:") { return persona_conversation(host,tx,env,project,thread)? }
     let bot = bot_id(host,env,project)?
-    (stored_json(host,"act-as-thread:$bot")?.as_str() == .Some(thread.clone()) || marked(host,"group-member-thread:$thread")?) &&
+    let extra = independent_thread(host,tx,env,bot,project,thread)?
+    (extra || stored_json(host,"act-as-thread:$bot")?.as_str() == .Some(thread.clone()) || marked(host,"group-member-thread:$thread")?) &&
         stored_json(host,"project-bot-thread:$thread")?.as_str() == .Some(bot.clone()) &&
         stored_json(host,"act-as-thread-project:$thread")?.as_str() == .Some(project.clone()) &&
-        first(tx,"SELECT 1 FROM tot_project_chat WHERE environment_id=? AND bot_id=? AND project_id=? AND thread_id=? LIMIT 1",
-            [env.clone(),bot,project.clone(),thread.clone()],"")? == "1"
+        (extra || first(tx,"SELECT 1 FROM tot_project_chat WHERE environment_id=? AND bot_id=? AND project_id=? AND thread_id=? LIMIT 1",
+            [env.clone(),bot,project.clone(),thread.clone()],"")? == "1")
 }
 
 fn chat_device(host: Tx, req: http.Request) -> str needs { SQLite } fails { DbError, std.json.Bad } {
