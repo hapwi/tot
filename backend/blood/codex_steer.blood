@@ -195,11 +195,10 @@ priv fn claim_steer_row(tx: Tx, plan: CodexStart, started: CodexStarted) -> Opti
         WHERE e.effect_id=?1 AND m.role='user'"#,true),[effect.clone(),plan.run.clone()])?
     defer { let _ = SQLite.finish(rows) }
     if !next_row(rows)? { fail DbError { code: 19 } }
-    .Some(SteerClaim {
-        effect,
-        message_id: column(rows,0)?,
-        prompt: column(rows,1)?
-    })
+    let message_id = column(rows,0)?
+    let prompt = column(rows,1)?
+    prompt.push(main_project_note(tx,plan.thread,message_id)?)
+    .Some(SteerClaim { effect, message_id, prompt })
 }
 
 fn claim_opencode_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim> needs { SQLite } fails { DbError } {

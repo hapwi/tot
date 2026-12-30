@@ -2,9 +2,10 @@ namespace tot
 
 const PROJECT_HANDOFF_TOOL: str = r#"{
     "name":"tot_project_handoff",
-    "description":"Send a project status question, repository question or task to its project lead using the projectId from tot_projects. The lead manages implementation in project threads and reports back automatically. On a project report, continue only the unfinished request for that project. No path is needed. Send corrections immediately, even mid-turn. A receipt confirms acceptance only.",
+    "description":"Ask the project lead first for current project information, including recent work and PRs. Use the registered projectId from the directory or tot_projects. The lead manages implementation in project threads and reports back automatically. On a project report, continue only the unfinished request for that project. No path is needed. Send corrections immediately, even mid-turn. A receipt confirms acceptance only.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["projectId","brief"],
-        "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000}}}
+        "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000,"description":"A self-contained question or assignment. Resolve references using the conversation."},
+            "statusInputId":{"type":"string","minLength":1,"description":"For project updates only, copy the inputId of the human message requesting this report. Omit for tasks, corrections and report continuations."}}}
 }"#
 
 fn assignment_review(tx: Tx, title: str, task: str) -> str needs { SQLite } fails { DbError } {
@@ -104,9 +105,16 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
     needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let project = attr(args,"projectId")
     let brief = attr(args,"brief").trim()
-    if args.len()!=2 || brief=="" || units(brief)>8000 || !valid_id(project) { return "Choose one project and give its lead a brief." }
+    let status = args.get_view("statusInputId").is_some()
+    if args.len()!=(if status { 3 } else { 2 }) || brief=="" || units(brief)>8000 || !valid_id(project) { return "Choose one project and give its lead a brief." }
     let env = connected_environment(host)?
     let original = main_tool_request(host,tx,plan)?
+    if status {
+        let id = attr(args,"statusInputId")
+        let text = status_question(tx,plan,original,id)?
+        if text=="" || held(host,id)? { return "Choose a confirmed human input from this active turn." }
+        return deliver_project_handoff(host,tx,plan,project,brief,env,plan.message,id,text,true)?
+    }
     let origin = plan.message.clone()
     let latest = latest_instruction(tx,plan)?
     let turn = plan.run.clone()
@@ -125,13 +133,6 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
         }
         brief = remaining
     }
-    if !retry {
-        let routed = status_result(host,latest)?
-        if routed.starts_with("{") && attr(std.json.decode<std.json.Value>(routed)?,"projectId")!=project {
-            return "This update already went to a different project lead. Wait for its report."
-        }
-        if routed!="" { return routed }
-    }
     // A retry sees the same range. Once the lead has the original, send only
     // the new instructions, without replaying an obsolete task.
     let after = if retry { "" } else { first(tx,r#"SELECT h.input_id FROM tot_project_handoffs h JOIN tot_project_chat b ON b.run_id=h.lead_run
@@ -143,7 +144,7 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
 }
 
 fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, brief: str, env: str,
-    origin: str, latest: str, input: str) -> str
+    origin: str, latest: str, input: str, status: bool=false) -> str
     needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     if !assert_ordered_continuation(host,origin)? { return "This request is on hold." }
     let chosen = stored_json(host,"chat-selected-project:$origin")?
@@ -153,8 +154,15 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
     }
     let ids: Vec<str> = [env.clone(),plan.message.clone(),project.clone(),latest.clone()]
     let source = "project-handoff:${digest(std.json.encode(ids))}"
+    // The project and exact user message define one status request. A
+    // retry must not depend on how the model paraphrases it or newer work.
+    if status {
+        let accepted = setting(host,"project-status:$source","")?
+        if accepted!="" { return accepted }
+    }
+    let note = if status { project_status_brief(tx,plan,env,project,brief)? } else { brief.clone() }
     let result = send_direct(host,tx,DirectSend { bot: bot_id(host,env,project)?, thread: "", text: input.clone(),
-        source: source.clone(), origin: origin.clone(), brief: brief.clone() })?
+        source: source.clone(), origin: origin.clone(), brief: note })?
     if !result.starts_with("{") { return result }
     // The grant, project input and return address commit in one execution transaction.
     // Replaying an accepted input can repair host-side records after a crash.
@@ -162,6 +170,7 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
         SELECT source_id,?,?,run_id FROM tot_project_inputs WHERE source_id=? ON CONFLICT(source_id) DO NOTHING"#,
         [origin.clone(),latest.clone(),source.clone()])?
     let receipt = first(tx,r#"SELECT json_object('status','accepted','projectId',b.project_id,
+        'next','Send any other independent handoffs, then call tot_thread_wait once and yield for the report.',
         'environmentId',b.environment_id,'threadId',b.thread_id,'runId',b.run_id,'messageId',b.message_id,
         'delivery',CASE WHEN EXISTS(SELECT 1 FROM tot_project_steers WHERE source_id=h.source_id) THEN 'steered'
           WHEN r.status='queued' THEN 'queued' ELSE 'started' END)
@@ -169,6 +178,7 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
         WHERE h.source_id=? AND h.origin=? AND b.environment_id=? AND b.project_id=?"#,
         [source.clone(),origin.clone(),env.clone(),project.clone()],"")?
     if receipt=="" { fail DbError { code: 19 } }
+    if status { save_setting(host,"project-status:$source",receipt)? }
     save_setting(host,"request-association:$source",std.json.encode(owner_id(host,origin)?))?
     bind_ordered_continuation(host,origin,origin)?
     retain_delegated_request(host,std.json.decode<std.json.Value>(chat_owner(host,tx)?)?,origin)?

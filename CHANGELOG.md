@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Main Tot searches history faster and accepts follow-ups from connected devices while it searches. Messages waiting for another host write to finish no longer fail after ten seconds. For clear project updates it asks the lead first for recent work and pull requests, including when you follow up about another project. Completed deliveries from older versions no longer block new project handoffs.
+- Main Tot searches history faster and accepts follow-ups from connected devices while it searches. Messages waiting for another host write to finish no longer fail after ten seconds. Main Tot can ask project leads directly for recent work and pull requests, including when you follow up about another project in your own words. Completed deliveries from older versions no longer block new project handoffs.
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
 - The work area closes automatically when you close its last tab, including the last browser page.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.

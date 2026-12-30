@@ -989,9 +989,9 @@ priv fn opencode_claim_active_steer(tx: Tx, plan: CodexStart, started: CodexStar
 }
 
 priv fn opencode_finish_steer_effect(db: u64, plan: CodexStart, effect: str, status: str)
-    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(db, true, |mut t: Tx| -> () {
-        settle_provider_steer(t, plan, effect, status, worker_now(t)?)?
+        finish_steers(t, plan.thread, plan.run, effect, status, worker_now(t)?)?
     })?
 }
 

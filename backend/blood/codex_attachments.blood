@@ -39,14 +39,7 @@ fn codex_files(tx: Tx, plan: CodexStart) -> CodexFiles needs { SQLite, std.sys.F
         [plan.thread.clone(),plan.message.clone()])?
     defer { let _ = SQLite.finish(rows) }
     let prompt = plan.text.clone()
-    if plan.thread.starts_with("tot-chat:") {
-        let routed = status_result(tx,plan.message)?
-        if routed.starts_with("{") {
-            prompt.push("\n\nTot already asked the project lead for recent work and PRs. Call tot_thread_wait once and yield. Do not resend, search history or investigate independently. Receipt: $routed")
-        } else if routed!="" {
-            prompt.push("\n\nTot could not reach the project lead. Explain this blocker without searching history: $routed")
-        }
-    }
+    prompt.push(main_project_note(tx,plan.thread,plan.message)?)
     let audio = "[]"
     let root = ""
     while next_row(rows)? {
