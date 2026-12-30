@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The name pill in desktop chat now sits slightly behind the orb.
 - Fixed project updates failing to reach the project bot on hosts with long settings histories or a saved default Codex tier that the selected model no longer lists.
 - Fixed a desktop update failure that could roll back the update while restoring persona chats on hosts with a large settings history.
 - Tot starts faster, uses less memory on startup, and loads long chat history, persona catalogs, and host identity much more quickly. Desktop orb and Blood mode animations also render with less CPU work.
