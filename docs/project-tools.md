@@ -25,9 +25,7 @@ Open **In flight → Work plan** on desktop or iPhone. The **Check work** iPhone
 
 Tot records assessments against the current worker report, including an exact excerpt. A result assessment is a judgment against the finish criteria. It cannot grant deployment approval. Workers receive bounded evidence from verified prerequisites and a pointer to the previous attempt on retry. Independent steps can proceed while other steps wait.
 
-## Recover work
-
-Choose **Code checkpoints** in a project conversation or its worker controls on a full-control device with full access. Select a run and choose its before or after snapshot. Tot creates a separate Git worktree on the host without switching the bot’s checkout, starting another bot or replaying a prompt. Copy the path to inspect the files. Snapshots can include uncommitted files. Ignored files, external services and databases are outside the snapshot. A retry reuses a clean checkout at the same commit. If you changed it, Tot preserves your edits.
+## Edit a sent instruction
 
 To correct a sent instruction, right-click or hold your message and choose **Edit and retry**. This fills an empty draft with a copy and new uploads for its attachments. Review the draft before sending.
 
