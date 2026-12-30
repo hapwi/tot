@@ -99,6 +99,7 @@
 - Restarting after an interrupted provider start skips unrelated history when there are no tools, partial replies or steering messages to close.
 - Tot skips unnecessary worker history checks while idle and waits longer before retrying a database resource limit.
 - Large chat histories load without holding up connection checks for linked computers.
+- Desktop chat reconnects about 30 seconds sooner when a live connection silently stops sending updates.
 - Upgrades preserve completed conversations without replaying old requests and allow more time for large histories to open.
 
 - Fixed upgrades for large conversation histories and older databases that use incremental vacuum. Older attachments are preserved, including private copies when a project delivery cannot be verified. Update backups now handle databases larger than 1 GiB.

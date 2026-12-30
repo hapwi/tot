@@ -999,7 +999,8 @@ impl Host {
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .tcp_keepalive(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(65));
+            // Blood sends idle heartbeats every 15s. Allow one missed beat and 5s of jitter.
+            .read_timeout(Duration::from_secs(35));
         let sse_client = if local { sse_client.no_proxy() } else { sse_client }
             .build().map_err(|e| e.to_string())?;
         // Opening a conversation waits on this client. A pooled connection that went stale
