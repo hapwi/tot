@@ -32,6 +32,7 @@ mod chat_media_cache;
 mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
+mod transcript_rows;
 mod merge_events;
 mod deployment_activity;
 pub(crate) mod pull_request_links;
@@ -3671,7 +3672,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let (_, palette) = s.surfaces.appearance.resolve_palette(cx.system_dark());
     let thread_body = thread_font(s, BODY);
-    let prose = prose_style(&c, thread_body);
+    let style = transcript_rows::Style {
+        c, prose: prose_style(&c, thread_body), thread_body, palette: palette.id.to_owned(),
+        assistant: assistant.to_owned(), project_id: project.map(|p| p.id.clone()), column, bubble_width, in_worker,
+    };
 
     let mut previous_speaker = None;
     let mut previous_project_reply = None;
@@ -3698,11 +3702,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rows = rows.instant_changes();
     }
     let scroll = transcript;
-    let mut transcript = if s.transcript_windowed == Some(true) {
-        rows.virtualize(104.).virtual_overscan(0.5, 0.5)
-    } else {
-        rows
-    };
+    let mut transcript = transcript_rows::Rows::new(rows, s.transcript_windowed == Some(true));
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
         _ => None,
@@ -3807,14 +3807,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut outgoing_slots = outgoing_slots.into_iter().peekable();
     let mut first_failed_used = false;
-    let mut render_outgoing = |transcript: El, entry: &outbox::OutboxEntry| {
+    let mut render_outgoing = |transcript: transcript_rows::Rows, entry: &outbox::OutboxEntry| {
         let primary_failed = entry.is_failed() && !first_failed_used;
         first_failed_used |= primary_failed;
         transcript.child(sent_row(s, outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width)))
     };
     let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
-    let mut participants = Vec::new();
+    let mut participants = std::rc::Rc::new(Vec::new());
     let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
     // A verified merge can arrive before the next project refresh. Surface
     // the card at the receipt and keep standalone notices for unloaded PRs.
@@ -3927,12 +3927,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let mine = message.is_own_message();
         let from_main = project_chat && handoff && matches!(message.sender_identity(),
             Some(crate::transcript::SenderIdentity::Main { .. }));
-        let project_prompt = project_chat && handoff;
-        let trailing = mine || project_prompt || in_worker && handoff;
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
         if mine || !message.project_handoffs.is_empty() || handoff {
+            let participants = std::rc::Rc::make_mut(&mut participants);
             participants.clear();
             participants.extend(message.project_handoffs.iter().map(|bot| (bot.name.clone(), bot.id.clone())));
             if let Some((id, _)) = message.addressed_recipient()
@@ -3992,7 +3991,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let mut activity = col().key(entry.clone()).w(column).items_center().gap(8.)
                 .child(deployment_activity::button(s, deployment, key, open, column, &c));
             if open {
-                activity = activity.child(result_cards::markdown(paced_body, &prose, &c, s, result_cards::ReplyKeys {
+                activity = activity.child(result_cards::markdown(paced_body, &style.prose, &c, s, result_cards::ReplyKeys {
                     entry: &entry, palette: &palette.id, verified_merges, live_prs, participants: &participants,
                 }, message, streaming).w_full());
             }
@@ -4002,193 +4001,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rendered_entries += 1;
             continue;
         }
-        let delivery_unconfirmed = message.delivery.as_ref()
-            .is_some_and(|receipt| receipt.phase == crate::host::SendPhase::Unconfirmed);
-        let build_entry = || {
-            let mut item = col()
-                .key(entry.clone())
-                .w(column)
-                .gap(6.)
-                .items_start();
-            if found { item = item.radius(7.).fill(c.action.alpha(0.13)); }
-            if follows_merge {
-                item = item.mt(-9.).pl(11.).border_sides([0., 0., 0., 1.], c.edge_top);
-            } else if continues_project_reply {
-                item = item.mt(-8.);
-            }
-            if trailing {
-                item = item.items_end();
-            }
-            if let Some(request) = missing_prompt {
-                item = item.child(tot_activity(s, format!("received/{entry}"), "Message from", &c))
-                    .child(col().w_full().items_end().child(user_text_bubble(s, request,
-                        BubbleKeys { ident: &entry, entry: &entry }, false, bubble_width, &c, None)));
-            }
-            if project_prompt {
-                item = item.child(col().key(format!("received/{entry}")).w_full().items_center()
-                    .child(handoff_sender(s, message, speaker, project, &entry, column, &c)));
-            } else if handoff {
-                let width = if trailing { bubble_width } else { column };
-                item = item.child(handoff_sender(s, message, speaker, project, &entry, width, &c));
-            }
-            if trailing {
-                if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
-                    let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
-                        project: id.starts_with("project-bot-"), name: historical_name.unwrap_or_else(|| id.clone()), id,
-                    });
-                    item = item.child(addressed_label(s, &to, format!("{entry}/recipient"), &c));
-                }
-                if !body.is_empty() {
-                    let ident = message_row_id(message).unwrap_or(body);
-                    let bubble = user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff && in_worker, bubble_width, &c,
-                        message.question_answers.as_deref().filter(|answers| !answers.is_empty()));
-                    item = item.child(bubble);
-                }
-                if show_files {
-                    item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
-                }
-                if let Some(status) = message.queue_status {
-                    item = item.child(if matches!(s.page, Page::Project(_) | Page::ProjectThread { .. }) {
-                        let icon = match status {
-                            crate::transcript::QueueStatus::Queued => &icons::STATUS_WAITING,
-                            crate::transcript::QueueStatus::Held => &icons::STATUS_PAUSED,
-                        };
-                        outgoing_status(&entry, status.label(), icon, &c)
-                    } else {
-                        label(status.label(), META, c.muted).role("status")
-                    });
-                } else if delivery_unconfirmed {
-                    item = item.child(label("Delivery unconfirmed", META, c.muted).role("status")
-                        .help("Message saved. Tot did not resend it."));
-                }
-            } else {
-                let result = worker_result_message(message, body);
-                let inset = handoff && result.is_none();
-                let shown = result.as_ref().map_or(paced_body, |result| result.details.as_str());
-                let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys {
-                    entry: &entry, palette: &palette.id, verified_merges, live_prs, participants: &participants,
-                }, message, streaming);
-                if main_assistant && !same_speaker_group {
-                    let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
-                    if let Some(id) = sender_id {
-                        let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
-                            id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
-                        });
-                        let role = if to.project { "Project" } else { "Persona" };
-                        heading = heading.role("group").label(format!("Message from {} · {role}", to.name))
-                            .child(label("Message from", META, c.muted))
-                            .child(recipient_mark(s, &to, 17., &c).key(format!("{entry}/avatar")))
-                            .child(label(speaker, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
-                        if let Some(page) = bot_page(s, id) {
-                            heading = heading.role("button").focusable(true).press_on_return()
-                                .cursor(Cursor::Pointer).on_press(move |s: &mut State| s.open(page.clone()));
-                        }
-                    } else {
-                        heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
-                    }
-                    if earlier_request {
-                        heading = heading.child(label("Earlier request", META, c.secondary)
-                            .key(format!("{entry}/earlier-request")).max_lines(1));
-                    }
-                    item = item.child(heading);
-                } else if !handoff {
-                    if speaker != assistant && !same_speaker_group {
-                        item = item.child(role_pill(speaker, &c));
-                    }
-                    if earlier_request {
-                        item = item.child(label("Earlier request", META, c.secondary)
-                            .key(format!("{entry}/earlier-request")).max_lines(1));
-                    }
-                }
-                if let Some(result) = result {
-                    let ident = message_row_id(message).unwrap_or(body).to_owned();
-                    let open = s.expanded_messages.contains(&ident);
-                    let (icon, tint, outcome) = if result.failed {
-                        (&icons::STATUS_FAILED, c.error, "Failed")
-                    } else {
-                        (&icons::STATUS_DONE, c.working, "Done")
-                    };
-                    let subject = if result.subject.is_empty() { "Worker result" } else { result.subject };
-                    let heading = row().key(format!("{entry}/worker-result-heading")).w_full().gap(8.).items_center()
-                        .child(glyph(icon, 14., tint).a11y_hidden())
-                        .child(label(subject, LABEL, c.text).grow(1.).min_w(0.).wrap().max_lines(2))
-                        .child(label(outcome, META, tint));
-                    let anchor = format!("{entry}/worker-result");
-                    let toggle = row().key(format!("{entry}/worker-result-toggle")).min_h(26.).px(6.).ml(-6.).gap(5.)
-                        .items_center().radius(7.).role("button").label(if open { "Hide report" } else { "Show report" })
-                        .expanded(open).focusable(true).cursor(rune::Cursor::Pointer).hover_fill(c.hover)
-                        .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
-                        .child(label(if open { "Hide report" } else { "Show report" }, META, c.secondary))
-                        .on_press_tx({
-                            let anchor = anchor.clone();
-                            move |s: &mut State, tx| {
-                                tx.keep_on_screen(anchor.clone());
-                                if !s.expanded_messages.remove(&ident) { s.expanded_messages.insert(ident.clone()); }
-                            }
-                        });
-                    let mut card = col().key(anchor).w_full().max_w(560.).min_w(0.).gap(6.).px(14.).py(12.)
-                        .role("group").label(format!("{subject} · {outcome}"))
-                        .child(heading);
-                    card = if open {
-                        card.child(content.w_full())
-                    } else {
-                        card.children((!result.summary.is_empty()).then(||
-                            label(&result.summary, thread_body, c.secondary).w_full().wrap().max_lines(2)))
-                    };
-                    item = item.child(well(card.child(toggle), &c, 14.));
-                } else if inset && (!body.is_empty() || show_files) {
-                    let mut bubble = col().key(format!("{entry}/agent-inset")).w(bubble_width).gap(8.);
-                    if !body.is_empty() {
-                        bubble = bubble.child(content.w_full());
-                    }
-                    if show_files {
-                        bubble = bubble.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width - 28., false, &c));
-                    }
-                    item = item.child(message_bubble(bubble, true, &c).corners([16., 16., 16., 6.]));
-                } else if !body.is_empty() {
-                    item = item.child(content.w_full());
-                }
-                if !inset && show_files {
-                    item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
-                }
-            }
-            if report.is_some() {
-                item = item.child(tot_activity(s, format!("messaged/{entry}"), "Messaged", &c));
-            }
-            message_actions::attach(item, s, &entry, message, body, (s.page == Page::Main).then_some(sender_id).flatten(), &c)
+        let group = transcript_rows::Group {
+            same_speaker_group, earlier_request, continues_project_reply, follows_merge, first_request, show_files,
         };
-        // A draft edit need not rebuild durable rows. Media and attributed rows can change
-        // independently of text, so leave their previews, badges and names live.
-        let stable = message.photos.is_empty() && sender_id.is_none() && !handoff && report.is_none()
-            && !(mine && s.page == Page::Main && message.addressed_recipient().is_some())
-            && !body.contains("![") && !body.contains("tot-result");
-        let item = if stable {
-            let expanded = s.expanded_messages.contains(message_row_id(message).unwrap_or(body));
-            let menu = s.message_actions.as_ref().is_some_and(|(page, key)| page == &s.page && key == &entry);
-            rune::memo::memo(
-                &entry,
-                (
-                    (&s.page, &participants, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
-                    (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
-                    (found, expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges, live_prs.version()),
-                ),
-                build_entry,
-            )
-        } else {
-            build_entry()
-        };
-        // Growth stacks space each direct child uniformly. Keep the tighter
-        // margin for a continuation inside the measured row.
-        let item = if let Some(continuation) = continuation {
-            col().key(continuation).w(column).child(item)
-        } else { item };
+        // Merged activity segments have their own ordering. Verified PR
+        // decorations borrow this frame's lookup and must stay current.
+        let indexable = (!in_worker || s.worker_log.segments.is_empty())
+            && verified_merges.is_empty() && !pull_request_links::contains_pull_host(body);
+        if !indexable || !transcript.defer(row_key, index, group, &participants) {
+            transcript = transcript.child(style.render(s, message, (project, speaker, body), group,
+                result_cards::ReplyKeys { entry: &entry, palette: &palette.id, verified_merges, live_prs,
+                    participants: &participants }));
+        }
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
-        // A reply still arriving grows through the feathered edge; finished rows glide in whole.
-        let item = item.arrives_whole();
-        transcript = transcript.child(if mine || message.role == "assistant" {
-            item.instant_changes()
-        } else { item });
         rendered_entries += 1;
         if main && mine && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
             transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
@@ -4236,7 +4062,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Scroll extent ends at the last child, so padding alone can't clear the floating card.
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
-    let transcript = scroll.child(transcript);
+    let transcript = scroll.child(transcript.finish(style));
 
     let mut stage = col()
         .key("transcript-stage")

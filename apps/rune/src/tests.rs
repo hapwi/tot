@@ -2147,15 +2147,17 @@ fn recent_refresh_keeps_the_reader_and_repairs_a_missed_window_in_order() {
 #[test]
 fn scrolling_toward_the_top_fetches_one_page_and_holds_the_visible_reply() {
     use std::sync::{Arc, Mutex};
+    let rows: Vec<_> = (0..50).map(|i| json!({
+        "id":format!("old{i}"),"role":"assistant","text":format!("Old {i}")
+    })).collect();
     let fixture = Arc::new(Mutex::new(AttachmentHost {
         earlier_pages: [
-            json!({"messages":[{"role":"user","id":"gap1","text":"Other"}],"hasOlder":true,"cursor":"40"}),
-            json!({"messages":[],"hasOlder":true,"cursor":"30"}),
+            json!({"messages":rows,"hasOlder":true,"cursor":"older"}),
+            json!({"messages":[],"hasOlder":false}),
         ].into(),
-        history: (0..50).map(|i| json!({"id":format!("old{i}"),"role":"assistant","text":format!("Old {i}")})).collect(),
         ..Default::default()
     }));
-    let mut s = state(&serve_attachment_host(fixture), false);
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
     s.next_read = f64::MAX;
     s.messages = (50..65).map(|i| reply(&format!("m{i}"))).collect();
     s.older = Some(HistoryCursor::Main("50".into()));
@@ -2175,6 +2177,7 @@ fn scrolling_toward_the_top_fetches_one_page_and_holds_the_visible_reply() {
     let (key, before) = rt.state.transcript_row.borrow().clone().expect("first visible message");
     pump(&mut rt, "earlier page on upward scroll", |s| !s.older_messages.is_empty());
     settle(&mut rt);
+    assert_eq!(fixture.lock().unwrap().earlier_pages.len(), 1, "one page per upward scroll");
     assert_eq!(rt.state.older_messages.len(), 50);
     let after = find(&rt, &key).expect("visible anchor")[1] - find(&rt, "transcript").unwrap()[1];
     assert!((before - after).abs() <= 2., "{key} moved from {before} to {after}");

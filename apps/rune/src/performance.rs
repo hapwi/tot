@@ -230,3 +230,69 @@ fn performance_samples_only_owned_browser_processes() {
     );
     assert_eq!((s.desktop_kib, s.browser_kib, s.browser_cpu), (99, 33, 2.));
 }
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BUILT_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Exercise the real desktop view, layout and paint list. Count work as well
+/// as timing it so the gate still means the same thing on a slow machine.
+#[test]
+fn conversation_render_budget_during_typing_and_reply_updates() {
+    use crate::tests::{find, settle, state};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+
+    let mut s = state("http://127.0.0.1:9", false);
+    s.history_loaded = true;
+    s.transcript_windowed = Some(true);
+    s.messages = (0..512).map(|i| {
+        serde_json::from_value(json!({
+            "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "id": format!("budget-{i}"),
+            "text": format!("Project update {i}\n\n**Checked** the worker and its result.")
+        })).unwrap()
+    }).collect();
+    BUILT_ROWS.set(0);
+    let started = Instant::now();
+    let mut rt = Runtime::new(s, crate::workspace_view::view, (1080., 780.), Env::new(true, 1.));
+    rt.frame(0.);
+    let initial = started.elapsed();
+    settle(&mut rt);
+    assert!(find(&rt, "entry/budget-511").is_some());
+    let built = BUILT_ROWS.get();
+    assert!(built <= 40, "built {built} initial messages for a single viewport");
+    let measured = rt.elements().iter().filter(|e| {
+        e.key.as_deref().and_then(|k| k.strip_prefix("entry/budget-"))
+            .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+    }).count();
+    assert!((1..=40).contains(&measured), "{measured} entries laid out for one viewport");
+
+    let mut frames = Vec::new();
+    let mut misses = 0;
+    for i in 0..12 {
+        BUILT_ROWS.set(0);
+        let start = Instant::now();
+        if i % 2 == 0 {
+            rt.state.editor.insert("x");
+        } else {
+            rt.state.messages.last_mut().unwrap().text.push_str(" More.");
+        }
+        rt.invalidate();
+        rt.frame(1. / 60.);
+        frames.push(start.elapsed());
+        let changed = BUILT_ROWS.get();
+        assert!(changed <= 2, "rebuilt {changed} messages on update {i}");
+        misses += changed;
+    }
+    frames.sort_unstable();
+    let median = (frames[5] + frames[6]) / 2;
+    eprintln!("512 messages, first frame {initial:?}, {built} built, {measured} rows, {misses} rebuilt in 12 updates, median {median:?}, worst {:?}",
+        frames[11]);
+    assert!(misses >= 6, "reply edits must reach the view");
+    assert!(rt.elements().iter().any(|row| !row.exiting && row.text.as_deref()
+        .is_some_and(|text| text.contains("More. More. More. More. More. More."))));
+    assert!(find(&rt, "entry/budget-511").is_some());
+    assert_eq!(rt.state.editor.text, "xxxxxx");
+}

@@ -910,12 +910,17 @@ pub fn main() -> u8 {
                 }
                 init_execution(db)?
                 initialize(db)?
-                check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_limits; DROP TABLE IF EXISTS tot_limit_lock; CREATE TABLE tot_limits(env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT); CREATE TABLE tot_limit_lock(id INTEGER PRIMARY KEY); DROP TABLE IF EXISTS tot_github_repositories; CREATE TABLE tot_github_repositories(root TEXT PRIMARY KEY,data TEXT,at INTEGER)"))?
-                init_reviews(db)?
-                init_network(db,public_origin!="")?
-                init_workbench_assets(db,resources)?
-                init_workbench_simulator(db)?
-                init_pages(db)?
+                // Reset per-process caches together before admitting any readers.
+                transaction(db,true,|mut tx: Tx| -> () {
+                    reset_launch_table(tx.db,"tot_limits","env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT")?
+                    reset_launch_table(tx.db,"tot_limit_lock","id INTEGER PRIMARY KEY")?
+                    reset_launch_table(tx.db,"tot_github_repositories","root TEXT PRIMARY KEY,data TEXT,at INTEGER")?
+                    init_reviews(tx.db)?
+                    init_network(tx.db,public_origin!="")?
+                    init_workbench_assets(tx.db,resources)?
+                    init_workbench_simulator(tx.db)?
+                    init_pages(tx.db)?
+                })?
                 updates_init(db)?
                 init_private(db)?
                 init_background_jobs(db)?

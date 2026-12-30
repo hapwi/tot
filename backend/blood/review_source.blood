@@ -4,7 +4,8 @@ namespace tot
 // projects and returns everything the queue shows, so listing never needs a
 // second read for each pull request. The table is a disposable copy.
 fn init_reviews(db: u64) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_review_pulls; DROP TABLE IF EXISTS tot_review_projects; CREATE TABLE tot_review_pulls(key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL); CREATE TABLE tot_review_projects(project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL)"))?
+    reset_launch_table(db,"tot_review_pulls","key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL")?
+    reset_launch_table(db,"tot_review_projects","project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL")?
 }
 
 priv const REVIEW_PULL: str = r#"fragment Review on PullRequest {
