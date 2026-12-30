@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Draft comments on either side of a pull request diff and post them together after checking the revision. A new push keeps your notes and blocks posting to outdated lines.
 - Search an entire checkout from Files with Ctrl+Shift+F, narrow by case, whole word or pattern, and jump directly to a matching line.
 - Watched pull requests keep updating during long replies. Tot reports edited comments, new commits and interruptions in monitoring, then delivers the changes together when the conversation is free.
 

@@ -63,6 +63,8 @@ Tot uses the registered repository’s origin and the host’s signed-in CLI, `s
 
 ## Review and publish
 
+On desktop, open a pull request’s Files tab and select a line number on either side of a diff. Select more lines or files to add notes. Drafts stay in that open tab. Review drafts lets you check all comments and the target commit before posting a single comment review. This works with Source and writable GitHub checkouts. Posting line comments never approves or merges the pull request. If the diff changes, copy your drafts and select the updated lines. A retry of an unchanged batch uses the same request ID.
+
 > Make a review guide for PR #87. Show me where the data model changes and what to check.
 
 Guides group files by area, show change counts, point to diff ranges when available and suggest review questions. They are generated locally from the pull request. Tot identifies incomplete coverage, reuses a guide when the base and head still match, and reports when a saved guide is stale or the current revision could not be verified.

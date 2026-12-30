@@ -28,6 +28,7 @@ const PULL_RETRY: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
+mod review;
 
 /// The detail view's sections, as GitHub names them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +117,7 @@ pub struct PullRequestState {
     pub(super) diff_view: DiffView,
     pub(super) diff_page: usize,
     pub comment: TextEdit,
+    pub(crate) review: review::DraftReview,
     /// The action in flight (`comment`, `merge`, …); every action waits for it.
     pub busy: Option<&'static str>,
     pub action_error: Option<String>,
@@ -175,6 +177,7 @@ impl PullRequestState {
             diff_view: DiffView::Review,
             diff_page: 0,
             comment: TextEdit::new(""),
+            review: Default::default(),
             busy: None,
             action_error: None,
             notice: None,
@@ -753,7 +756,6 @@ impl WorkAreaState {
         let Some(project_id) = self.project_id(tab_id) else {
             return;
         };
-        let client = self.client().clone();
         let Some(extra) = self.extra_mut(tab_id) else {
             return;
         };
@@ -787,7 +789,13 @@ impl WorkAreaState {
             body["repository"] = repo.as_str().into();
             body["forge"] = pull.forge().into();
         }
-        let name = action.name();
+        self.send_pull_action(tab_id, action.name(), body);
+    }
+
+    fn send_pull_action(&mut self, tab_id: u64, name: &'static str, body: serde_json::Value) {
+        let client = self.client().clone();
+        let Some(extra) = self.extra_mut(tab_id) else { return };
+        let Some(pull) = extra.pull.as_mut() else { return };
         pull.busy = Some(name);
         pull.action_error = None;
         pull.notice = None;
@@ -945,6 +953,7 @@ impl WorkAreaState {
                 match result {
                     Ok(detail) => {
                         pull.notice = Some(action_notice(name, &detail));
+                        if name == "inline-review" { pull.review = Default::default(); }
                         if matches!(name, "comment" | "approve" | "request-changes") {
                             pull.comment = TextEdit::new("");
                         }
@@ -1002,6 +1011,7 @@ fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool
     }
     if diff_changed {
         pull.patches = None;
+        pull.review.confirming = false;
         pull.patch_loading = false;
         pull.confirming_merge = false;
         pull.patch_error = None;
@@ -1023,6 +1033,7 @@ fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool
 fn action_notice(name: &str, detail: &PullRequestDetail) -> String {
     match name {
         "comment" => "Comment posted.".into(),
+        "inline-review" => "Line comments posted.".into(),
         "approve" => "Approved these changes.".into(),
         "request-changes" => "Requested changes.".into(),
         "merge" if detail.summary.status == "merged" => "Merged.".into(),

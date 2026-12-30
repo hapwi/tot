@@ -572,3 +572,38 @@ fn project_pr_diff_viewed_marks_follow_the_revision() {
     assert!(accept_detail(&mut pull, detail));
     assert!(pull.viewed.is_empty() && !pull.hide_viewed);
 }
+
+#[test]
+fn inline_review_pins_both_sides_and_preserves_drafts_on_a_new_revision() {
+    let fixture = Fixture::start();
+    let (mut rt, _) = runtime_at(&fixture, true, 620.);
+    rt.state.wa.show_pulls("source", "Demo", None);
+    let id = rt.state.wa.active_tab().unwrap().id;
+    wait_for(&mut rt, "pull-17");
+    click(&mut rt, "pull-17");
+    wait_for(&mut rt, "pull-tab-files");
+    click(&mut rt, "pull-tab-files");
+    click(&mut rt, "pull-file-0");
+    wait_for(&mut rt, "pull-file-diff");
+    for (key, message) in [("review-old-8","Before"),("review-new-8","After")] {
+        click(&mut rt, key);
+        assert!(rt.find("review-note").is_some());
+        rt.key(KeyEvent { key: Key::Text(message.into()), mods: Mods::default() });
+        rt.frame(1. / 60.);
+    }
+    click(&mut rt, "review-check");
+    assert!(rt.find("review-submit").is_some());
+    let pull = rt.state.wa.extra_mut(id).unwrap().pull.as_mut().unwrap();
+    let body = pull.review_body("source".into()).unwrap();
+    assert_eq!(body["comments"][0]["side"],"old");
+    assert_eq!(body["comments"][0]["body"],"Before");
+    assert_eq!(body["comments"][1]["side"],"new");
+    assert_eq!(body["comments"][1]["body"],"After");
+    assert_eq!(body, pull.review_body("source".into()).unwrap());
+    let mut changed = pull.detail.clone().unwrap();
+    changed.head_sha = "moved".into();
+    accept_detail(pull, changed);
+    assert!(!pull.review.confirming && !pull.reviewable());
+    assert_eq!(pull.review.notes.len(),2);
+    assert!(pull.review_body("source".into()).is_none());
+}

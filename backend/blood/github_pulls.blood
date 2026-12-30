@@ -277,7 +277,8 @@ fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
     let root = scalar(host,"SELECT ?->>'root'",workspace,"")?
     let origin = pull_origin(root)
     let source = origin.0=="source.tanstack.com"
-    if route==153 && source {
+    let inline = route==153 && field(node,"action")=="inline-review"
+    if route==153 && source && !inline {
         return denied(403,"Open this pull request on Source to make changes.")
     }
     let forge = if route==153 { field(node,"forge") } else { query_arg(req,"forge","") }
@@ -287,10 +288,19 @@ fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
         return denied(409,"This project now points to another repository. Refresh before reviewing it.")
     }
     let data = try {
+        if inline {
+            let number = pull_number(host,std.json.encode((node.get("number") ?? node).to_value()))?
+            let scope = ForgeScope { environment:env.clone(),project:project.clone(),thread:"desktop-review",root:root.clone(),
+                cwd:root.clone(),domain:origin.0.clone(),repo:origin.1.clone(),program:if source { "src" } else { "gh" } }
+            if !source && scalar(host,"SELECT ?->'canWrite'",github_repository(host,root)?,"false")? != "true" {
+                return denied(403,"This account cannot post reviews to the project.")
+            }
+            workbench_review(host,tx,scope,number,node.to_value())?
+        }
         if route==150 {
             pull_list(host,root,origin,query_arg(req,"state",""),query_arg(req,"search",""),query_arg(req,"limit","30"))?
         } else if source {
-            let number = pull_number(host,query_arg(req,"number",""))?
+            let number = pull_number(host,if inline { std.json.encode((node.get("number") ?? node).to_value()) } else { query_arg(req,"number","") })?
             if route==152 {
                 source_patch(host,root,origin.1,number,query_arg(req,"head",""),query_arg(req,"base",""))?
             } else {
@@ -327,7 +337,7 @@ fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
                 }
                 scalar(host,"SELECT json_object('patch',?)",patch,"")?
             } else {
-                if route==153 { pull_action(host,root,repository,number,node)? }
+                if route==153 && !inline { pull_action(host,root,repository,number,node)? }
                 pull_detail(host,root,repository,number)?
             }
         }

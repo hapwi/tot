@@ -17,6 +17,7 @@ use crate::{
 use rune::{Color, Cursor, El, Icon, Image, Key, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text, text_input};
 
 mod pull_file_diff;
+mod review;
 
 const TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
 const SECTION: TextStyle = TextStyle::new(11., 600.).lh(15.);
@@ -1052,6 +1053,7 @@ fn pull_request_detail<S: 'static>(
         .child(bar)
         .children(refresh_error)
         .child(col().w_full().grow(1.).min_h(0.).min_w(0.).child(body))
+        .children(review::panel(tab_id, pull, c, get_mut))
 }
 
 fn pull_request_overview<S: 'static>(
@@ -1353,7 +1355,7 @@ fn conversation<S: 'static>(
     } else if !pr.can_write {
         list = list.child(para(
             if pull.source {
-                "Open on Source to see the full discussion, comment or merge."
+                "Select a line number in Files to review changes. Open on Source for the full discussion or to merge."
             } else {
                 "Your GitHub account on the Tot host can read this repository but can’t change its pull requests."
             },

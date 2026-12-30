@@ -39,7 +39,7 @@ case "$1 $2" in
     'pr merge') echo "$*" >> merged;;
     'api repos/acme/demo/issues/1') echo '{"kind":"pull","number":1,"htmlUrl":"https://source.tanstack.com/@acme/demo/pull/1","timeline":[{"id":7,"comment":"Already handled"}]}';;
     'api repos/acme/demo/pulls/1/comments') echo '[{"id":13,"comments":[{"id":14}]}]';;
-    'api repos/acme/demo/pulls/1/reviews') cat > review;;
+    'api repos/acme/demo/pulls/1/reviews') cat > review; echo sent >> review-log;;
     'pr-comment reply') test "$3 $4" = "1 13"; cat > reply;;
     'pr-comment resolve') test "$3 $4" = "1 13"; echo "$*" > resolved;;
     'pr edit') echo "$*" > edit; cat > edited-body;;
@@ -147,6 +147,20 @@ esac
     assert review.contains(head) && review.contains("commented") && review.contains("\"startLine\":10")
     assert std.sys.Fs.read_text("${h.repo}/reruns")?=="run rerun $run --job build --repo acme/demo\n"
     wh_idle(h)?
+    let batch = r#"{"action":"inline-review","projectId":"PROJECT","forge":"source.tanstack.com","repository":"acme/demo",
+        "number":1,"headSha":"HEAD","baseSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","clientRequestId":"batch",
+        "verdict":"approve","comments":[{"path":"src/test.rs","line":8,"side":"old","body":"On the old line"},
+        {"path":"src/test.rs","line":12,"startLine":10,"body":"On the added lines"}]}"#.replace("PROJECT",h.project).replace("HEAD",head)
+    let route = "workbench/github/pull-request/action"
+    let _ = wh_call(h,route,batch.replace(head,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),409)?
+    let _ = wh_call(h,route,batch.replace("acme/demo","other/project"),409)?
+    let _ = wh_call(h,route,batch.replace("src/test.rs","../outside"),400)?
+    let _ = wh_call(h,route,batch,200)?
+    let _ = wh_call(h,route,batch,200)?
+    let _ = wh_call(h,route,batch.replace("On the old line","Different note"),409)?
+    assert std.sys.Fs.read_text("${h.repo}/review-log")?=="sent\nsent\n"
+    let direct = std.sys.Fs.read_text("${h.repo}/review")?
+    assert direct.contains("commented") && !direct.contains("approved") && direct.contains("On the old line") && direct.contains(head)
     let env = channel_environment(h.tx,h.tx)?
     run_sql(h.tx,"UPDATE tot_pull_subscriptions SET checked_at=0",[])?
     observe_pull_subscriptions(h.tx,env,"$bin/src") catch { std.os.Errno { .. } => assert false, other => fail other }
