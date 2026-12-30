@@ -3648,7 +3648,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 8. + identity_height, 0., bottom_fade)
+        // Fade the content alone. Tinting the panel underneath can introduce horizontal bands.
+        .clip_fade_linear(0., if main_identity { identity_height + 40. } else { 8. }, 0., bottom_fade)
         .scroll(ScrollSpec { stick_bottom: true })
         .on_scroll_offset_with_anchor("transcript-rows", "entry/", move |pos, row| {
             let end = pos.max[1];
@@ -4094,10 +4095,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(transcript);
     if main_identity {
         stage = stage.child(
-            el().h(identity_height + 20.).pin(Some(0.), Some(0.), Some(0.), None)
-                .linear_gradient(0., [(0., c.panel.alpha(0.)), (0.32, c.panel.alpha(0.52)), (1., c.panel.alpha(0.65))])
-                .inert().a11y_hidden(),
-        ).child(
             col().key("main-chat-identity").pin(Some(0.), Some(0.), Some(0.), None)
                 .items_center().pt(MAIN_IDENTITY_TOP).gap(MAIN_IDENTITY_GAP)
                 .child(mark(s, None, MAIN_ORB_SIZE, &c).key("main-chat-orb").a11y_hidden())
