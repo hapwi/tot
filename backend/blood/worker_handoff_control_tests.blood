@@ -70,7 +70,8 @@ fn wh_scenario(mut h: HandoffHost, name: str, mut child: std.sys.IoChild) needs 
         assert attr(runs.at(0)?,"provider") == "codex" && attr(runs.at(1)?,"provider") == "claudeAgent" && attr(runs.at(2)?,"provider") == "claudeAgent"
         let prompts = wh_events(h,"claude_prompt")?
         assert prompts.len() == 2 && attr(prompts[0],"prompt").contains("Continue the current assignment") && attr(prompts[1],"prompt").contains("Then do BETA")
-        assert attr(prompts[0],"session_id") == attr(prompts[1],"session_id") && flag(prompts[1],"is_resume") && !attr(prompts[1],"prompt").contains("Context handoff")
+        assert attr(prompts[0],"session_id") == attr(prompts[1],"session_id") && !flag(prompts[1],"is_resume") && !attr(prompts[1],"prompt").contains("Context handoff")
+        assert attr(prompts[0],"process")!="" && attr(prompts[0],"process")==attr(prompts[1],"process")
         for e in prompts { assert !attr(e,"prompt").contains("GAMMA") }
         wh_reported(h,w.thread)?
     } else if name == "effort" {

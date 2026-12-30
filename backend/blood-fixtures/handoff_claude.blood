@@ -10,6 +10,7 @@ priv fn option(name: str) -> str needs { std.sys.Env } {
 }
 
 fn claude(root: str, mut input: Input) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, std.json.Bad, NotFound } {
+    let process = std.Uuid.v4()?.text()
     let session = option("--resume")
     let resume = session != ""
     if !resume { session = option("--session-id") }
@@ -24,7 +25,7 @@ fn claude(root: str, mut input: Input) needs { std.sys.Host } fails { std.sys.Io
             emit("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":$id,\"response\":$result}}")?
         } else if kind == "user" {
             let prompt = content(msg.get("message")?.get("content")?)?
-            fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"session_id\":\"$session\",\"is_resume\":$resume,\"model\":${std.json.encode(option("--model"))},\"prompt\":${std.json.encode(prompt)}}")?
+            fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"process\":\"$process\",\"session_id\":\"$session\",\"is_resume\":$resume,\"model\":${std.json.encode(option("--model"))},\"prompt\":${std.json.encode(prompt)}}")?
             emit("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}")?
             let reply = if prompt.contains("ALPHA-42") { "Claude saw ALPHA-42 from handoff -> CLAUDE-ECHO-77." }
                 else if prompt.contains("P1-TOKEN") { "Claude project handoff saw P1-TOKEN -> P2-CLAUDE." }

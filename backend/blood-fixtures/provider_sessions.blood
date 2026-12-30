@@ -22,6 +22,7 @@ pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
     let authenticated = !grok || !root.ends_with("/custom")
     let model = "gemini-4-neon"
     let sid = std.Uuid.v4()?.text()
+    let answered = false
     loop {
         let line = fixture_io.read_line(mut buf,mut pos)?
         if line=="" { return }
@@ -62,6 +63,8 @@ pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
                 "{\"configOptions\":${options(model)}}"
             },
             "session/prompt" => {
+                if line.contains("CHECK_LIVE_FOLLOWUP") { assert answered }
+                answered = true
                 assert params.get("sessionId")?==.Str(sid.clone())
                 if line.contains("FORCE_PROVIDER_ERROR") {
                     if grok {
@@ -90,8 +93,8 @@ pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
                     let tool = r#""toolCall":{"toolCallId":"lead","kind":"execute","title":"Run echo","rawInput":{"command":"echo","CommandLine":"echo"}},"options":[{"optionId":"allow","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
                     exchange(mut buf,mut pos,"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$sid\",$tool}}","reject")?
                 }
-                if line.contains("LAUNCH_ISOLATED") {
-                    provider_mcp.launch(mut buf,mut pos,mcp,name,if grok { "grok-4.6" } else { "gemini-4-neon" })?
+                if line.contains("LAUNCH_ISOLATED") || line.contains("CONTINUE_WORKER|") {
+                    provider_mcp.dispatch(mut buf,mut pos,mcp,name,if grok { "grok-4.6" } else { "gemini-4-neon" },line)?
                 } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,name,sid)? }
                 else if line.contains("Offline turn 1") { decisions(mut buf,mut pos,sid,grok)? }
                 let usage = if grok { r#"{"inputTokens":1600,"cachedReadTokens":300,"cacheCreationTokens":100,"outputTokens":250,"reasoningTokens":60}"# } else { r#"{"inputTokens":1100,"cachedReadTokens":200,"outputTokens":400,"reasoningTokens":80}"# }
@@ -141,6 +144,7 @@ pub fn pi(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.json.Ba
     let path = "$root/${std.Uuid.v4()?.text()}.jsonl"
     let model = r#"{"provider":"openrouter","id":"deepseek/deepseek-v4-flash","contextWindow":200000}"#
     let level = "medium"
+    let answered = false
     loop {
         let line = fixture_io.read_line(mut buf,mut pos)?
         if line=="" { return }
@@ -167,6 +171,8 @@ pub fn pi(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.json.Ba
                 r#"{"cancelled":false}"#
             },
             "prompt" => {
+                if line.contains("CHECK_LIVE_FOLLOWUP") { assert answered }
+                answered = true
                 fixture_io.append(path,"turn")?
                 write("pi non-json diagnostic banner line")?
                 write(r#"{"type":"response","command":"prompt","success":true}"#)?
@@ -198,8 +204,8 @@ pub fn pi(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.json.Ba
                     exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"lead-command","method":"confirm","title":"Allow bash?","message":"echo approved"}"#,"false")?
                     exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"lead-mcp","method":"confirm","title":"Allow mcp__tot__tot_project_files?","message":"{\"path\":\"README.md\"}"}"#,"true")?
                 }
-                if line.contains("LAUNCH_ISOLATED") {
-                    provider_mcp.launch(mut buf,mut pos,.Null,"pi","openrouter/deepseek/deepseek-v4-flash")?
+                if line.contains("LAUNCH_ISOLATED") || line.contains("CONTINUE_WORKER|") {
+                    provider_mcp.dispatch(mut buf,mut pos,.Null,"pi","openrouter/deepseek/deepseek-v4-flash",line)?
                 } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"pi","")? }
                 else if line.contains("Offline turn 1") {
                     exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"ui-perm","method":"confirm","title":"Allow bash?","message":"echo approved"}"#,"true")?
@@ -250,6 +256,7 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
     }
     let buf = std.bytes.Bytes.new()
     let pos = 0u64
+    let answered = false
     loop {
         let line = fixture_io.read_line(mut buf,mut pos)?
         if line=="" { return }
@@ -261,6 +268,8 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
             write("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${frame.get("request_id")?},\"response\":$body}}")?
         }
         if kind!=.Str("user") { continue }
+        if line.contains("CHECK_LIVE_FOLLOWUP") { assert answered }
+        answered = true
         if resumed { assert std.sys.Fs.exists("$root/$sid.session")? }
         std.sys.write_text("$root/$sid.session","claude")?
         fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"is_resume\":$resumed}")?
@@ -274,8 +283,8 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
             write(r#"{"type":"result","session_id":"SESSION","subtype":"success","is_error":false,"terminal_reason":"api_error","api_error_status":529,"result":"DISCARD_ERROR_RESULT"}"#.replace("SESSION",sid))?
             return
         }
-        if line.contains("LAUNCH_ISOLATED") {
-            provider_mcp.launch(mut buf,mut pos,.Null,"claudeAgent","claude-sonnet-4-6")?
+        if line.contains("LAUNCH_ISOLATED") || line.contains("CONTINUE_WORKER|") {
+            provider_mcp.dispatch(mut buf,mut pos,.Null,"claudeAgent","claude-sonnet-4-6",line)?
         } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"claudeAgent","")? }
         else if !resumed && line.contains("Offline turn 1") {
             exchange(mut buf,mut pos,r#"{"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo approved"},"tool_use_id":"toolu_bash"}}"#,"allow")?

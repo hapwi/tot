@@ -472,6 +472,8 @@ pub struct Catalog {
     #[serde(default, skip_serializing)]
     pub activity_workers: Option<Vec<ActivityWorker>>,
     #[serde(default, skip_serializing)]
+    pub provider_startup: std::collections::HashMap<String, String>,
+    #[serde(default, skip_serializing)]
     pub activity_workers_current: Option<bool>,
     #[serde(skip)]
     pub(crate) waiting_for_workers: bool,

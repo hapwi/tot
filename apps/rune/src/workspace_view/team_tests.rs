@@ -272,6 +272,56 @@ fn composer_activity_tracks_project_receipts_before_the_catalog_catches_up() {
 }
 
 #[test]
+fn provider_viewer_tracks_focus_and_only_expanded_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+        thread_id: Some("main".into()), ..Default::default()
+    }));
+    let viewed = |s: &crate::State| s.viewed_provider_thread(&s.target()).map(str::to_owned);
+    assert_eq!(viewed(&s).as_deref(), Some("main"));
+    s.window_focused = false;
+    assert!(viewed(&s).is_none());
+    s.window_focused = true;
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    assert_eq!(viewed(&s).as_deref(), Some("child"));
+    s.work_area = true;
+    s.work_area_state.bench.expanded = true;
+    assert!(viewed(&s).is_none());
+    s.work_area_state.mini_chat.open = true;
+    assert_eq!(viewed(&s).as_deref(), Some("child"));
+    s.work_area_state.mini_chat.minimized = true;
+    assert!(viewed(&s).is_none());
+}
+
+#[test]
+fn provider_startup_follows_the_visible_thread_and_clears_on_turn_start() {
+    for embedded in [false, true] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.catalog = serde_json::from_value(serde_json::json!({
+            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"lead","starting":true}],
+            "providerStartup": {"main":"Starting Codex MCP servers", "lead":"Resuming Claude session"}
+        })).unwrap();
+        s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+            thread_id: Some("main".into()), state: "sending".into(), ..Default::default()
+        }));
+        let mut rt = Runtime::new(s, view, (600., 740.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "composer-phrase-Starting Codex MCP servers…").is_some());
+        rt.update(|s, _| s.page = Page::Project("project".into()));
+        settle(&mut rt);
+        assert!(find(&rt, "composer-phrase-Resuming Claude session…").is_some());
+        rt.update(|s, _| {
+            s.catalog.provider_startup.remove("lead");
+            s.catalog.project_bots[0].starting = false;
+            s.catalog.project_bots[0].working = true;
+        });
+        settle(&mut rt);
+        assert!(crate::activity::composer_activity(&rt.state).startup.is_none());
+        assert!(find(&rt, "working-indicator").is_some());
+    }
+}
+
+#[test]
 fn composer_activity_separates_live_work_and_preserves_layout() {
     use crate::host::{Catalog, CoordinatorSession};
 

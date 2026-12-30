@@ -32,6 +32,7 @@ struct OpenCodeHttpResponse {
 }
 
 struct OpenCodeSseStream {
+    background: Set<str> = Set.new<str>(),
     fd: OpenCodeWire,
     raw: std.bytes.Bytes,
     raw_offset: u64,
@@ -830,6 +831,18 @@ fn opencode_spawn_local_server(
     let env = opencode_build_env(spec.home_path, spec.env_json, host_home, base_vars, password, is_v2, isolate_dir)?
     let cmd = opencode_serve_command(spec.binary, cwd, port, spec.launch_args, env)
     let options = std.sys.SpawnOptions.piped()
+    // Unlike a stdio provider, an HTTP server can outlive an abruptly stopped
+    // host. Watch the host pipe and signal only this private process group on
+    // EOF. Pass the binary and all user arguments verbatim through "$@".
+    if std.os.target() is .Linux || std.os.target() is .MacOs {
+        options.own_group = true
+        let args = cmd.args.clone()
+        cmd.args = ["-c",r#"exec 3<&0
+(IFS= read -r line <&3 || kill -TERM 0) </dev/null >/dev/null 2>&1 &
+exec "$@" </dev/null 3<&-"#,"tot-opencode",cmd.program.clone()]
+        for arg in args { cmd.args.push(arg.clone()) }
+        cmd.program = "/bin/sh"
+    }
     options.stderr = .Null
     let child = std.sys.spawn_io(cmd, options)?
     errdefer std.sys.IoChild.abort(move child)

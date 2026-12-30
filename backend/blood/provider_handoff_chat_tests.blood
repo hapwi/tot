@@ -76,7 +76,8 @@ fn ph_switch(h: HandoffHost, session: std.json.Value, reply: str, thread: str) -
     ph_message(h,"05","Second Claude turn","")?
     wh_idle(h)?
     let resumed = wh_events(h,"claude_prompt")?
-    assert resumed.len() == 2 && flag(resumed[1],"is_resume") && attr(resumed[1],"session_id") == sid
+    assert resumed.len() == 2 && !flag(resumed[1],"is_resume") && attr(resumed[1],"session_id") == sid
+    assert attr(resumed[0],"process")!="" && attr(resumed[0],"process")==attr(resumed[1],"process")
     assert !attr(resumed[1],"prompt").contains("Context handoff (")
     let _ = wh_call(h,"chat/selection",PH_CODEX,200)?
     let before = wh_events(h,"turn/start")?.len()

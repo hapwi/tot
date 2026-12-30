@@ -993,6 +993,8 @@ pub fn main() -> u8 {
                 let sessions_root = if codex_home != "" { "$codex_home/sessions" } else { "" }
                 let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone(), grok: grok_executable.clone(), pi: pi_executable.clone(), antigravity: antigravity_executable.clone() }
                 let variables = std.sys.EnvMap.from(base_env.view_of())?
+                let provider_sessions = std.sync.Mutex.new(ProviderSessions {})
+                defer close_provider_sessions(std.sync.Mutex.into_inner(move provider_sessions))
                 let work_polls = std.sync.Channel.new<u8>(1)
                 let term_polls = std.sync.Channel.new<u8>(1)
                 defer std.sync.Channel.close_drain(move work_polls,|move _v: u8| {})
@@ -1065,11 +1067,11 @@ pub fn main() -> u8 {
                         let term3 = fork { if any_provider { serve_terminals(environment,"term3",home,path,shell,term_polls,inbox) } }
                         defer std.tasks.Task.cancel(move term3)
                         defer term_polls.close()
-                        let chat = fork { if any_provider { serve_provider_jobs(fallbacks,environment,"chat",home,path,base_env.view_of(),work_polls) } }
+                        let chat = fork { if any_provider { serve_provider_jobs(fallbacks,environment,"chat",home,path,base_env.view_of(),work_polls,provider_sessions) } }
                         defer std.tasks.Task.cancel(move chat)
                         // Leads, personas and workers share these lanes. Each lane runs one turn.
                         let work = fork {
-                            let _ = std.tasks.run_workers(if any_provider { WORK_LANES } else { 1 },|_| -> () { if any_provider { serve_provider_jobs(fallbacks,environment,"work",home,path,base_env.view_of(),work_polls) } })
+                            let _ = std.tasks.run_workers(if any_provider { WORK_LANES } else { 1 },|_| -> () { if any_provider { serve_provider_jobs(fallbacks,environment,"work",home,path,base_env.view_of(),work_polls,provider_sessions) } })
                         }
                         defer std.tasks.Task.cancel(move work)
                         defer work_polls.close()
@@ -1091,7 +1093,7 @@ pub fn main() -> u8 {
                             // Host routes can launch parallel checkout scans, including on the
                             // listener. Use the same fixed environment as the HTTP workers.
                             provide { std.sys.Env.Fixed(variables.clone()), Host(changes, inbox, db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
-                                serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider)?
+                                serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider,provider_sessions)?
                             }
                         }
                         }

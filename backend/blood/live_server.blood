@@ -3,6 +3,7 @@ namespace tot
 priv struct Reader {
     reply_base: LiveReplyBase = LiveReplyBase {},
     idle_until: i64 = 0,
+    viewing: str = "", view_only: bool = false,
     id: http.ConnId, token_hash: str, endpoint: str, origin: str, thread: str, project: str, env: str, view: str,
     user_cursor: str, terminal_hash: str, host_update_hash: str, messages_only: bool, live: bool, chat: bool, fleet: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
 }
@@ -108,9 +109,17 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     let token_hash = request_hash(req)
     let req_origin = req.header("Origin") ?? endpoint.clone()
     let chat = !scoped && !fleet && query_arg(req,"chatUpdates","")=="1"
+    // Only the foreground transcript opts in. Sync clients, sidebar reads,
+    // update feeds and background phone connections never imply a viewer.
+    let requested_view = if chat { query_arg(req,"viewThreadId","") } else { "" }
+    let viewing = if scoped && query_arg(req,"viewing","")=="1" && env==connected_environment(host)? {
+        thread.clone()
+    } else if valid_id(requested_view) {
+        scalar(tx,"SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",requested_view,"")?
+    } else { "" }
     let general = !scoped && !fleet && !chat
     let user_cursor = if general && query_arg(req,"userMessages","")=="1" { live_message_cursor(host)? } else { "" }
-    let reader = Reader { id,user_cursor,endpoint: endpoint.clone(),origin: req_origin.clone(),terminal_hash: "",host_update_hash: "",token_hash,thread,project,env: env.clone(),chat,fleet,live: (general && query_arg(req,"native","")!="1") || (chat && query_arg(req,"live","")=="1"),
+    let reader = Reader { id,viewing,view_only: chat && query_arg(req,"viewOnly","")=="1",user_cursor,endpoint: endpoint.clone(),origin: req_origin.clone(),terminal_hash: "",host_update_hash: "",token_hash,thread,project,env: env.clone(),chat,fleet,live: (general && query_arg(req,"native","")!="1") || (chat && query_arg(req,"live","")=="1"),
         view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
         messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(tx)? }
     let content = if fleet { "" } else { live_content(host,tx,mut reader)? }
@@ -355,7 +364,7 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
         let valid = try {
             transaction(host.db,false,|mut h: Tx| -> bool {
                 if !valid_reader(h,mut reader,instance,wall)? { return false }
-                if !changed && !terminals && !host_update { return true }
+                if reader.view_only || (!changed && !terminals && !host_update) { return true }
                 transaction(tx.db,false,|mut t: Tx| -> bool {
                     if reader.fleet {
                         if changed {
@@ -392,7 +401,8 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
 }
 
 fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u16, instance: str, release: str, hostname: str, leased: bool, control: LeaseInput, public_origin: str,
-    jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool)
+    jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool,
+    pool: std.sync.Mutex<ProviderSessions>)
     needs { http.App, SQLite, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, DbError } {
     let endpoint = "http://127.0.0.1:$port"
     let state = std.sync.Shared.new_mutex(Subscribers { pipes: Vec.new(), conversations: Vec.new(), clients: Vec.new(), revision: 1, intake: Vec.new() })
@@ -418,6 +428,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u1
         let router = http.compile_stream_app()?
         let dates = http.DateCache.new()
         let next = 0u64
+        let viewed: Vec<str> = []
         let command = std.bytes.Bytes.new()
         let lease = std.sys.Poll.open()?
         defer { std.sys.Poll.close(mut lease) ?? () }
@@ -469,14 +480,28 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u1
             })
             if reactor.stream_count()==0 {
                 std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.clients.clear() })
+                if !viewed.is_empty() {
+                    viewed.clear()
+                    set_provider_viewers(pool,viewed)
+                }
                 continue
             }
             if now.ms<next { continue }
             next = now.ms+120
             let seen: Option<LiveChanges> = try live_changes(tx)
-            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+            let current = std.sync.Shared.with_mutex(state,|mut subs: Subscribers| -> Vec<str> {
                 refresh_readers(mut reactor,sockets,mut subs,host,tx,instance,release,hostname,now.ms,seen)
+                let threads: Vec<str> = []
+                for client in subs.clients {
+                    if client.viewing!="" { threads.push(client.viewing.clone()) }
+                }
+                threads.sort_by(|a: str,b: str| -> std.Ordering { std.text.cmp(a,b) })
+                threads
             })
+            if current!=viewed {
+                viewed = current
+                set_provider_viewers(pool,viewed)
+            }
         }
     }
 }

@@ -1036,6 +1036,23 @@ impl State {
         true
     }
 
+    // The update stream outlives many screens. Only its foreground transcript
+    // contributes a viewer, including an expanded mini chat in the work area.
+    fn viewed_provider_thread<'a>(&'a self, target: &'a History) -> Option<&'a str> {
+        if !self.window_focused || !self.window_actions.visible
+            || self.phone_host.as_ref().is_some_and(|host| !(host.visible)())
+            || !workspace_view::worker_transcript_shown(self) || self.work_area_state.inset_pulls_open
+            || (self.narrow.get() && (self.sidebar || self.show_team))
+            || self.media.viewer.is_some() || self.show_flight_inspector {
+            return None;
+        }
+        match target {
+            History::Main => self.activity.coordinator_session()?.thread_id.as_deref(),
+            History::Thread(id) | History::OwnedWorker { thread: id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     fn transcript_shown(&self) -> bool {
         workspace_view::conversation_shown(self) && !self.work_area_state.inset_pulls_open
             && !(self.narrow.get() && (self.sidebar || self.show_team))
@@ -1280,6 +1297,7 @@ impl State {
                     || previous.inline_chat_window != self.catalog.inline_chat_window
                     || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
+                    || previous.provider_startup != self.catalog.provider_startup
                     || previous.activity_workers != self.catalog.activity_workers
                     || previous.activity_workers_current != self.catalog.activity_workers_current
                     || previous.unfinished_work != self.catalog.unfinished_work
@@ -3001,15 +3019,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let follow_chat = s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)())
         && s.catalog.ordered_chat_delivery;
     let main_visible = s.page == Page::Main && workspace_view::conversation_shown(s);
+    let target = s.target();
     if follow_chat {
-        if s.chat_updates.as_ref().is_none_or(|updates| updates.live_main != main_visible)
+        let viewed = s.viewed_provider_thread(&target);
+        if s.chat_updates.as_ref().is_none_or(|updates| updates.live_main != main_visible
+            || updates.viewed_thread.as_deref() != viewed)
             && let Some(wake) = &s.wake {
-            s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone(), main_visible);
+            s.chat_updates = host::chat_updates::ChatUpdates::for_chat(s.host.clone(), wake.clone(), main_visible, viewed);
         }
     } else {
         s.chat_updates = None;
     }
-    let target = s.target();
     if !follow_chat || !workspace_view::conversation_shown(s)
         || s.thread_updates.as_ref().is_some_and(|(scope, _)| scope != &target) {
         s.thread_updates = None;

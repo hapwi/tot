@@ -32,6 +32,7 @@ struct Pending {
 pub(crate) struct ChatUpdates {
     pending: Arc<Pending>,
     pub(crate) live_main: bool,
+    pub(crate) viewed_thread: Option<String>,
     // Dropping the view closes the channel even when no event or heartbeat arrives.
     _stop: tokio::sync::watch::Sender<()>,
 }
@@ -318,15 +319,21 @@ fn replaces_history(previous: &[(u64, String)], current: &[(u64, String)]) -> bo
 }
 
 impl ChatUpdates {
+    #[cfg(test)]
     pub(crate) fn start(host: Host, wake: rune::Waker, live_main: bool) -> Option<Self> {
-        Self::connect(host, wake, None, live_main)
+        Self::for_chat(host, wake, live_main, None)
+    }
+
+    pub(crate) fn for_chat(host: Host, wake: rune::Waker, live_main: bool, viewed_thread: Option<&str>) -> Option<Self> {
+        Self::connect(host, wake, None, live_main, viewed_thread.map(str::to_owned))
     }
 
     pub(crate) fn for_thread(host: Host, wake: rune::Waker, thread: String, environment: Option<String>, project: bool, messages_first: bool) -> Option<Self> {
-        Self::connect(host, wake, Some((thread, environment, project, messages_first)), false)
+        Self::connect(host, wake, Some((thread, environment, project, messages_first)), false, None)
     }
 
-    fn connect(host: Host, wake: rune::Waker, scope: Option<(String, Option<String>, bool, bool)>, live_main: bool) -> Option<Self> {
+    fn connect(host: Host, wake: rune::Waker, scope: Option<(String, Option<String>, bool, bool)>, live_main: bool, viewed_thread: Option<String>) -> Option<Self> {
+        let viewer = viewed_thread.clone();
         let pending = Arc::new(Pending::default());
         let owner = Arc::downgrade(&pending);
         let (stop, mut stopped) = tokio::sync::watch::channel(());
@@ -346,7 +353,11 @@ impl ChatUpdates {
                     }
                 } else {
                     let path = if live_main { "/api/events?chatUpdates=1&live=1&delta=1" } else { "/api/events?chatUpdates=1" };
-                    host.sse_client.get(host.origin.join(path).unwrap())
+                    let request = host.sse_client.get(host.origin.join(path).unwrap());
+                    match &viewer {
+                        Some(thread) => request.query(&[("viewThreadId", thread)]),
+                        None => request,
+                    }
                 };
                 request = request
                     .header("accept", "text/event-stream")
@@ -517,7 +528,7 @@ impl ChatUpdates {
                 retry = retry.saturating_add(1);
             }
         }).ok()?;
-        Some(Self { pending, live_main, _stop: stop })
+        Some(Self { pending, live_main, viewed_thread, _stop: stop })
     }
 
     pub(crate) fn take(&self, flag: u8) -> bool {
@@ -542,7 +553,7 @@ impl ChatUpdates {
     pub(crate) fn detached_for_test(connected: bool) -> Self {
         let pending = Pending::default();
         pending.connected.store(connected, Ordering::Release);
-        Self { pending: Arc::new(pending), live_main: true, _stop: tokio::sync::watch::channel(()).0 }
+        Self { pending: Arc::new(pending), live_main: true, viewed_thread: None, _stop: tokio::sync::watch::channel(()).0 }
     }
     pub(crate) fn pending(&self, flags: u8) -> bool {
         self.pending.flags.load(Ordering::Acquire) & flags != 0

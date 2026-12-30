@@ -271,6 +271,22 @@ final class BackendClient {
         try await events(path: "/api/events?userMessages=1&delta=1", receive)
     }
 
+    // The main sync feed stays connected on other screens. This subscription
+    // is owned by the visible transcript and sends no conversation content.
+    func viewMainThread(_ id: String) async {
+        guard let thread = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return }
+        var delay = 1
+        while !Task.isCancelled {
+            do {
+                try await events(path: "/api/events?chatUpdates=1&viewOnly=1&viewThreadId=\(thread)") { _, _ in }
+            } catch {
+                if Task.isCancelled { return }
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            delay = min(delay * 2, 30)
+        }
+    }
+
     enum ThreadUpdate: Sendable {
         case history(WorkerTranscript.Page, reset: UUID?)
         case reload(reset: UUID?)
@@ -329,7 +345,7 @@ final class BackendClient {
             while !Task.isCancelled {
                 var compact = ScopedHistory()
                 do {
-                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent&delta=1\(view)") { event, data in
+                    try await events(path: "/api/agent?threadId=\(query)&updates=1&viewing=1&content=recent&delta=1\(view)") { event, data in
                         guard event == .threadChanged || event == .threadHistory || event == .threadHistoryV1 else { return }
                         live = true
                         delay = 1
