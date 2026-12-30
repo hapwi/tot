@@ -1,0 +1,43 @@
+name: iOS simulator check
+run-name: iOS simulator · ${{ inputs.source_sha }}
+
+# The GitHub mirror receives main only. Fetch the reviewed Source commit
+# directly without pushing a feature branch or giving it GitHub credentials.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA of the Source PR head
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact Source commit
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          git init
+          git fetch --no-tags --depth=1 https://source.tanstack.com/hapwi/tot.git "$SOURCE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Prepare Xcode and Rust
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.1.app
+          xcodebuild -version
+          rustup target add aarch64-apple-ios-sim
+      - name: Install locked panel dependencies
+        run: bash scripts/ci-bun.sh bun install --frozen-lockfile --ignore-scripts
+      - name: Compile unsigned iPhone simulator app
+        working-directory: apps/native
+        run: |
+          Tools/xcodebuild.sh -project Tot.xcodeproj -scheme 'Tot iOS' \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/TotDerivedData" ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO build
