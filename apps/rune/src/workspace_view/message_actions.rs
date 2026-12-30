@@ -10,13 +10,13 @@ pub(crate) struct Reply {
     pub recipient: Option<String>,
 }
 
-fn action(key: &str, name: &str, c: &Colors) -> El {
+pub(super) fn action(key: &str, name: &str, c: &Colors) -> El {
     row().key(key).min_h(28.).px(9.).items_center().radius(7.)
         .role("button").label(name).focusable(true).cursor(Cursor::Pointer)
         .hover_fill(c.hover).focus_fill(c.hover).child(label(name,META,c.secondary))
 }
 
-pub(super) fn attach(item: El, s: &State, key: &str, id: Option<&str>, body: &str, recipient: Option<&str>, c: &Colors) -> El {
+pub(super) fn attach(item: El, s: &State, key: &str, message: &crate::transcript::Message, body: &str, recipient: Option<&str>, c: &Colors) -> El {
     let entry_key = key.to_owned();
     let mut item = item.on_secondary_press(move |s: &mut State, _, tx| {
         s.message_actions = Some((s.page.clone(), entry_key.clone()));
@@ -24,19 +24,22 @@ pub(super) fn attach(item: El, s: &State, key: &str, id: Option<&str>, body: &st
     });
     if !s.message_actions.as_ref().is_some_and(|(p,k)| p == &s.page && k == key) { return item; }
     let copy = body.to_owned();
-    let mut buttons = row().items_center().gap(2.).radius(8.).fill(c.raised)
+    let mut buttons = row().w_full().flex_wrap().items_center().gap(2.).radius(8.).fill(c.raised)
         .child(action("message-action-copy","Copy message",c)
             .on_press_tx(move |s: &mut State, tx| {
                 tx.copy(copy.clone());
                 s.message_actions = None;
             }));
-    if let Some(id) = id.filter(|v| !v.is_empty()) && !s.page.is_worker() && s.can_chat {
+    if let Some(id) = message.completed_reply_id().filter(|v| !v.is_empty()) && !s.page.is_worker() && s.can_chat {
         let reply = Reply { id: id.to_owned(), excerpt:body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect(), recipient: recipient.map(str::to_owned) };
         buttons = buttons.child(action("message-action-reply","Reply",c).on_press_tx(move |s: &mut State,tx| {
             s.reply_drafts.insert(s.page.clone(),reply.clone());
             s.message_actions = None;
             tx.focus_when_shown("message",true);
         }));
+    }
+    if s.can_chat {
+        buttons = super::recovery::actions(buttons, s, message, c);
     }
     buttons = buttons.child(action("message-action-close","Done",c).on_press(|s: &mut State| s.message_actions=None));
     item = item.child(buttons);

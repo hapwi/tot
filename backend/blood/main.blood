@@ -63,6 +63,7 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
         b.add(.Get,"/api/workbench/result-preview",381u32)?
         b.add(.Post, "/api/preferences", 46u32)?
         b.add(.Post, "/api/project-chat/message", 32u32)?
+        b.add(.Post, "/api/agent/checkpoints", 393u32)?
         b.add(.Get, "/api/act-as", 42u32)?
         b.add(.Get, "/api/act-as/picture", 134u32)?
         b.add(.Post, "/api/act-as/picture", 135u32)?
@@ -491,6 +492,12 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
                     identity(host,req,info,endpoint,hostname,"{}")?
                 })?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==393 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if !verified_origin(req,endpoint) { return http.Response.status(403) }
+                return recover_checkout(Tx { db: execution },req)?.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()==77 || req.route_id()==78 || req.route_id()==392 {
                 let result = transaction(db,false,|mut host: Tx| -> http.Response {

@@ -137,6 +137,33 @@ priv fn workspace_create_case(mut h: HandoffHost) needs { std.sys.Host, SQLite, 
     let found = wh_tool(mut h,"Find a note.","tot_thread_search",r#"{"query":"First notes"}"#,true)?
     assert found.get("matches")?.len()>0 && std.json.encode(found).contains(a)
     let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"project-side-chat-2\",\"threadId\":\"tot-project-bot:foreign\",\"text\":\"Never\"}",403)?
+    let route = "agent/checkpoints"
+    let list = "{\"action\":\"list\",\"threadId\":\"$a\"}"
+    let _ = wh_call(h,route,list,403)?
+    let _ = wh_call(h,"chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"full-access"}"#,0)?
+    let _ = wh_call(h,route,list.replace(a,"tot-project-bot:foreign"),403)?
+    let runs = wh_call(h,route,list,200)?.get("runs")?
+    let run = attr(runs.at(0)?,"runId")
+    assert run!="" && runs.len()==1
+    let probe = "{\"threadId\":\"$a\",\"runId\":\"$run\",\"action\":\"snapshots\"}"
+    let _ = wh_call(h,route,probe.replace(a,b),404)?
+    let snapshots = wh_call(h,route,probe,200)?
+    let commit = attr(member(snapshots,"after"),"commit")
+    assert full_commit(commit) && full_commit(attr(member(snapshots,"before"),"commit"))
+    let restore = probe.replace("\"action\":\"snapshots\"","\"action\":\"restore\",\"snapshot\":\"after\",\"expectedCommit\":\"$commit\"")
+    let _ = wh_call(h,route,restore.replace(commit,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),409)?
+    let recovery = wh_call(h,route,restore,200)?
+    let path = attr(recovery,"path")
+    assert path!=h.repo && clean_head(path)==commit && flag(wh_call(h,route,restore,200)?,"existing")
+    std.sys.write_text("$path/user-edit","keep")?
+    let _ = wh_call(h,route,restore,409)?
+    assert std.sys.Fs.read_text("$path/user-edit")?=="keep" && !std.sys.Fs.exists("${h.repo}/user-edit")?
+    let worker = wh_launch(mut h,"Read the project",false)?
+    let _ = wh_settled(h,worker.thread,1)?
+    let saved = wh_call(h,route,list.replace(a,worker.thread),200)?.get("runs")?
+    assert attr(saved.at(0)?,"runId")==worker.run
+    let _ = wh_call(h,route,probe.replace(a,worker.thread).replace(run,worker.run),200)?
+
 }
 
 test "workspace tools reorder and edit queued chat without replacing its attachments" {

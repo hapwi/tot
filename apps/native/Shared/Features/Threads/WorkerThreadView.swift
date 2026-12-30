@@ -50,6 +50,8 @@ struct WorkerThreadView: View {
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
     var onLatestRow: ((String?) -> Void)? = nil
+    var onEditPrompt: ((String, [Photo]) -> Void)? = nil
+    @State private var showCheckpoints = false
     @State private var newReplies = UnreadReplyBoundary()
     private struct QueueState: Decodable, Sendable {
         struct Entry: Decodable, Identifiable, Sendable {
@@ -251,6 +253,11 @@ struct WorkerThreadView: View {
             if let ids { newReplies.observe(ids) }
         }
         .onChange(of: findRequest) { showingFind = true }
+        .sheet(isPresented: $showCheckpoints) {
+            if let host = store.connection?.instanceId {
+                RunCheckpoints(host: host, thread: worker.threadId)
+            }
+        }
         .sheet(isPresented: $showingFind) {
             ThreadMessageSearch(source: { .thread(rows) }, cursor: {
                 guard let before, before > 0 else { return nil }
@@ -513,9 +520,14 @@ struct WorkerThreadView: View {
             state.supportsExactControl == true &&
                 (state.status == "paused" || state.status == "running" || state.canSettle == true) ? state : nil
         }
-        if controls != nil || !issues.isEmpty {
+        let canRecover = store.connection?.fullControl == true && agent?.ownedByTot == true &&
+            worker.environmentId == store.personaEnvironment
+        if controls != nil || !issues.isEmpty || canRecover {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if canRecover {
+                        Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
+                    }
                     if let controls {
                         Group {
                             if controls.status == "paused" {
@@ -838,6 +850,11 @@ struct WorkerThreadView: View {
             if !body.isEmpty || !displayedPhotos.isEmpty {
                 ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos,
                                      motion: sendMotion, questionAnswers: item.questionAnswers)
+                    .contextMenu {
+                        if let onEditPrompt, item.questionAnswers == nil, store.connection?.canChat == true {
+                            Button("Edit and retry", systemImage: "pencil") { onEditPrompt(body, displayedPhotos) }
+                        }
+                    }
             }
         } else if item.isHumanUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             VStack(alignment: .trailing, spacing: 4) {
@@ -1249,6 +1266,7 @@ struct PhoneChannelView: View {
     let openTeam: (TotStore.PhoneChannel) -> Void
     @AppStorage private var text: String
     @State private var showKnowledge = false
+    @State private var showCheckpoints = false
     @State private var showContext = false
     @State private var findRequest = 0
     @State private var sentThreadId: String?
@@ -1349,6 +1367,9 @@ struct PhoneChannelView: View {
                         if reference != nil {
                             Button("Find in conversation", systemImage: "magnifyingglass") { findRequest += 1 }
                             Button("Context", systemImage: "chart.pie") { showContext = true }
+                            if canManageKnowledge {
+                                Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
+                            }
                         }
                         if canManageKnowledge {
                             Button("Project knowledge", systemImage: "book") { showKnowledge = true }
@@ -1388,7 +1409,8 @@ struct PhoneChannelView: View {
                                  sentMessageRevision: sentMessageRevision, outgoing: outgoing,
                                  sendMotion: sendMotion,
                                  onObservedMessages: observeMessages,
-                                 onLatestRow: { latestTranscriptRow = $0 })
+                                 onLatestRow: { latestTranscriptRow = $0 },
+                                 onEditPrompt: editPrompt)
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
@@ -1407,6 +1429,9 @@ struct PhoneChannelView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .sheet(isPresented: $showContext) {
             if let reference { ContextReportSheet(worker: reference) }
+        }
+        .sheet(isPresented: $showCheckpoints) {
+            if let reference { RunCheckpoints(host: hostID, thread: reference.threadId) }
         }
         .sheet(isPresented: $showKnowledge) {
             if let projectID = channel.projectId {
@@ -1633,6 +1658,28 @@ struct PhoneChannelView: View {
                 let data = try await photo.attachmentData()
                 enqueueAttachment(ImagePreparation.stagedImage(data, name: "Photo"), using: api)
             } catch { if store.api === api { self.error = error.localizedDescription } }
+        }
+    }
+
+    private func editPrompt(_ prompt: String, files: [Photo]) {
+        Task {
+            guard !hasAttachmentUpload, !sending, canWrite, text.isEmpty,
+                  pendingFiles.isEmpty, savedAttempt.isEmpty else {
+                error = "Save or clear your current draft first."
+                return
+            }
+            uploading = true
+            defer { uploading = false }
+            do {
+                try await store.copySentPrompt(photos: files) { copies in
+                    guard canWrite, !sending, text.isEmpty, pendingFiles.isEmpty, savedAttempt.isEmpty else {
+                        throw TotError.message("Your draft changed. It was kept intact.")
+                    }
+                    text = prompt
+                    pendingFiles = copies
+                    composerFocused = true
+                }
+            } catch { self.error = error.localizedDescription }
         }
     }
 

@@ -176,7 +176,9 @@ pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
     if !settings && !s.can_chat {
         return Vec::new();
     }
-    let popover = if settings {
+    let popover = if s.recovery.open && super::worker_transcript_shown(s) {
+        super::recovery::panel(s, c, window)
+    } else if settings {
         model_list(s, c, window)
     } else if s.stash.open {
         super::composer_stash::panel(s, c, window)
@@ -200,6 +202,7 @@ pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
 }
 
 fn close_popovers(s: &mut State) {
+    s.recovery.open = false;
     s.stash.open = false;
     s.surfaces.close_composer_model_picker();
     s.browser.popover(None);

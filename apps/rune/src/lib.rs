@@ -329,6 +329,7 @@ struct State {
     add_project: workspace_view::add_project::AddProject,
     terminals_menu: workspace_view::terminals_menu::TerminalsMenu,
     stash: workspace_view::composer_stash::Stash,
+    recovery: workspace_view::recovery::Recovery,
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<(Option<Page>, host::WorkerControl), String>>,
     worker_target: Option<(String, String, String)>,
@@ -1575,6 +1576,7 @@ impl State {
             }
         }
         self.message_actions = None;
+        self.recovery.open = false;
         self.file_hover = None;
         self.expanded_messages.clear();
         self.forget_earlier();
@@ -2222,6 +2224,11 @@ impl State {
     /// Steps back one level through the open overlay or conversation.
     fn back(&mut self) -> bool {
         if self.surfaces.usage_popup.take().is_some() { return true; }
+        if self.recovery.open {
+            self.recovery.open = false;
+            self.browser.popover(None);
+            return true;
+        }
         if self.message_actions.take().is_some() { return true; }
         if self.stash.open { self.stash.open = false; return true; }
         if self.surfaces.composer_model_open { self.surfaces.close_composer_model_picker(); return true; }
@@ -2682,6 +2689,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= workspace_view::project_model_poll(s);
     changed |= workspace_view::composer_stash::poll(s);
+    changed |= workspace_view::recovery::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
     if let Some(result) = s.worker_action.take() {
         let target = s.worker_target.as_ref();
@@ -3568,6 +3576,7 @@ impl State {
             add_project: Default::default(),
             terminals_menu: Default::default(),
             stash: Default::default(),
+            recovery: Default::default(),
             turn_control: Default::default(),
             worker_action: Latest::default(),
             worker_target: None,

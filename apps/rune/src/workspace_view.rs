@@ -43,6 +43,7 @@ mod worker_header;
 mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
+pub(crate) mod recovery;
 pub(crate) mod turn_control;
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
@@ -3551,6 +3552,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         has_tools = true;
         tools = tools.child(button);
     }
+    if let Some(button) = recovery::trigger(s, &c) {
+        has_tools = true;
+        tools = tools.child(button);
+    }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
         let mut face = row().min_w(30.).h(28.).px(6.).gap(4.).center().radius(7.)
@@ -4146,7 +4151,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if report.is_some() {
                 item = item.child(tot_activity(s, format!("messaged/{entry}"), "Messaged", &c));
             }
-            message_actions::attach(item, s, &entry, message.id.as_deref(), body, (s.page == Page::Main).then_some(sender_id).flatten(), &c)
+            message_actions::attach(item, s, &entry, message, body, (s.page == Page::Main).then_some(sender_id).flatten(), &c)
         };
         // A draft edit need not rebuild durable rows. Media and attributed rows can change
         // independently of text, so leave their previews, badges and names live.
@@ -4357,6 +4362,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
+    // A worker transcript has no input field. Anchor the checkpoint picker at the bottom.
+    if in_worker && s.recovery.open {
+        body = body.child(el().key("composer").w(column).h(1.));
+    }
     if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
         if s.can_chat {
             let sending = s.outbox.is_sending(&s.page);

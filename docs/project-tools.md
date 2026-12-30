@@ -13,6 +13,12 @@ Each conversation has its own history, model and draft. Choose it in project act
 - Cancelling an assignment also stops its queued follow-ups, child assignments and pull request watches. Completed results remain available. If a provider ignores **Stop**, desktop offers **Force stop** for that same run.
 - Ask to run a saved routine now for an extra run. Its regular schedule stays unchanged.
 
+## Recover work
+
+Choose **Code checkpoints** in a project conversation or its worker controls on a full-control device with full access. Select a run and choose its before or after snapshot. Tot creates a separate Git worktree on the host without switching the bot’s checkout, starting another bot or replaying a prompt. Copy the path to inspect the files. Snapshots can include uncommitted files. Ignored files, external services and databases are outside the snapshot. A retry reuses a clean checkout at the same commit. If you changed it, Tot preserves your edits.
+
+To correct a sent instruction, right-click or hold your message and choose **Edit and retry**. This fills an empty draft with a copy and new uploads for its attachments. Review the draft before sending.
+
 ## Manage MCP servers
 
 > Show the servers configured on this host. Disable the docs server for this project.
