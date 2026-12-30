@@ -5,6 +5,8 @@ priv fn ordered_page(host: Tx, plan: str, target: str, args: str) -> str
     needs { SQLite } fails { DbError } {
     if target!="" {
         if units(target)>160 || scalar(host,"SELECT coalesce(json_type(?,'$.offset'),'')",args,"")?!="" { return "" }
+        let archived = scalar(host,"SELECT value FROM settings WHERE key='ordered-archive:'||CASE WHEN ?1 GLOB 'ordered:*' THEN substr(?1,9) ELSE ?1 END",target,"")?
+        if archived!="" && scalar(host,"SELECT coalesce(json_type(?,'$.gate'),'')",args,"")?=="" { return archived }
         return first(host,r#"SELECT json_object('version',?1->>'version','items',json_group_array(json(value)),'nextOffset',NULL)
             FROM json_each(?1,'$.items') WHERE value->>'id'=?2 OR 'ordered:'||(value->>'id')=?2
             OR value->>'workId'=?2 HAVING count(*)=1"#,[plan.clone(),target.clone()],"")?
@@ -89,7 +91,7 @@ priv fn order_item(host: Tx, raw: str, old: str, same_position: bool) -> str
     first(host,"SELECT json_set(?1,'$.revision',coalesce(?2->>'revision',0)+1,'$.delivery',NULL)",[normalized,old.clone()],"")?
 }
 
-fn order_request(host: Tx, source: str, request: str, args: std.json.Value) -> str
+fn order_request(host: Tx, source: str, request: str, args: std.json.Value, execution: Option<Tx> = .None) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     if request=="" { return "" }
     let raw = std.json.encode(args)
@@ -122,6 +124,24 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value) -> s
         inputs = plan.clone()
     } else if target!="" { return "" }
     if scalar(host,"SELECT 1 WHERE json_type(?1,'$.items')='array' AND json_array_length(?1,'$.items') BETWEEN 1 AND 32",inputs,"")?!="1" { return "" }
+    // Compact only on a versioned replacement. Keep the relative positions of
+    // surviving steps so removing history never resets a delivery or retry.
+    let retained = first(host,r#"SELECT json_group_array(json(o.value) ORDER BY o.key)
+        FROM json_each(?1,'$.items') o WHERE EXISTS(
+            SELECT 1 FROM json_each(?2,'$.items') n WHERE n.value->>'id'=o.value->>'id')"#,
+        [plan.clone(),inputs.clone()],"[]")?
+    let removed = first(host,r#"SELECT json_group_array(json(o.value)) FROM json_each(?1,'$.items') o
+        WHERE NOT EXISTS(SELECT 1 FROM json_each(?2) n WHERE n.value->>'id'=o.value->>'id')"#,
+        [plan.clone(),retained.clone()],"[]")?
+    if removed!="[]" {
+        let .Some(tx) = execution else { return "" }
+        let view = ordered_overview(host,tx,connected_environment(host)?)?
+        if first(host,r#"SELECT 1 FROM json_each(?1) o WHERE NOT EXISTS(
+            SELECT 1 FROM json_each(?2,'$.items') v WHERE v.value->>'id'=o.value->>'id'
+            AND v.value->>'state' IN ('cancelled','done'))
+            OR EXISTS(SELECT 1 FROM json_each(?3) n,json_each(n.value,'$.dependsOn') d
+                WHERE d.value=o.value->>'id') LIMIT 1"#,[removed.clone(),view,retained.clone()],"")?=="1" { return "" }
+    }
     let items = "[]"
     let ids = std.Set.new<str>()
     let same = true
@@ -131,9 +151,9 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value) -> s
         if column(rows,1)?!="object" { return "" }
         let entry = column(rows,2)?
         let id = scalar(host,"SELECT ?->>'id'",entry,"")?
-        if !ids.insert(id.clone()) { return "" }
+        if !ids.insert(id.clone()) || marked(host,"ordered-archive:$id")? { return "" }
         let old = first(host,"SELECT value FROM json_each(?1,'$.items') WHERE value->>'id'=?2",[plan.clone(),id.clone()],"{}")?
-        if same && first(host,"SELECT key FROM json_each(?1,'$.items') WHERE value->>'id'=?2",[plan.clone(),id.clone()],"")?!=column(rows,0)? { same=false }
+        if same && first(host,"SELECT key FROM json_each(?1) WHERE value->>'id'=?2",[retained.clone(),id.clone()],"")?!=column(rows,0)? { same=false }
         if selected=="" || selected==id {
             if selected!="" { entry = first(host,"SELECT json_set(?1,'$.gate',?2)",[entry,attr(args,"gate")],"")? }
             entry = order_item(host,entry,old,same)?
@@ -150,12 +170,13 @@ fn order_request(host: Tx, source: str, request: str, args: std.json.Value) -> s
             [entry.clone(),items.clone()],"")?=="1" { return "" }
         items = first(host,"SELECT json_insert(?1,'$[#]',json(?2))",[items,entry],"")?
     }
-    if first(host,r#"SELECT 1 FROM json_each(?1,'$.items') o WHERE NOT EXISTS(
-        SELECT 1 FROM json_each(?2) n WHERE n.value->>'id'=o.value->>'id') LIMIT 1"#,[plan.clone(),items.clone()],"")?=="1" { return "" }
     let next = first(host,r#"SELECT json_object('version',?1+1,'items',json(?2),'source',
         json_set(json(?3),'$.workId',?4,'$.evidence',?5),'updatedAt',?6)"#,
         [version.clone(),items,setting(host,"work-source:$source","{}")?,source.clone(),evidence.clone(),worker_now(host)?],"")?
     let result = first(host,"SELECT json_object('version',?1+1,'recorded',json('true'),'fingerprint',?2)",[version,fingerprint],"")?
+    run_sql(host,r#"INSERT INTO settings(key,value)
+        SELECT 'ordered-archive:'||(value->>'id'),json_object('version',?2->>'version','items',json_array(json(value)),
+            'archived',json('true'),'source',?2->'source') FROM json_each(?1)"#,[removed,plan.clone()])?
     save_setting(host,"ordered-work",next)?
     // Record explicit resumption evidence only for a deferred assignment
     // that actually became eligible. This receipt never launches a run.

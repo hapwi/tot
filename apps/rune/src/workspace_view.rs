@@ -2190,7 +2190,7 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         list = list.child(section);
     }
     let mut groups = usize::from(main_working);
-    if let Some(plan) = s.attention.plan(&s.catalog).filter(|p| !p.items.is_empty()) {
+    if let Some(plan) = s.attention.plan(&s.catalog) {
         list = list.child(attention::plan(s, plan, c));
         groups += 1;
     }
@@ -2398,6 +2398,7 @@ fn settings_page(
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
     s.show_flight_inspector = false;
+    s.attention.show_saved_plan = false;
     let target = if activity::composer_activity(s).has_workers() || main_flight_wait_label(s).is_some() {
         "composer-activity"
     } else { "message" };
@@ -4482,7 +4483,7 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
         return Some(format!("{snoozed} {} snoozed", if snoozed == 1 { "worker" } else { "workers" }));
     }
     (pending || s.decisions.live_decision_count() > 0 ||
-        s.attention.plan(&s.catalog).is_some_and(|p| p.has_open_steps()) ||
+        s.attention.plan(&s.catalog).is_some_and(|plan| plan.needs_attention()) ||
         s.attention.items(&s.catalog).is_some_and(|items| !items.is_empty()) ||
         s.catalog.personas.iter().any(|persona| persona.status().is_some()) ||
         s.catalog.project_bots.iter().any(|project| activity::project_bot_status(s, project).is_some()))
@@ -4615,12 +4616,14 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
         .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
-    card = card.child(if activity.has_workers() {
-        el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
+    let running = activity.has_workers() || (s.page == Page::Main &&
+        s.attention.plan(&s.catalog).is_some_and(|plan| plan.items.iter().any(|step| step.state == "running")));
+    let indicator = if running {
+        shimmer_text(s, "project-workers-indicator", &workers, META, c, c.secondary)
     } else {
-        el().size(6., 6.).radius(3.).fill(c.muted).a11y_hidden()
-    });
-    card = card.child(label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.).a11y_hidden());
+        label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.)
+    };
+    card = card.child(indicator.a11y_hidden());
     match (can_open, &s.page) {
         (true, Page::Main | Page::Project(_) | Page::ProjectThread { .. }) => {
             let project = matches!(s.page, Page::Project(_) | Page::ProjectThread { .. });

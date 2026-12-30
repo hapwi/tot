@@ -588,8 +588,13 @@ pub struct WorkPlan {
 }
 
 impl WorkPlan {
-    pub fn has_open_steps(&self) -> bool {
-        self.items.iter().any(|i| !matches!(i.state.as_str(), "done" | "cancelled"))
+    pub fn needs_attention(&self) -> bool {
+        // Waiting dependents can offer pause/cancel even when their prerequisite is historical.
+        self.items.iter().any(|step| match step.state.as_str() {
+            "running" | "ready" | "approval" | "paused" => true,
+            "review" | "blocked" | "incomplete" => !step.actions.is_empty(),
+            _ => false,
+        })
     }
 }
 

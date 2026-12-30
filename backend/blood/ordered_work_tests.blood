@@ -119,3 +119,40 @@ test "ordered cancellation holds dependent execution but releases independent wo
         assert scalar(host,"SELECT ?->>'$.items[2].delivery.phase'",saved,"")?=="accepted"
     }
 }
+
+test "ordered replacement frees cancelled slots without losing pending steps or delivery" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Keep B"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let raw = r#"{"version":0,"evidence":"Keep B","items":[
+            {"id":"a","title":"A","request":"A","finishCriteria":"Checked","gate":"cancelled","completion":"outcome"},
+            {"id":"b","title":"B","request":"B","finishCriteria":"Checked","gate":"continue","completion":"outcome"}]}"#
+        assert order_request(host,"origin-0001",words,std.json.decode<std.json.Value>(raw)?)?!=""
+        let plan = setting(host,"ordered-work","")?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[1].delivery',json_object('phase','accepted'))",plan,"")?)?
+        let bad = scalar(host,"SELECT json_remove(json_set(?,'$.version',1),'$.items[1]')",raw,"")?
+        assert order_request(host,"next",words,std.json.decode<std.json.Value>(bad)?,.Some(tx.clone()))?==""
+        let good = scalar(host,"SELECT json_remove(json_set(?,'$.version',1),'$.items[0]')",raw,"")?
+        let before = setting(host,"ordered-work","")?
+        let linked = scalar(host,r#"SELECT json_set(?,'$.items[0].dependsOn',json_array(),
+            '$.items[1].dependsOn',json_array('a'),'$.items[1].delivery.controlWorkId','missing')"#,before,"")?
+        save_setting(host,"ordered-work",linked)?
+        let detached = scalar(host,"SELECT json_set(?,'$.items[0].dependsOn',json_array())",good,"")?
+        assert order_request(host,"next",words,std.json.decode<std.json.Value>(detached)?,.Some(tx.clone()))?==""
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[1].delivery.controlWorkId','missing')",before,"")?)?
+        assert scalar(host,"SELECT ?->>'$.items[1].state'",ordered_overview(host,tx,"env")?,"")?=="held"
+        assert order_request(host,"next",words,std.json.decode<std.json.Value>(good)?,.Some(tx))?!=""
+        assert scalar(host,"SELECT ?->>'$.items[0].delivery.phase'",setting(host,"ordered-work","")?,"")?=="accepted"
+        let archived = order_request(host,"read",words,std.json.decode<std.json.Value>(r#"{"workId":"ordered:a"}"#)?)?
+        assert scalar(host,"SELECT ?->>'$.items[0].gate'",archived,"")?=="cancelled"
+    }
+}

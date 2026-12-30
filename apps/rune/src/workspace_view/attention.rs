@@ -271,12 +271,18 @@ pub(super) fn plan(s: &State, plan: &crate::host::WorkPlan, c: &Colors) -> El {
             .fill(c.well).radius(10.).continuous_corners().child(heading);
         let mut info = Vec::new();
         if item.attempt > 1 { info.push(format!("Attempt {}", item.attempt)); }
-        let waiting = !item.waiting_for.is_empty();
+        let waiting = item.state != "cancelled" && !item.waiting_for.is_empty();
         let links = if waiting { &item.waiting_for } else { &item.dependencies };
-        if !links.is_empty() {
+        if item.state != "cancelled" && !links.is_empty() {
             let names = links.iter().map(|id| plan.items.iter().find(|i| i.id == *id)
                 .map_or(id.as_str(), |i| i.title.as_str())).collect::<Vec<_>>().join(", ");
-            info.push(format!("{} {names}", if waiting { "Waiting for" } else { "After" }));
+            let cancelled = waiting && plan.items.iter().any(|step|
+                step.state == "cancelled" && links.contains(&step.id));
+            if cancelled {
+                info.push(format!("A prerequisite was cancelled. Ask Tot to revise the plan before continuing. Prerequisites include {names}."));
+            } else {
+                info.push(format!("{} {names}", if waiting { "Waiting for" } else { "After" }));
+            }
         }
         if !info.is_empty() { card = card.child(label(&info.join(" · "), META, c.secondary).w_full().wrap()); }
         for worker in &item.workers {

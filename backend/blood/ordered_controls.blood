@@ -116,7 +116,8 @@ fn ordered_overview(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { 
             else { status="review" }
         } else if control!="" {
             status = if current=="completed" || current=="failed" { "incomplete" }
-                else if current=="interrupted" || current=="cancelled" { "stopped" } else { "running" }
+                else if current=="interrupted" || current=="cancelled" { "stopped" }
+                else if current=="unknown" { "held" } else { "running" }
         } else if next=="" || !prior_attempt_current(host,tx,session,raw)? { status="held" }
         if !changing && work=="" && (control=="" || current=="completed" || current=="failed") &&
            !marked(host,"task-closed:ordered:$id")? && !task_dismissed(host,"ordered:$id")? {
