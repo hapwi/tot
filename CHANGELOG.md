@@ -75,6 +75,7 @@
 - Open Source pull requests from desktop chat and the Review list on both devices. On iPhone, search inside changed files, see line numbers and get a warning for incomplete changes. On desktop, see commits and discussion. Tot keeps reviews from different forges separate and asks you to refresh if a diff changed.
 - Files and folder listings work on Mac hosts. Filter the whole folder, press Enter while matches load and page past the first 500 entries. Project reviews can reach those files too. Updated hosts skip repeat downloads for unchanged folder pages and previews.
 - Long replies use less bandwidth on desktop and iPhone. Tot recovers missing text after a disconnect and keeps delayed updates from replacing completed answers. Idle paired connections also do less database work.
+- On iPhone, Tot’s reply catches up much sooner after a short connection drop on slow networks.
 - Search earlier messages on desktop and iPhone. Project and message searches match both curly and straight quotes. Find skips pages without matches, stops at the closest earlier result and lets you stop or continue after eight pages.
 - Scroll up to load older messages without losing your place. Switching conversations on desktop keeps the selection and undo history in your unsent draft, including in Mini Chat.
 - On iPhone, older messages are reachable again on hosts that send the paging cursor separately. Long conversations update faster, and you can send or dictate while an earlier page loads.

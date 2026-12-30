@@ -235,7 +235,7 @@ test "queued promotion requires exact eligible runs and replays the saved receip
     }
 }
 
-test "live reply batches keep both mirrors, boundaries and cursor while catch-up retains every update" {
+test "live and catch-up batches keep both reply mirrors, boundaries and the cursor" {
     provide { SQLite.Blood, std.sys.Host } {
         let t = Tx { db: SQLite.open(":memory:") }
         defer { let _ = SQLite.close(t.db) }
@@ -269,13 +269,51 @@ test "live reply batches keep both mirrors, boundaries and cursor while catch-up
         c.through=13
         assert conversation_replay(t,"chat",mut c,13)?
         let replay = socket_text(c.output)
-        assert scalar(t,sequences,replay,"")?=="1,2,3,4,5,6,7,8,9,10,11,12,13"
-        assert c.after==13 && replay.contains("synchronized")
+        assert scalar(t,sequences,replay,"")?=="3,4,5,6,7,8,9,10,12,13"
+        assert c.after==13 && c.through==-1 && replay.contains("synchronized")
+        assert first(t,"SELECT count(*) FROM orchestration_events",[],"")?=="13"
         run_sql(t,"DELETE FROM orchestration_events WHERE sequence=2",[])?
         c.after=0
         c.output.clear()
         assert !conversation_replay(t,"chat",mut c,13)?
         assert c.after==0 && c.output.len()==0
+    }
+}
+
+test "catch-up sends one copy of a growing reply and keeps every other event in order" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let t = Tx { db: SQLite.open(":memory:") }
+        defer { let _ = SQLite.close(t.db) }
+        init_events(t.db)?
+        // 400 reply updates in message/item pairs. A run change, a user row, a
+        // tool, a second reply and the final answer interrupt them.
+        run_sql(t,r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
+            event_type,occurred_at,actor_kind,payload_json,metadata_json,application_event_version)
+          WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<399),
+          e AS (SELECT x,CASE WHEN x=100 THEN 'run' WHEN x=150 THEN 'user' WHEN x=200 THEN 'tool' WHEN x>=398 THEN 'done' ELSE 'live' END AS kind,
+            CASE WHEN x<300 THEN 'a' ELSE 'b' END AS reply FROM n)
+          SELECT 'e'||x,'thread','chat',x,CASE WHEN kind='run' THEN 'run.updated' WHEN kind='user' THEN 'message.updated'
+              WHEN kind='tool' OR x%2=1 THEN 'turn-item.updated' ELSE 'message.updated' END,'now','server',
+            CASE kind WHEN 'run' THEN '{"id":"run","status":"running"}'
+              WHEN 'user' THEN '{"id":"ask","role":"user","createdBy":"user","text":"wait"}'
+              WHEN 'tool' THEN '{"id":"tool","type":"command_execution","runId":"run","status":"running"}'
+              ELSE json_object('id',CASE x%2 WHEN 0 THEN reply ELSE 'item-'||reply END,'nodeId','node-'||reply,'runId','run',
+                'role','assistant','type','assistant_message','messageId',reply,'text',printf('%0'||(1000+x)||'d',x),
+                'streaming',json(CASE kind WHEN 'done' THEN 'false' ELSE 'true' END),
+                'status',CASE kind WHEN 'done' THEN 'completed' ELSE 'running' END) END,'{}',2 FROM e ORDER BY x"#,[])?
+        let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"","",0)
+        c.subscription="1"
+        c.after=1
+        c.through=400
+        assert conversation_replay(t,"chat",mut c,400)?
+        let replay = socket_text(c.output)
+        assert scalar(t,"SELECT group_concat(value->>'sequence',',' ORDER BY key) FROM json_each(?,'$.values')",replay,"")?==
+            "99,100,101,149,150,151,199,200,201,299,300,301,397,398,399,400"
+        assert c.after==400 && c.through==-1 && c.awaiting && replay.ends_with(r#"{"kind":"synchronized"}]}"#)
+        // Folding the batch gives the same newest version of every entity as the full log.
+        assert scalar(t,r#"SELECT count(*) FROM (SELECT payload_json->>'id' id,max(sequence) newest FROM orchestration_events
+            WHERE sequence>1 GROUP BY event_type,1) log WHERE NOT EXISTS (SELECT 1 FROM json_each(?,'$.values')
+                WHERE value->>'sequence'=log.newest AND value->>'$.event.payload.id'=log.id)"#,replay,"")?=="0"
     }
 }
 
