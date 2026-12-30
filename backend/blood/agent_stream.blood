@@ -42,7 +42,7 @@ priv fn bounded_agent_page(tx: Tx, page: str) -> str needs { SQLite } fails { Db
 
 // A history base belongs to one connection. Only reuse an unchanged prefix
 // when the retained identities still occur in order in the replacement page.
-fn history_frame(tx: Tx, previous: str, sequence: u64, page: str) -> str needs { SQLite } fails { DbError } {
+fn history_frame(tx: Tx, previous: str, sequence: u64, page: str, append: bool = false) -> str needs { SQLite } fails { DbError } {
     let snapshot = "{\"v\":1,\"sequence\":$sequence,\"page\":$page}"
     if previous=="" { return snapshot }
     let patch = first(tx,r#"WITH
@@ -62,6 +62,25 @@ fn history_frame(tx: Tx, previous: str, sequence: u64, page: str) -> str needs {
           ELSE json_set(payload,'$.meta',json_remove(?2,'$.items')) END FROM delta"#,
         [previous.clone(),page.clone(),"$sequence"],"")?
     if patch=="reset" { return "{\"v\":1,\"sequence\":$sequence,\"page\":$page,\"reset\":true}" }
+    if append && patch!="" {
+        let grown = reply_append(tx,previous,patch)?
+        if grown!="" { return grown }
+    }
     if patch!="" && patch.len()+64<snapshot.len() { return patch }
     snapshot
+}
+
+// When the only change is a longer reply, send its new text, not the whole item.
+// Offsets are UTF-8 bytes. Any other difference keeps the ordinary patch.
+priv fn reply_append(tx: Tx, previous: str, patch: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH pair AS (SELECT ?1->'$.items[0]' n,value o FROM json_each(?2,'$.items')
+            WHERE key=(?1->>'drop')+(?1->>'keep') AND json_array_length(?1,'$.items')=1),
+        reply AS (SELECT n,CAST(n->>'text' AS BLOB) fresh,CAST(o->>'text' AS BLOB) prior FROM pair
+            WHERE n->>'type'='assistant_message' AND json_type(n,'$.text')='text' AND json_type(o,'$.text')='text'
+              AND json_type(n,'$.updatedAt')='text' AND json_type(o,'$.updatedAt')='text'
+              AND json_remove(n,'$.text','$.updatedAt')=json_remove(o,'$.text','$.updatedAt'))
+        SELECT json_set(json_remove(?1,'$.items'),'$.append',json_object('at',length(prior),
+            'text',CAST(substr(fresh,length(prior)+1) AS TEXT),'updatedAt',n->>'updatedAt'))
+        FROM reply WHERE length(prior)>0 AND length(fresh)>=length(prior)
+          AND substr(fresh,1,length(prior))=prior"#,[patch.clone(),previous.clone()],"")?
 }

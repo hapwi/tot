@@ -18,6 +18,8 @@ Clients opt in with `delta=1`. Existing subscribers continue to receive snapshot
 
 The host sends a snapshot after a correction, metadata change, completion or reconnect. The 900,000-byte limit also applies to the reconstructed snapshot, including JSON escaping. If a snapshot cannot be sent, the host discards that base and clients can still read durable history. Project and worker feeds keep their separate page limits and access checks.
 
+Desktop project and worker feeds also request `append=1` with `delta=1`. When the only item change is a longer assistant reply, the host sends its new text, timestamp and prior UTF-8 byte length instead of the whole item. Page metadata still travels with it. Edits, status changes, new rows, completion and reconnects use the usual patch or full page. A length or sequence mismatch reopens the feed for a full page. Hosts without `append` ignore it, and clients that do not request it receive unchanged frames.
+
 Desktop retains at most 64 live replies and 900,000 bytes of reply IDs and text per subscription. Live text only extends an existing, streaming assistant row. Find searches visible message text in the transcript. **Earlier** on desktop and **Search earlier messages** on iPhone read up to eight pages per request. The search stops at the nearest earlier match, the end, a stalled cursor or an error. A query change or Stop prevents further reads. The client uses existing history routes and keeps the query local.
 
 ## Measurements

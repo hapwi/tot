@@ -110,3 +110,52 @@ test "recent worker pages keep absolute positions across private and sparse tail
         assert sparse==small
     }
 }
+
+priv fn reply_row(text: str, stamp: str, extra: str) -> str {
+    "{\"type\":\"assistant_message\",\"itemId\":\"r\",\"position\":4,\"text\":$text,\"updatedAt\":\"$stamp\"$extra}"
+}
+
+priv fn reply_page(items: str, next: str) -> str { "{\"items\":[$items],\"nextPosition\":$next}" }
+
+test "opted in history sends only a growing reply's new text" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let ask = r#"{"type":"user_message","itemId":"ask","position":3,"text":"Go"}"#
+        let live = ",\"streaming\":true"
+        let before = reply_page("$ask,${reply_row("\"Café 👩\"","1",live)}","4")
+        let grown = reply_page("$ask,${reply_row("\"Café 👩\u{200d}💻\\n\\\"ok\\\"\"","2",live)}","4")
+        let frame = wh_json(history_frame(tx,before,6,grown,true)?)?
+        assert std.json.encode(frame) == std.json.encode(wh_json(
+            "{\"v\":1,\"sequence\":6,\"base\":5,\"drop\":0,\"keep\":1,\"append\":{\"at\":10,\"text\":\"\u{200d}💻\\n\\\"ok\\\"\",\"updatedAt\":\"2\"}}")?)
+        // Existing clients keep complete items.
+        let plain = history_frame(tx,before,6,grown)?
+        assert !plain.contains("\"append\"") && plain.contains("Café 👩\u{200d}💻")
+        assert history_frame(tx,"",1,grown,true)? == "{\"v\":1,\"sequence\":1,\"page\":$grown}"
+        // Page metadata and a sliding window still travel with the new text.
+        let meta = wh_json(history_frame(tx,before,6,reply_page(reply_row("\"Café 👩!\"","2",live),"5"),true)?)?
+        assert meta.get("drop")?.as_i64()==.Some(1) && meta.get("keep")?.as_i64()==.Some(0)
+        assert meta.get("meta")?.get("nextPosition")?.as_i64()==.Some(5) && attr(meta.get("append")?,"text")=="!"
+        for changed in [
+            reply_page("$ask,${reply_row("\"Cafe 👩 edited\"","2",live)}","4"),
+            reply_page("$ask,${reply_row("\"Café\"","2",live)}","4"),
+            reply_page("$ask,${reply_row("\"Café 👩!\"","2",",\"streaming\":false")}","4"),
+            reply_page("$ask,${reply_row("\"Café 👩!\"","2",",\"streaming\":true,\"photos\":[]")}","4"),
+            reply_page("$ask,${reply_row("null","2",live)}","4"),
+            reply_page("$ask,${reply_row("\"Café 👩!\"","2",live)},{\"type\":\"user_message\",\"itemId\":\"n\",\"position\":5,\"text\":\"Next\"}","5"),
+            reply_page("${ask.replace("Go","Went")},${reply_row("\"Café 👩!\"","2",live)}","4"),
+            reply_page(ask,"3")
+        ] {
+            assert !history_frame(tx,before,6,changed,true)?.contains("\"append\"")
+        }
+        assert history_frame(tx,before,6,reply_page(ask,"3"),true)?.contains("\"reset\":true")
+        let empty = reply_page("$ask,${reply_row("\"\"","1",live)}","4")
+        assert !history_frame(tx,empty,6,before,true)?.contains("\"append\"")
+        // Embedded NULs count as bytes, not as the end of the reply.
+        let nul = history_frame(tx,reply_page(reply_row("\"a\\u0000b\"","1",live),"4"),6,reply_page(reply_row("\"a\\u0000bc\"","2",live),"4"),true)?
+        let part = wh_json(nul)?.get("append")?
+        assert part.get("at")?.as_i64()==.Some(3) && attr(part,"text")=="c"
+    }
+}

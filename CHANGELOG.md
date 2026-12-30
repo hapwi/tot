@@ -90,6 +90,7 @@
 - Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.
 - Tot uses less CPU while idle. Phone alerts check new replies and worker results without scanning old conversations, and desktop update checks no longer refresh chat and projects.
 - Long replies start appearing right away and use fewer database writes as they stream. On iPhone, an open chat skips redundant updates and checks for changes to background work even when the main conversation is quiet.
+- Long project and worker replies keep up on slow desktop connections and use far less data while streaming. Update both the desktop app and the connected host.
 - When Codex starts a follow-up mid-answer, Tot keeps the unfinished text marked as interrupted and keeps late fragments out of the next reply.
 - Tot keeps listening for Claude’s answer after an empty background notification. Aborted replies, overloads and failed requests no longer count as successful work.
 - The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
