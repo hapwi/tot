@@ -133,3 +133,16 @@ test "detached paint falls under gravity and splashes on different window floors
         assert alpha_sum(pixels,96,floor.to_u64()-3,floor.to_u64()+1)>0
     }
 }
+
+test "chat marble clears the corners and lights the centre at desktop scale" {
+    let f = Frame { layer:0,width:112,height:112,scale:2.0,time:0.0,
+        spin:0.0,swirl:0.0,rise:0.0,floor:0.0,icon:0.0,chats:0.0,personas:0.0,projects:0.0 }
+    let palette = [0.12f32,0.08,0.20,0.48,0.33,0.78,0.94,0.71,1.0]
+    let pixels = Vec.filled<u8>(112*112*4,255)
+    assert chat_marble(f,palette,mut pixels)==1
+    let mid: u64 = (56*112+56)*4
+    assert pixels[3]==0 && pixels[mid+3]==255 && pixels[mid+2]>pixels[mid]
+    let before = pixels[mid+2]
+    f.swirl = 1.7
+    assert chat_marble(f,palette,mut pixels)==1 && pixels[mid+2]!=before
+}

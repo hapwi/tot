@@ -73,7 +73,7 @@ priv fn step_workers(host: Tx, work: str, env: str) -> str needs { SQLite } fail
 // user message off the activity feed. Fetch the exact text on demand.
 fn ordered_overview(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let plan = setting(host,"ordered-work","")?
-    if env=="" || plan=="" || plan=="null" { return "null" }
+    if env=="" || plan=="" || plan=="null" || scalar(host,"SELECT json_array_length(?,'$.items')",plan,"0")?=="0" { return "null" }
     let raw_session = chat_owner(host,tx)?
     if raw_session=="" { return "null" }
     let session = std.json.decode<std.json.Value>(raw_session)?
@@ -116,7 +116,8 @@ fn ordered_overview(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { 
             else { status="review" }
         } else if control!="" {
             status = if current=="completed" || current=="failed" { "incomplete" }
-                else if current=="interrupted" || current=="cancelled" { "stopped" } else { "running" }
+                else if current=="interrupted" || current=="cancelled" { "stopped" }
+                else if current=="unknown" { "held" } else { "running" }
         } else if next=="" || !prior_attempt_current(host,tx,session,raw)? { status="held" }
         if !changing && work=="" && (control=="" || current=="completed" || current=="failed") &&
            !marked(host,"task-closed:ordered:$id")? && !task_dismissed(host,"ordered:$id")? {
@@ -138,7 +139,7 @@ fn ordered_overview(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { 
     }
     let list = "[${std.text.join(items,",")}]"
     let revision = digest(first(host,"SELECT json_array(?,?,?,?)",[env.clone(),plan.clone(),list.clone(),user_cursor(host)?],"")?)
-    first(host,"SELECT json_object('revision',?1,'version',?2->>'version','items',json(?3))",[revision,plan,list],"null")?
+    first(host,"SELECT json_object('revision',?1,'version',?2->>'version','items',json(?3),'canArchive',json('true'))",[revision,plan,list],"null")?
 }
 
 priv fn human_reviewable(host: Tx, tx: Tx, session: std.json.Value, item: str) -> bool
@@ -188,6 +189,15 @@ fn ordered_signal(host: Tx, tx: Tx, env: str, action: str, id: str, revision: st
     let prior = setting(host,key,"")?
     if prior!="" { return http.Response.json(200,std.json.decode<std.json.Value>(prior)?) }
     let view = ordered_overview(host,tx,env)?
+    if action=="plan-archive" {
+        if id!="plan" || scalar(host,"SELECT ?->>'revision'",view,"")?!=revision ||
+           !retire_ordered_plan(host,tx,setting(host,"ordered-work","{}")?,true)? {
+            return denied(409,"The plan changed or work is still active. Refresh and try again when idle.")
+        }
+        let receipt = r#"{"kind":"plan-updated","id":"plan","action":"plan-archive"}"#
+        save_setting(host,key,receipt)?
+        return http.Response.json(200,std.json.decode<std.json.Value>(receipt)?)
+    }
     let pos = first(host,r#"SELECT i.key FROM json_each(?1,'$.items') i WHERE ?1->>'revision'=?2 AND i.value->>'id'=?3
         AND (?4='plan-inspect' OR ?4 IN (SELECT value FROM json_each(i.value,'$.actions')))"#,
         [view,revision.clone(),id.clone(),action.clone()],"")?

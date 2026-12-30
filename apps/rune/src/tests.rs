@@ -1143,6 +1143,39 @@ fn many_projects(n: usize) -> State {
 }
 
 #[test]
+fn sidebar_slides_chat_text_without_repeated_rewrapping() {
+    // A narrow column rewraps, a wide one only recenters.
+    for window_width in [1000., 1400.] {
+        let mut s = many_projects(1);
+        s.messages = numbered_replies(0, 2);
+        s.messages[0].text = "A long reply that wraps as the sidebar moves. ".repeat(8);
+        let mut rt = Runtime::new(s, view, (window_width, 760.), Env::new(true, 1.));
+        rt.poll = Some(|s, now, tx| s.rail_reveal.poll(s.rail_hidden, now, tx));
+        settle(&mut rt);
+        let reply = |rt: &Runtime<State>| find(rt, "entry/reply-0").unwrap();
+        for closing in [true, false] {
+            let [start, _, width, _] = reply(&rt);
+            press(&mut rt, "sidebar-toggle");
+            let frames: Vec<_> = (0..45).map(|_| {
+                rt.frame(1. / 60.);
+                let (rail, _) = rt.presented("rail-slide").unwrap();
+                let hidden = -rail[0] / rail[2];
+                (reply(&rt), if closing { hidden } else { 1. - hidden })
+            }).collect();
+            settle(&mut rt);
+            let [end, _, new_width, height] = reply(&rt);
+            assert_eq!(width != new_width, window_width == 1000.);
+            assert_ne!(start, end);
+            for ([x, _, w, h], progress) in frames {
+                assert_eq!([w, h], [new_width, height], "wrap once at the final width");
+                let expected = start + (end - start) * progress;
+                assert!((x - expected).abs() <= 2., "reply at {x}, expected {expected} at {progress}");
+            }
+        }
+    }
+}
+
+#[test]
 fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
     for reduced in [false, true] {
         let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));
@@ -2097,7 +2130,7 @@ fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
         settle(&mut rt);
         assert!(find(&rt, "entry/early-progress/earlier-request").is_some());
         assert!(find(&rt, "entry/early-reply/sender").is_none());
-        assert!(find(&rt, "entry/later-reply/sender").is_some());
+        assert!(find(&rt, "entry/later-reply/sender").is_none());
         assert!(find(&rt, "entry/later-reply/earlier-request").is_none());
         let y = |id: &str| find(&rt, &format!("entry/{id}")).unwrap()[1];
         assert!(y("later") < y("early-progress") && y("early-progress") < y("later-reply"));
@@ -5597,16 +5630,20 @@ fn unread_opening_waits_for_an_earlier_page_and_reveals_in_one_frame() {
     assert_eq!(rt.state.read_receipts["main"], "reply-10");
     release.send(()).unwrap();
     pump(&mut rt, "unread boundary page", |s| s.transcript_opening.is_none());
-    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, header_y, _, header_h] = find(&rt, "main-chat-profile").unwrap();
+    let top = header_y + header_h;
     let [_, line, ..] = find(&rt, "unread-divider").unwrap();
     let [_, first, ..] = find(&rt, "entry/reply-11").unwrap();
-    assert!((line - top - 16.).abs() < 2., "first visible frame landed at y={line}, viewport starts at {top}");
+    assert!((line - top - 16.).abs() < 2., "first visible frame landed at y={line}, profile ends at {top}");
     assert!(first > line && first - line < 50.);
     let separator = rt.elements().into_iter().find(|node| node.key.as_deref() == Some("unread-divider")).unwrap();
     assert_eq!((&*separator.role, separator.label.as_deref()), ("separator", Some("New messages")));
     assert_eq!(rt.state.read_receipts["main"], "reply-10");
 
-    rt.update(|s, _| s.older_messages[8].text = "An earlier card now takes up more room.\n\n".repeat(14));
+    // The rows just before the divider now extend behind the floating identity.
+    let [_, earlier_y, _, earlier_h] = find(&rt, "entry/reply-4").unwrap();
+    assert!(earlier_y + earlier_h <= find(&rt, "transcript").unwrap()[1]);
+    rt.update(|s, _| s.older_messages[4].text = "An earlier card now takes up more room.\n\n".repeat(14));
     settle(&mut rt);
     let after = find(&rt, "entry/reply-11").unwrap()[1];
     assert!((after - first).abs() <= 1., "growth above the viewport moved the first unread reply from {first} to {after}");
@@ -5683,7 +5720,8 @@ fn unread_opening_accepts_history_ahead_of_the_catalog() {
     let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
     rt.poll = Some(poll);
     settle(&mut rt);
-    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, header_y, _, header_h] = find(&rt, "main-chat-profile").unwrap();
+    let top = header_y + header_h;
     let [_, line, ..] = find(&rt, "unread-divider").unwrap();
     assert!((line - top - 16.).abs() < 2.);
     assert_eq!(rt.state.read_receipts["main"], "reply-10");

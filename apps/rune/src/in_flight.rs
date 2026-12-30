@@ -45,6 +45,7 @@ pub(crate) struct Attention {
     pub acting: Option<(String, String)>,
     pub step: Option<PlanDetail>,
     pub plan_expanded: bool,
+    pub show_saved_plan: bool,
     pub step_action: Option<(&'static str, String, String)>,
 }
 
@@ -57,7 +58,7 @@ impl Attention {
     pub fn plan(&self, catalog: &Catalog) -> Option<&WorkPlan> {
         let snapshot = self.snapshot.as_ref()?;
         self.scope.as_ref().filter(|scope| scope.matches_catalog(catalog) && scope.matches(snapshot))?;
-        snapshot.work_plan.as_ref()
+        snapshot.work_plan.as_ref().filter(|plan| self.show_saved_plan || plan.needs_attention())
     }
 
     pub fn items<'a>(&'a self, catalog: &'a Catalog) -> Option<&'a [UnfinishedWork]> {
@@ -76,6 +77,7 @@ impl State {
 }
 
 pub(crate) fn refresh_on_open(s: &mut State) {
+    s.attention.show_saved_plan = false;
     s.attention.step = None;
     s.attention.step_action = None;
     s.attention.confirm = None;
@@ -95,12 +97,14 @@ pub(crate) fn refresh(s: &mut State) {
 }
 
 fn refresh_due(s: &State, now: f64) -> bool {
-    if !s.flight_activity_shown() || s.attention.reading { return false; }
+    if s.attention.reading { return false; }
+    let active = s.attention.snapshot.as_ref().is_some_and(|snap| !snap.items.is_empty()
+        || snap.work_plan.as_ref().is_some_and(WorkPlan::needs_attention));
+    if !(s.flight_activity_shown() || (s.page == Page::Main && (active || s.attention.changed_while_reading))) { return false; }
     if s.attention.changed_while_reading { return true; }
     if now - s.attention.last_read < 5. { return false; }
     let quiet = s.attention.read_error.is_none()
-        && s.attention.snapshot.as_ref().is_some_and(|snap| snap.items.is_empty()
-            && snap.work_plan.as_ref().is_none_or(|p| !p.has_open_steps()))
+        && s.attention.snapshot.is_some() && !active
         && crate::quiet_with_live_feed(s);
     !quiet || now - s.attention.last_read >= crate::QUIET_FEED_READ_SECONDS
 }
@@ -134,8 +138,17 @@ pub(crate) fn manage(s: &mut State, action: &'static str, id: &str, revision: &s
     let Some(environment) = s.catalog.environment_id.clone() else { return; };
     if action.starts_with("plan-") {
         let Some(plan) = s.attention.plan(&s.catalog).filter(|p| p.revision == revision) else { return };
-        let Some(step) = plan.items.iter().find(|i| i.id == id) else { return };
         if !s.flight_activity_shown() || !s.attention.plan_expanded || !s.can_operate || !s.can_chat { return }
+        if action == "plan-archive" && id == "plan" {
+            if plan.can_archive && s.attention.step_action.as_ref().is_some_and(|(a, i, r)|
+                *a == action && i == id && r == revision) {
+                s.attention.step_action = None;
+                s.attention.step = None;
+                start_action(s, action, id, revision, environment);
+            }
+            return;
+        }
+        let Some(step) = plan.items.iter().find(|i| i.id == id) else { return };
         if action != "plan-inspect" && (!step.actions.iter().any(|a| a == action) ||
             !s.attention.step.as_ref().is_some_and(|d| d.id == id && d.revision == revision) ||
             !s.attention.step_action.as_ref().is_some_and(|(a, i, r)| *a == action && i == id && r == revision)) { return }
@@ -205,11 +218,14 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
             Ok(_) => {
                 s.attention.snapshot = None;
                 s.attention.read_error = Some("The workspace changed. Checking its attention items again.".into());
-                changed |= s.flight_activity_shown();
+                changed |= s.flight_activity_shown() || s.page == Page::Main;
             }
             Err(error) => {
                 let discarded = error.clear_snapshot && s.attention.snapshot.take().is_some();
-                if error.clear_snapshot { s.catalog.unfinished_work = None; }
+                if error.clear_snapshot {
+                    s.catalog.unfinished_work = None;
+                    changed |= s.page == Page::Main;
+                }
                 changed |= s.flight_activity_shown() && (discarded || s.attention.read_error.as_deref() != Some(&error.message));
                 s.attention.read_error = Some(error.message);
             }
@@ -274,6 +290,32 @@ fn open_retry_draft(s: &mut State, bot_id: String, draft: &str) {
 }
 
 #[test]
+fn historical_plan_does_not_keep_the_composer_active() {
+    let mut s = crate::tests::state("http://127.0.0.1:9", false);
+    s.page = Page::Main;
+    let scope = Scope::of(&s.catalog);
+    s.attention.snapshot = Some(serde_json::from_value(serde_json::json!({
+        "environmentId": s.catalog.environment_id, "projectIds": scope.projects, "items": [],
+        "workPlan": {"revision":"old","items":[
+            {"id":"first","title":"First","state":"review","actions":[],
+             "workers":[],"dependencies":[],"waitingFor":[],"attempt":1},
+            {"id":"next","title":"Next","state":"waiting","actions":["plan-pause","plan-cancel"],
+             "workers":[],"dependencies":["first"],"waitingFor":["first"],"attempt":1}
+        ]}
+    })).unwrap());
+    s.attention.scope = Some(scope);
+    assert!(s.attention.plan(&s.catalog).is_none());
+    assert!(!refresh_due(&s, 5.));
+    s.attention.show_saved_plan = true;
+    assert!(s.attention.plan(&s.catalog).is_some());
+    s.attention.show_saved_plan = false;
+    let plan = s.attention.snapshot.as_mut().unwrap().work_plan.as_mut().unwrap();
+    plan.items[0].actions.push("plan-accept".into());
+    assert!(s.attention.plan(&s.catalog).is_some());
+    assert!(refresh_due(&s, 5.));
+}
+
+#[test]
 fn work_plan_scopes_rendered_steps_and_requires_a_current_confirmation() {
     use crate::tests::{find, press, settle, state};
     use rune::{Env, Runtime};
@@ -288,7 +330,7 @@ fn work_plan_scopes_rendered_steps_and_requires_a_current_confirmation() {
         s.attention.snapshot = Some(serde_json::from_value(serde_json::json!({
             "environmentId": "home", "projectIds": scope.projects,
             "items": [{"id":"ordered:check","title":"Check","status":"On hold","reason":"Pending"}],
-            "workPlan": {"revision":"current","version":2,"items":[
+            "workPlan": {"revision":"current","canArchive":true,"version":2,"items":[
                 {"id":"check","title":"Check","state":"paused","actions":["plan-resume","plan-cancel"],
                  "workers":[{"threadId":"inspect","projectId":"repo","status":"completed","verdict":"verified"}],
                  "dependencies":[],"waitingFor":[],"attempt":2},
@@ -303,6 +345,17 @@ fn work_plan_scopes_rendered_steps_and_requires_a_current_confirmation() {
         assert!(find(&rt, "unfinished/ordered:check").is_none());
         press(&mut rt, "work-plan-toggle");
         assert!(find(&rt, "plan/worker/check/inspect").is_some());
+        manage(&mut rt.state, "plan-archive", "plan", "current");
+        assert!(rt.state.attention.acting.is_none());
+        press(&mut rt, "plan/archive");
+        settle(&mut rt);
+        assert!(find(&rt, "plan/archive-confirm").is_some());
+        manage(&mut rt.state, "plan-archive", "plan", "expired");
+        assert!(rt.state.attention.acting.is_none());
+        press(&mut rt, "plan/archive-back");
+        settle(&mut rt);
+        assert!(rt.state.attention.step_action.is_none());
+        assert!(find(&rt, "plan/archive-confirm").is_none());
         assert!(find(&rt, "plan/plan-resume/check").is_none());
         let receipt: AttentionReceipt = serde_json::from_str(r#"{"kind":"plan-detail","id":"check",
             "revision":"current","request":"Check this","criteria":"Verify this","projects":["Demo"]}"#).unwrap();

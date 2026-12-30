@@ -119,3 +119,140 @@ test "ordered cancellation holds dependent execution but releases independent wo
         assert scalar(host,"SELECT ?->>'$.items[2].delivery.phase'",saved,"")?=="accepted"
     }
 }
+
+test "ordered replacement frees cancelled slots without losing pending steps or delivery" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Keep B"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let raw = r#"{"version":0,"evidence":"Keep B","items":[
+            {"id":"a","title":"A","request":"A","finishCriteria":"Checked","gate":"cancelled","completion":"outcome"},
+            {"id":"b","title":"B","request":"B","finishCriteria":"Checked","gate":"continue","completion":"outcome"}]}"#
+        assert order_request(host,"origin-0001",words,std.json.decode<std.json.Value>(raw)?)?!=""
+        let plan = setting(host,"ordered-work","")?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[1].delivery',json_object('phase','accepted'))",plan,"")?)?
+        let bad = scalar(host,"SELECT json_remove(json_set(?,'$.version',1),'$.items[1]')",raw,"")?
+        assert order_request(host,"next",words,std.json.decode<std.json.Value>(bad)?,.Some(tx.clone()))?==""
+        let good = scalar(host,"SELECT json_remove(json_set(?,'$.version',1),'$.items[0]')",raw,"")?
+        let before = setting(host,"ordered-work","")?
+        let linked = scalar(host,r#"SELECT json_set(?,'$.items[0].dependsOn',json_array(),
+            '$.items[1].dependsOn',json_array('a'),'$.items[1].delivery.controlWorkId','missing')"#,before,"")?
+        save_setting(host,"ordered-work",linked)?
+        let detached = scalar(host,"SELECT json_set(?,'$.items[0].dependsOn',json_array())",good,"")?
+        assert order_request(host,"next",words,std.json.decode<std.json.Value>(detached)?,.Some(tx.clone()))?==""
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[1].delivery.controlWorkId','missing')",before,"")?)?
+        assert scalar(host,"SELECT ?->>'$.items[1].state'",ordered_overview(host,tx,"env")?,"")?=="held"
+        assert order_request(host,"next",words,std.json.decode<std.json.Value>(good)?,.Some(tx))?!=""
+        assert scalar(host,"SELECT ?->>'$.items[0].delivery.phase'",setting(host,"ordered-work","")?,"")?=="accepted"
+        let archived = order_request(host,"read",words,std.json.decode<std.json.Value>(r#"{"workId":"ordered:a"}"#)?)?
+        assert scalar(host,"SELECT ?->>'$.items[0].gate'",archived,"")?=="cancelled"
+    }
+}
+
+test "idle plan cleanup drains a full plan and retains live dependency chains" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Check first"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let raw = first(host,r#"WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<32)
+            SELECT json_object('version',0,'evidence','Check first','items',json_group_array(json_object(
+            'id','s'||n,'title','Check','request','Check first','finishCriteria','Checked','completion','outcome',
+            'gate',CASE n WHEN 1 THEN 'continue' WHEN 3 THEN 'deferred' ELSE 'cancelled' END,
+            'dependsOn',json(CASE n WHEN 2 THEN '["s1"]' WHEN 3 THEN '["s2"]' ELSE '[]' END)) ORDER BY n)) FROM ids"#,[],"")?
+        assert order_request(host,"origin-0001",words,std.json.decode<std.json.Value>(raw)?)?!=""
+        let _ = update_task_activity(host,"origin-0001","run-origin-0001",std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:s1","action":"done","requestId":"done-1","revision":0,"evidence":"Check first","reason":"Checked"}"#)?)?
+        // An active turn prevents version changes while a control can still be answered.
+        let before = setting(host,"ordered-work","")?
+        let thread = attr(session,"threadId")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE thread_id=?",[thread.clone()])?
+        assert !reconcile_ordered_plan(host,tx)?
+        assert setting(host,"ordered-work","")?==before && !marked(host,"ordered-archive:s32")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE thread_id=?",[thread])?
+        assert reconcile_ordered_plan(host,tx)?
+        let saved = setting(host,"ordered-work","")?
+        assert scalar(host,"SELECT json_array_length(?,'$.items')",saved,"")?=="3"
+        assert scalar(host,"SELECT ?->>'$.items[2].gate'",saved,"")?=="deferred"
+        assert !reconcile_ordered_plan(host,tx)?
+        assert marked(host,"ordered-archive:s32")? && !marked(host,"ordered-archive:s2")?
+        assert ordered_candidate(host,tx,std.json.decode<std.json.Value>(chat_owner(host,tx)?)?)?==""
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[2].gate','cancelled')",saved,"")?)?
+        assert reconcile_ordered_plan(host,tx)?
+        assert ordered_overview(host,tx,"env")?=="null"
+        assert scalar(host,"SELECT ?->>'version'",setting(host,"ordered-work","")?,"")?=="3"
+        assert !reconcile_ordered_plan(host,tx)?
+        assert marked(host,"ordered-archive:s1")?
+    }
+}
+
+test "retired plans preserve task receipts and cancelled worker holds" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let words = "Review the release"
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001",words,"completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"Review the release","items":[
+            {"id":"old","title":"Old","request":"Review","finishCriteria":"Checked","gate":"continue","completion":"outcome"},
+            {"id":"stop","title":"Stop","request":"Check","finishCriteria":"Checked","gate":"cancelled","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001",words,args)?!=""
+        for id in ["a","b"] {
+            run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES(?,'p','c','Review','','completed','now','now')",[id.clone()])?
+        }
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.items[0].workId','a','$.items[1].workId','b') WHERE key='ordered-work'",[])?
+        save_setting(host,"task-lifecycle:a",r#"{"status":"superseded"}"#)?
+        let scope = task_scope(host,"a")?
+        save_setting(host,"task-dismissal:a",scalar(host,"SELECT json_object('scopeBasis',?)",scope,"")?)?
+        assert held(host,"b")? && task_dismissed(host,"a")?
+        assert reconcile_ordered_plan(host,tx)?
+        assert ordered_overview(host,tx,"env")?=="null"
+        assert held(host,"b")? && task_dismissed(host,"a")?
+        assert !reconcile_ordered_plan(host,tx)?
+    }
+}
+
+test "manual plan archive requires a current revision and is idempotent" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001","Review","completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"Review","items":[
+            {"id":"later","title":"Later","request":"Review","finishCriteria":"Checked","gate":"deferred","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001","Review",args)?!=""
+        assert !reconcile_ordered_plan(host,tx)?
+        let revision = scalar(host,"SELECT ?->>'revision'",ordered_overview(host,tx,"env")?,"")?
+        assert ordered_signal(host,tx,"env","plan-archive","plan","old")?.status==409
+        assert ordered_signal(host,tx,"env","plan-archive","plan",revision)?.status==200
+        assert ordered_signal(host,tx,"env","plan-archive","plan",revision)?.status==200
+        assert marked(host,"ordered-archive:later")? && ordered_overview(host,tx,"env")?=="null"
+    }
+}

@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["chromium"]
+default = ["chromium", "blood-orb"]
 blood-orb = []
 bundled-desktop = []
 chromium = ["dep:browser-pane", "dep:browser-extensions", "dep:rustls", "dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]

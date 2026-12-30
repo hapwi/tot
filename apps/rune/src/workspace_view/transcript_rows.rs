@@ -202,27 +202,19 @@ impl Style {
                 let content = result_cards::markdown(shown, prose, &c, s, result_cards::ReplyKeys {
                     entry: &entry, palette, verified_merges, live_prs, participants,
                 }, message, streaming);
-                if main_assistant && !same_speaker_group {
-                    let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
-                    if let Some(id) = sender_id {
-                        let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
-                            id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
-                        });
-                        let role = if to.project { "Project" } else { "Persona" };
-                        heading = heading.role("group").label(format!("Message from {} · {role}", to.name))
-                            .child(label("Message from", META, c.muted))
-                            .child(recipient_mark(s, &to, 17., &c).key(format!("{entry}/avatar")))
-                            .child(label(speaker, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
-                        if let Some(page) = bot_page(s, id) {
-                            heading = heading.role("button").focusable(true).press_on_return()
-                                .cursor(Cursor::Pointer).on_press(move |s: &mut State| s.open(page.clone()));
-                        }
-                    } else {
-                        heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
-                    }
-                    if earlier_request {
-                        heading = heading.child(label("Earlier request", META, c.secondary)
-                            .key(format!("{entry}/earlier-request")).max_lines(1));
+                if main_assistant && !same_speaker_group && let Some(id) = sender_id {
+                    let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
+                        id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
+                    });
+                    let role = if to.project { "Project" } else { "Persona" };
+                    let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.)
+                        .role("group").label(format!("Message from {} · {role}", to.name))
+                        .child(label("Message from", META, c.muted))
+                        .child(recipient_mark(s, &to, 17., &c).key(format!("{entry}/avatar")))
+                        .child(label(speaker, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
+                    if let Some(page) = bot_page(s, id) {
+                        heading = heading.role("button").focusable(true).press_on_return()
+                            .cursor(Cursor::Pointer).on_press(move |s: &mut State| s.open(page.clone()));
                     }
                     item = item.child(heading);
                 } else if !handoff {

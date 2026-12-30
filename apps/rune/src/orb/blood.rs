@@ -1,4 +1,4 @@
-//! The Tot Dev renderer. Blood paints the liquid, Rune owns the
+//! Desktop orb renderers. Blood paints the liquid, Rune owns the
 //! textures, layout, input and animation clock. No per-frame IPC or files.
 use super::{MarbleMotion, OrbController};
 use rune::{Cx, El, Pixels, SurfaceFit, el};
@@ -24,6 +24,7 @@ struct Frame {
 }
 
 unsafe extern "C" {
+    fn tot_marble(frame: &Frame, palette: *const f32, palette_len: usize, rgba: *mut u8, rgba_len: usize) -> u32;
     fn tot_paint(
         frame: &Frame,
         depth: *mut f32,
@@ -31,6 +32,29 @@ unsafe extern "C" {
         rgba: *mut u8,
         rgba_len: usize,
     ) -> u32;
+}
+
+pub(super) fn marble(motion: &MarbleMotion, size: u32, pixels: &mut [u8]) -> bool {
+    let frame = Frame {
+        width: size, height: size, spin: motion.spin as f32,
+        swirl: motion.swirl as f32, rise: motion.rise as f32,
+        ..Frame::default()
+    };
+    let palette = |mood: super::OrbMood| {
+        let look = mood.look();
+        [look.glass, look.mist, look.accent]
+    };
+    let mut colors = palette(motion.mood);
+    for front in &motion.fronts {
+        let p = front.progress as f32;
+        let blend = p * p * (3. - 2. * p);
+        for (current, next) in colors.as_flattened_mut().iter_mut().zip(palette(front.mood).as_flattened()) {
+            *current += (*next - *current) * blend;
+        }
+    }
+    let colors = colors.as_flattened();
+    // SAFETY: Frame is repr(C), both slices live through the call and only pixels is writable.
+    unsafe { tot_marble(&frame, colors.as_ptr(), colors.len(), pixels.as_mut_ptr(), pixels.len()) == 1 }
 }
 
 impl Frame {
@@ -159,6 +183,15 @@ impl Frame {
 }
 
 impl OrbController {
+    pub(crate) fn blood_mode(&self) -> bool {
+        self.blood.is_some()
+    }
+
+    pub(crate) fn toggle_blood_mode(&mut self) {
+        self.blood = self.blood.is_none().then(BloodOrb::default);
+        self.paint(self.effective_mood);
+    }
+
     pub(crate) fn sidebar_paint(
         &self,
         cx: &Cx<crate::State>,

@@ -1,0 +1,116 @@
+namespace tot
+
+// Use the same verified state as the inspector. Walk backwards from every
+// unfinished step, including implicit sequential prerequisites. A cancelled
+// prerequisite is still a gate, never evidence that its dependent may run.
+priv fn archivable_steps(host: Tx, tx: Tx, plan: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let view = ordered_overview(host,tx,connected_environment(host)?)?
+    if view=="null" { return "[]" }
+    let protected = "[]"
+    let rows = statement(host,r#"SELECT value->>'id',value->>'workId',value->>'gate'
+        FROM json_each(?,'$.items') WHERE coalesce(value->>'workId','')!=''"#,[plan.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let work = column(rows,1)?
+        let root = owner_id(host,work)?
+        // Recovery consults bound gates. Receipts also include the original
+        // plan step in their scope, so removing it could reopen accepted work.
+        if column(rows,2)?!="continue" || task_accepted(host,root)? || task_dismissed(host,root)? {
+            protected = first(host,"SELECT json_insert(?,'$[#]',?)",[protected,column(rows,0)?],"")?
+        }
+    }
+    first(host,r#"WITH RECURSIVE steps AS (
+        SELECT value->>'id' id,value->>'state' state,value->'dependencies' deps FROM json_each(?1,'$.items')
+    ), keep(id) AS (
+        SELECT id FROM steps WHERE state NOT IN ('done','cancelled') OR id IN (SELECT value FROM json_each(?2))
+        UNION
+        SELECT d.value FROM keep k JOIN steps s ON s.id=k.id JOIN json_each(s.deps) d
+    )
+    SELECT json_group_array(id) FROM steps WHERE state IN ('done','cancelled') AND id NOT IN (SELECT id FROM keep)"#,
+        [view,protected],"[]")?
+}
+
+priv fn archive_steps(host: Tx, plan: str, removed: str) needs { SQLite } fails { DbError } {
+    run_sql(host,r#"INSERT INTO settings(key,value)
+        SELECT 'ordered-archive:'||(value->>'id'),json_object('version',?2->>'version','items',json_array(json(value)),
+            'archived',json('true'),'source',?2->'source') FROM json_each(?1)"#,[removed.clone(),plan.clone()])?
+}
+
+// Run under the host write lock. Never change the plan version under a live
+// control turn, or reconstruct surviving entries from their presentation.
+fn reconcile_ordered_plan(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let plan = setting(host,"ordered-work","")?
+    if plan=="" || scalar(host,"SELECT 1 WHERE json_array_length(?1,'$.items')>0 AND ?1->>'version'<9007199254740990",plan,"")?!="1" { return false }
+    let raw = chat_owner(host,tx)?
+    if raw=="" || !chat_quiescent(tx,std.json.decode<std.json.Value>(raw)?)? { return false }
+    if retire_ordered_plan(host,tx,plan,false)? { return true }
+    let ids = archivable_steps(host,tx,plan)?
+    if ids=="[]" { return false }
+    let removed = first(host,r#"SELECT json_group_array(json(value)) FROM json_each(?1,'$.items')
+        WHERE value->>'id' IN (SELECT value FROM json_each(?2))"#,[plan.clone(),ids.clone()],"[]")?
+    let next = first(host,r#"SELECT json_set(?1,'$.version',(?1->>'version')+1,'$.items',
+        json_group_array(json(value) ORDER BY key)) FROM json_each(?1,'$.items')
+        WHERE value->>'id' NOT IN (SELECT value FROM json_each(?2))"#,[plan.clone(),ids],"")?
+    archive_steps(host,plan,removed)?
+    save_setting(host,"ordered-work",next)?
+    true
+}
+
+// Older sequential plans can show "waiting" forever after an earlier task
+// was superseded. Retire the whole sequence only when each owner has a
+// terminal lifecycle. Never release a dependent on a superseded result.
+priv fn retire_ordered_plan(host: Tx, tx: Tx, plan: str, manual: bool) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = chat_owner(host,tx)?
+    if raw=="" { return false }
+    let session = std.json.decode<std.json.Value>(raw)?
+    if !chat_quiescent(tx,session)? || !ordered_source_valid(host,tx,session,plan)? ||
+       attr(session,"environmentId")!=connected_environment(host)? { return false }
+    let items = scalar(host,"SELECT ?->'items'",plan,"[]")?
+    if items=="[]" { return false }
+    let owners: Vec<str> = []
+    let rows = statement(host,r#"SELECT value->>'gate',coalesce(value->>'workId',''),value->>'completion',
+        coalesce(value->>'$.delivery.controlWorkId','') FROM json_each(?) ORDER BY key"#,[items.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let gate = column(rows,0)?
+        let work = column(rows,1)?
+        let control = column(rows,3)?
+        if control!="" {
+            let state = control_run_status(tx,session,control)?
+            if state!="completed" && state!="failed" && state!="cancelled" && state!="interrupted" && state!="unknown" { return false }
+        }
+        if work=="" {
+            if !manual && gate!="cancelled" { return false }
+            continue
+        }
+        let root = owner_id(host,work)?
+        if task_live(host,root)? || first(host,r#"SELECT 1 FROM work WHERE id=?1 AND status IN
+            ('completed','cancelled','interrupted','failed','rolled_back')"#,[work.clone()],"")?!="1" { return false }
+        if !manual && gate!="cancelled" {
+            if gate!="continue" { return false }
+            let status = scalar(host,"SELECT value->>'status' FROM settings WHERE key=?","task-lifecycle:$root","")?
+            if status!="superseded" && status!="shipped" && !(status=="done" && column(rows,2)?=="outcome") { return false }
+        }
+        if !owners.contains(root) { owners.push(root.clone()) }
+    }
+    // Keep the original task scope and cancellation gates available to
+    // receipt validation and recovery, outside the dispatchable plan.
+    for root in owners {
+        let history = setting(host,"ordered-history:$root","[]")?
+        let entries = first(host,"$TASK_CANDIDATES$TASK_WORK SELECT json_group_array(json(value) ORDER BY key) FROM json_each(?2) WHERE value->>'workId' IN (SELECT id FROM owned)",
+            [root.clone(),items.clone()],"[]")?
+        let combined = first(host,r#"SELECT json_group_array(json(value)) FROM
+            (SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))"#,[history,entries],"[]")?
+        save_setting(host,"ordered-history:$root",combined)?
+    }
+    archive_steps(host,plan,items)?
+    save_setting(host,"ordered-work",scalar(host,"SELECT json_object('version',(?1->>'version')+1,'items',json_array())",plan,"")?)?
+    true
+}
+
+fn archived_gate(host: Tx, root: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT 1 FROM settings s,json_each(s.value) i WHERE s.key=?
+        AND i.value->>'gate'!='continue' LIMIT 1"#,"ordered-history:$root","")?=="1"
+}
