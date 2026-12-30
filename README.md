@@ -16,23 +16,23 @@
 
 <p align="center">Apple silicon · Linux x64 · Open source</p>
 
-![Tot coordinating read-only link sharing in Field Notes and the matching update in Guidebook](docs/images/tot-conversation.png)
+![Tot showing the webhook retry fix alongside the conversation and test results](docs/images/tot-conversation.png)
 
-## One feature, two repositories
+## One bug, three repositories
 
-> Add shareable links to Field Notes and update the user guide in Guidebook. Keep the changes local until I’ve tried them.
+> Customers are getting two receipts when a webhook times out. Can you reproduce it?
 
-Tot starts work on the app and the guide in parallel. Each agent follows its project’s instructions and works in a separate Git worktree, leaving your current edits in place.
+The first delivery succeeds, but the response arrives too late. The API retries with a new event ID. To the SDK, that looks like a second purchase.
 
-> Actually, make the links read-only.
+> Fix the API, cover it in the SDK and show retries in the dashboard. Keep the changes local.
 
-Say it once. Tot passes the change to both agents so the guide matches what the app does. You can keep chatting while they work or open **In flight** to see what’s happening in each repository.
+Tot coordinates the fix across three repositories. Codex updates the retry logic in **relay-api** and adds a regression test in **relay-sdk**. Claude Code groups attempts by event in **console-web**. Open **In flight** to follow each agent while you keep working in the same chat.
 
-![In flight shows Codex working on Field Notes and Claude Code updating Guidebook](docs/images/tot-threads.png)
+![In flight shows the API fix, dashboard update and SDK regression test running in parallel](docs/images/tot-threads.png)
 
-## Review both changes in one place
+## Two attempts. One receipt.
 
-Inspect the diffs, try the feature in the built-in browser and ask for another pass right beside the conversation. Tot reports which checks ran and what still needs your attention. When you’re ready, ask it to open a pull request in each repository.
+Ask Tot to replay the timeout. Inspect the diff beside the conversation, check the dashboard in the built-in browser and see which tests passed. When you’re satisfied, ask Tot to open the three pull requests.
 
 Your projects and conversation history stay on your computer. You choose the model and can switch providers without starting a new chat. Your chosen provider processes the prompts and context you send it.
 
@@ -50,4 +50,4 @@ Your projects and conversation history stay on your computer. You choose the mod
 
 ## License
 
-Tot’s code is [MIT licensed](LICENSE). Third-party code and assets retain their own terms, including the [portions adapted from T3 Code](vendor/t3/LICENSE), [Hapstack](vendor/hapstack/LICENSE) and [Linux media components](docs/linux-browser-media.md#distribution). The [screenshots](docs/images/README.md) use fictional projects.
+Tot’s code is [MIT licensed](LICENSE). Third-party code and assets retain their own terms, including the [portions adapted from T3 Code](vendor/t3/LICENSE), [Hapstack](vendor/hapstack/LICENSE) and [Linux media components](docs/linux-browser-media.md#distribution).
