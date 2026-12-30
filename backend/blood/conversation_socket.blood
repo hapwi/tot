@@ -1,10 +1,14 @@
 namespace tot
 
+// The last text sent for one live entity on this subscription.
+struct SentReply { id: str = "", text: str = "" }
+
 struct ConversationSocket {
     id: http.ConnId, binding: str, endpoint: str, fd: i32, input: std.bytes.Bytes, output: std.bytes.Bytes,
     sent: u64, after: i64, through: i64, subscription: str, awaiting: bool, revision: str, checked: u64, received: u64,
     limits_id: str, limits_revision: str, limits_wait: bool,
-    fragments: std.bytes.Bytes, continuing: bool, at_tail: Option<ViewVersion> = .None
+    fragments: std.bytes.Bytes, continuing: bool, at_tail: Option<ViewVersion> = .None,
+    appends: bool = false, sent_message: SentReply = SentReply {}, sent_item: SentReply = SentReply {}
 }
 
 fn conversation_key(req: http.Request) -> str {
@@ -91,6 +95,9 @@ priv fn conversation_rpc(host: Tx, tx: Tx, mut client: ConversationSocket, insta
             client.at_tail=.None
             client.after=member(cmd,"afterSequence").as_i64() ?? -1i64
             client.through=-1
+            client.appends=member(cmd,"acceptTextAppends").as_bool()==.Some(true)
+            client.sent_message=SentReply {}
+            client.sent_item=SentReply {}
             return true
         }
         if tag=="orchestration.dispatchCommand" {
@@ -193,6 +200,8 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
     }
     conversation_text(mut c,"{\"_tag\":\"Chunk\",\"requestId\":${c.subscription},\"values\":[$snapshot,{\"kind\":\"synchronized\"}]}")
     c.awaiting=true
+    c.sent_message=SentReply {}
+    c.sent_item=SentReply {}
     c.after=tail
     c.through=-1
     c.at_tail=version
