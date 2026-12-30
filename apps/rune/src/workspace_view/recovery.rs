@@ -16,6 +16,8 @@ pub(crate) struct Recovery {
     title: &'static str,
     request: Value,
     result: Value,
+    selected: Value,
+    details: bool,
     error: Option<String>,
     job: Latest<Result<Outcome, String>>,
 }
@@ -84,6 +86,7 @@ fn discard(host: &crate::host::Host, files: Vec<Attachment>) {
 fn submit(s: &mut State, body: Value) {
     if !s.can_chat || !s.recovery.open || s.recovery.job.is_pending() { return }
     s.recovery.error = None;
+    s.recovery.details = false;
     s.recovery.request = body.clone();
     let client = s.work_area_state.client().clone();
     s.recovery.job.request(body, move |request| {
@@ -99,12 +102,12 @@ pub(super) fn trigger(s: &State, c: &Colors) -> Option<El> {
         _ => return None,
     };
     let request = json!({"threadId":thread,"action":"list"});
-    Some(row().key("run-checkpoints").role("button").label("Code checkpoints").help("Code checkpoints")
+    Some(row().key("run-checkpoints").role("button").label("Code history").help("Code history")
         .no_window_drag().focusable(true).press_on_return().cursor(rune::Cursor::Pointer)
         .w(30.).h(28.).center().radius(7.).hover_fill(c.hover).focus_fill(c.hover)
         .child(super::glyph(&crate::hugeicons::CALENDAR_CLOCK, 16., c.secondary))
         .on_press(move |s: &mut State| {
-            if begin(s, "Code checkpoints") { submit(s, request.clone()); }
+            if begin(s, "Code history") { submit(s, request.clone()); }
         }))
 }
 
@@ -141,6 +144,20 @@ pub(crate) fn poll(s: &mut State) -> bool {
     true
 }
 
+fn request_title(run: &Value) -> String {
+    let text = run["preview"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() { return format!("Request {}", run["number"]); }
+    if text.chars().count() > 120 { format!("{}…", text.chars().take(120).collect::<String>()) } else { text }
+}
+
+fn changes(count: u64) -> String {
+    match count {
+        0 => "No file changes".into(),
+        1 => "1 file changed".into(),
+        _ => format!("{count} files changed"),
+    }
+}
+
 pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let b = &s.recovery;
     let header = row().w_full().items_center()
@@ -148,6 +165,11 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
         .child(action("recovery-close", "Done", c).on_press(close));
     let mut body = col().w_full().gap(8.).min_h(0.).shrink().scroll(ScrollSpec { stick_bottom: false });
     let description = |text: &str| label(text, META, c.secondary).wrap_anywhere().w_full();
+    if !b.job.is_pending() && (b.request["runId"].is_string() || b.request["beforeRunId"].is_string()) {
+        let request = json!({"threadId":b.request["threadId"],"action":"list"});
+        body = body.child(action("checkpoints-recent", "Back to recent requests", c)
+            .on_press(move |s: &mut State| submit(s, request.clone())));
+    }
     if b.job.is_pending() {
         body = body.child(description("Working…"));
     } else if let Some(error) = &b.error {
@@ -160,54 +182,80 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
         match b.request["action"].as_str() {
             Some("list") => {
                 let runs = b.result["runs"].as_array().map_or(&[][..], Vec::as_slice);
-                if runs.is_empty() { body = body.child(description("No more saved runs in this conversation.")); }
+                body = body.child(description("Tot saves project files before and after each request. Choose a request to see what changed or make a separate copy."));
+                if runs.is_empty() {
+                    body = body.child(description(if b.request["beforeRunId"].is_string() { "No older versions." } else { "No saved versions yet." }));
+                }
+                let now = crate::work_area_project::models::now_secs();
                 for run in runs {
                     let Some(id) = run["runId"].as_str() else { continue };
-                    let title = format!("Run {} · {} · {} files", run["number"], run["status"].as_str().unwrap_or_default(), run["changedFiles"]);
+                    let title = request_title(run);
+                    let at = crate::work_area_project::models::relative_time(run["capturedAt"].as_str().unwrap_or_default(), now);
+                    let summary = format!("{} · {} · {}", changes(run["changedFiles"].as_u64().unwrap_or(0)), run["status"].as_str().unwrap_or_default(), at);
                     let request = json!({"threadId":b.request["threadId"],"action":"snapshots","runId":id});
-                    body = body.child(action(&format!("checkpoint-{id}"), &title, c)
-                        .on_press(move |s: &mut State| submit(s, request.clone())))
-                        .child(description(run["capturedAt"].as_str().unwrap_or_default()));
+                    let selected = run.clone();
+                    body = body.child(col().key(format!("checkpoint-{id}")).w_full().gap(4.).px(10.).py(9.)
+                        .radius(8.).fill(c.panel).hover_fill(c.hover).focus_fill(c.hover)
+                        .role("button").label(format!("{title} {summary}")).focusable(true).press_on_return().cursor(rune::Cursor::Pointer)
+                        .child(label(&title, META, c.text).wrap_anywhere().w_full())
+                        .child(description(&summary))
+                        .on_press(move |s: &mut State| {
+                            s.recovery.selected = selected.clone();
+                            submit(s, request.clone());
+                        }));
                 }
                 if runs.len() == 30 {
                     let request = json!({"threadId":b.request["threadId"],"action":"list","beforeRunId":runs[29]["runId"]});
-                    body = body.child(action("checkpoints-older", "Older runs", c)
+                    body = body.child(action("checkpoints-older", "Older requests", c)
                         .on_press(move |s: &mut State| submit(s, request.clone())));
                 }
             }
             Some("snapshots") => {
-                body = body.child(description("Create a separate Git worktree. Your current checkout stays in place. Snapshots can include uncommitted files."));
-                for (key, name) in [("before", "Before this turn"), ("after", "After this turn")] {
-                    let snapshot = &b.result[key];
-                    let Some(commit) = snapshot["commit"].as_str() else { continue };
-                    let title = format!("{name} · {}", commit.chars().take(10).collect::<String>());
+                body = body.child(label(&request_title(&b.selected), META, c.text).wrap_anywhere().w_full())
+                    .child(description("Make a copy in a separate folder on the host computer. Your current files stay untouched. Databases and online services aren’t included."));
+                for (key, name) in [("before", "Copy code from before this request"), ("after", "Copy code from after this request")] {
+                    let Some(commit) = b.result[key]["commit"].as_str() else { continue };
                     let mut request = b.request.clone();
                     request["action"] = json!("restore");
                     request["snapshot"] = json!(key);
                     request["expectedCommit"] = json!(commit);
-                    body = body.child(action(&format!("restore-{key}"), &title, c)
+                    body = body.child(action(&format!("restore-{key}"), name, c).fill(c.active).press_on_return()
                         .on_press(move |s: &mut State| submit(s, request.clone())));
                 }
-                if let Some(count) = b.result["after"]["changedFiles"].as_u64() {
-                    body = body.child(description(&format!("Files changed during this turn · {count}")));
+                body = body.child(action("history-details", if b.details { "Hide Git details" } else { "Show Git details" }, c)
+                    .on_press(|s: &mut State| s.recovery.details = !s.recovery.details));
+                if b.details {
+                    body = body.child(description("Each copy uses a separate Git worktree and may include uncommitted changes."));
+                    for key in ["before", "after"] {
+                        if let Some(commit) = b.result[key]["commit"].as_str() {
+                            body = body.child(description(&format!("{key} · {commit}")));
+                        }
+                    }
+                }
+                let snapshot = if b.result["after"].is_object() { &b.result["after"] } else { &b.result["before"] };
+                if let Some(count) = snapshot["changedFiles"].as_u64() {
+                    body = body.child(label(&changes(count), META, c.text));
+                    if let Some(paths) = snapshot["paths"].as_array() {
+                        for path in paths.iter().filter_map(Value::as_str) {
+                            body = body.child(description(path));
+                        }
+                        if count > paths.len() as u64 {
+                            body = body.child(description(&format!("And {} more", count - paths.len() as u64)));
+                        }
+                    }
                 }
             }
             Some("restore") => {
                 if let Some(path) = b.result["path"].as_str() {
                     let path = path.to_owned();
-                    let status = if b.result["existing"] == true { "Existing recovery checkout" } else { "Recovery checkout created" };
+                    let status = if b.result["existing"] == true { "Copy already available" } else { "Copy created on the host computer" };
                     body = body.child(label(status, META, c.text)).child(description(&path))
                         .child(description(b.result["branch"].as_str().unwrap_or_default()))
-                        .child(action("recovery-copy", "Copy path", c).on_press_tx(move |_: &mut State, tx| tx.copy(path.clone())));
+                        .child(action("recovery-copy", "Copy folder path", c).on_press_tx(move |_: &mut State, tx| tx.copy(path.clone())));
                 }
             }
             _ => {}
         }
-    }
-    if b.request["runId"].is_string() || b.request["beforeRunId"].is_string() {
-        let request = json!({"threadId":b.request["threadId"],"action":"list"});
-        body = body.child(action("checkpoints-recent", "Recent runs", c)
-            .on_press(move |s: &mut State| submit(s, request.clone())));
     }
     let card = col().key("recovery-panel").w((window.0 - 16.).clamp(1., 440.)).gap(8.).px(14.).py(10.)
         .max_h((window.1 - 150.).clamp(100., 400.)).child(header).child(body);
@@ -229,7 +277,7 @@ mod tests {
                 s.work_area_state.bench.expanded = true;
                 s.work_area_state.mini_chat.open = true;
             }
-            assert!(begin(&mut s, "Code checkpoints"));
+            assert!(begin(&mut s, "Code history"));
             s.recovery.request = json!({"threadId":"child","action":"list"});
             s.recovery.result = json!({"runs":[{"runId":"saved","number":1,"status":"completed","changedFiles":2}]});
             let mut rt = rune::Runtime::new(s, super::super::view, (1040., 740.), rune::Env::new(true, 1.));

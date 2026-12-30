@@ -526,7 +526,7 @@ struct WorkerThreadView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if canRecover {
-                        Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
+                        Button("Code history", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
                     }
                     if let controls {
                         Group {
@@ -1368,7 +1368,7 @@ struct PhoneChannelView: View {
                             Button("Find in conversation", systemImage: "magnifyingglass") { findRequest += 1 }
                             Button("Context", systemImage: "chart.pie") { showContext = true }
                             if canManageKnowledge {
-                                Button("Code checkpoints", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
+                                Button("Code history", systemImage: "clock.arrow.circlepath") { showCheckpoints = true }
                             }
                         }
                         if canManageKnowledge {

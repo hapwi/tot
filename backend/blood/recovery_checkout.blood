@@ -32,7 +32,9 @@ priv fn recovery_snapshot(tx: Tx, point: RecoveryPoint, before: bool) -> str
     needs { SQLite, std.sys.Process } fails { DbError } {
     let row = first(tx,r#"SELECT json_object('scope',c.scope_id,'ordinal',c.ordinal_within_scope,
               'ref',c.payload_json->>'ref','id',c.checkpoint_id,'at',c.captured_at,
-              'changes',json_array_length(k.payload_json,'$.files'))
+              'changes',json_array_length(k.payload_json,'$.files'),
+              'paths', (SELECT json_group_array(path_name) FROM (
+                  SELECT value->>'path' path_name FROM json_each(k.payload_json,'$.files') LIMIT 50)))
         FROM orchestration_v2_projection_runs r
         JOIN orchestration_v2_projection_checkpoints k ON k.run_id=r.run_id AND k.thread_id=r.thread_id
           AND k.checkpoint_id=r.payload_json->>'checkpointId'
@@ -50,7 +52,7 @@ priv fn recovery_snapshot(tx: Tx, point: RecoveryPoint, before: bool) -> str
     if oid=="" { return "null" }
     let saved = setting(tx,"checkpoint-object:${digest(reference)}","")?
     if saved!="" && saved!=std.json.encode(oid) { return "null" }
-    first(tx,r#"SELECT json_object('commit',?2,'capturedAt',?1->>'at','changedFiles',coalesce(?1->>'changes',0))"#,[row,oid],"null")?
+    first(tx,r#"SELECT json_object('commit',?2,'capturedAt',?1->>'at','changedFiles',coalesce(?1->>'changes',0),'paths',json(json_extract(?1,'$.paths')))"#,[row,oid],"null")?
 }
 
 priv fn recover_checkout(tx: Tx, req: http.Request) -> http.Response
@@ -65,9 +67,14 @@ priv fn recover_checkout(tx: Tx, req: http.Request) -> http.Response
     if attr(input,"action")=="list" {
         let page = first(tx,r#"SELECT json_object('runs',json_group_array(json(row))) FROM (
             SELECT json_object('runId',r.run_id,'number',r.ordinal,'status',r.status,'capturedAt',k.captured_at,
+                'preview',substr(trim(m.payload_json->>'text'),1,121),
                 'changedFiles',coalesce(json_array_length(k.payload_json,'$.files'),0)) row
             FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_checkpoints k
               ON k.thread_id=r.thread_id AND k.run_id=r.run_id AND k.checkpoint_id=r.payload_json->>'checkpointId'
+            LEFT JOIN orchestration_v2_projection_messages m ON m.thread_id=r.thread_id
+              AND m.message_id=r.payload_json->>'userMessageId' AND m.role='user'
+              AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
+              AND m.payload_json->>'scheduledTaskId' IS NULL
             WHERE r.thread_id=?1 AND r.status IN ('completed','failed','cancelled','interrupted')
               AND (?2='' OR r.ordinal<(SELECT ordinal FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND run_id=?2))
             ORDER BY r.ordinal DESC LIMIT 30)"#,[thread.clone(),attr(input,"beforeRunId")],"")?
@@ -77,7 +84,7 @@ priv fn recover_checkout(tx: Tx, req: http.Request) -> http.Response
     if attr(input,"action")=="snapshots" {
         let before = recovery_snapshot(tx,point,true)?
         let after = recovery_snapshot(tx,point,false)?
-        if before=="null" && after=="null" { return denied(404,"No saved code checkpoint is available for this run.") }
+        if before=="null" && after=="null" { return denied(404,"No saved copy is available for this request.") }
         return http.Response.json(200,std.json.decode<std.json.Value>("{\"before\":$before,\"after\":$after}")?)
     }
     if attr(input,"action")!="restore" { return denied(400,"Choose a recovery action.") }
@@ -86,7 +93,7 @@ priv fn recover_checkout(tx: Tx, req: http.Request) -> http.Response
     if (when!="before" && when!="after") || !full_commit(expected) { return denied(400,"Review the checkpoint first.") }
     let snapshot = recovery_snapshot(tx,point,when=="before")?
     if snapshot=="null" || scalar(tx,"SELECT ?->>'commit'",snapshot,"")?!=expected {
-        return denied(409,"This checkpoint changed. Reload the available checkpoints.")
+        return denied(409,"This version changed. Reopen Code history and choose a version again.")
     }
     let id = "restore-${routine_digest([point.env.clone(),point.project.clone(),thread,point.run.clone(),when,expected.clone()])}"
     let .Some(dest) = checkout_identity(point.root,id) else { return denied(409,"This checkout cannot be restored here.") }

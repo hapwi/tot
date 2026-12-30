@@ -27,7 +27,7 @@ Tot records assessments against the current worker report, including an exact ex
 
 ## Recover work
 
-Choose **Code checkpoints** in a project conversation or its worker controls on a full-control device with full access. Select a run and choose its before or after snapshot. Tot creates a separate Git worktree on the host without switching the bot’s checkout, starting another bot or replaying a prompt. Copy the path to inspect the files. Snapshots can include uncommitted files. Ignored files, external services and databases are outside the snapshot. A retry reuses a clean checkout at the same commit. If you changed it, Tot preserves your edits.
+Choose **Code history** in a project conversation or its worker controls on a full-control device with full access. Select a request to see up to 50 changed file paths. Choose whether to copy the code from before or after the request. Expand Git details to see commit IDs. Tot creates a separate Git worktree on the host without switching the bot’s checkout, starting another bot or replaying a prompt. Copy the path to inspect the files. Snapshots can include uncommitted files. Ignored files, external services and databases are outside the snapshot. A retry reuses a clean checkout at the same commit. If you changed it, Tot preserves your edits.
 
 To correct a sent instruction, right-click or hold your message and choose **Edit and retry**. This fills an empty draft with a copy and new uploads for its attachments. Review the draft before sending.
 
