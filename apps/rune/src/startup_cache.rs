@@ -162,6 +162,10 @@ impl ReadReceiptStore {
         Self { dir: root.join(digest(identity)) }
     }
 
+    pub(crate) fn is_missing(&self) -> bool {
+        matches!(self.dir.join(RECEIPTS).try_exists(), Ok(false))
+    }
+
     pub(crate) fn load(&self) -> Option<HashMap<String, String>> {
         serde_json::from_slice(&fs::read(self.dir.join(RECEIPTS)).ok()?).ok()
     }

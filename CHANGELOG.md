@@ -39,6 +39,7 @@
 - The Work browser suggests matching favorites and recent pages as you type. Use the arrow keys to choose a result, Alt+Enter to open it in another tab, and Escape to restore the address.
 - Recognize sites by their icons, drag Work tabs into order, middle-click to close, and switch with Ctrl+1 through Ctrl+9 (⌘ on Mac). Use mouse back and forward buttons, pinch to zoom, and reopen searches even after closing the last tab.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
+- On a newly paired desktop, Main opens as soon as messages arrive, even if the sidebar is still loading.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
 - Edit and resend a copy of your instructions on desktop or iPhone without losing a draft.

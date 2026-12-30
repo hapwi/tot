@@ -3321,7 +3321,12 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     s.history.set_waker(w.clone());
     s.loading_mark.set_waker(w.clone());
     s.earlier.set_waker(w.clone());
-    s.transcript_opening = Some(TranscriptOpening::new(None, true));
+    // A new pairing has no unread boundary to locate. Let Main land on fresh
+    // history while the live catalog still seeds the initial receipts.
+    let first_paired_open = s.page == Page::Main && s.host.read_receipt_identity.is_some()
+        && !s.read_receipts_initialized && s.read_receipts.is_empty()
+        && s.read_receipt_store.as_ref().is_some_and(|store| store.is_missing());
+    s.transcript_opening = Some(TranscriptOpening::new(None, !first_paired_open));
     s.refresh_catalog();
     s.load();
     s.surfaces.set_waker(w.clone());
