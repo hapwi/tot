@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Main Tot searches history faster and accepts follow-ups from connected devices while it searches. Messages waiting for another host write to finish no longer fail after ten seconds. Main Tot can ask project leads directly for recent work and pull requests, including when you follow up about another project in your own words. Completed deliveries from older versions no longer block new project handoffs.
+- Choose a linked Git worktree from the branch picker, or open its local edits directly from Project changes. Clean worktrees stay out of the changes menu.
+- Project changes scans checkouts in parallel after chat loads, shows results as they arrive and refreshes cached rows when reopened. It includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
 - Chat messages move smoothly with the desktop sidebar as it opens and closes, wrapping once at the new width.
 
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
@@ -10,6 +11,7 @@
 - Archive an idle plan from its expanded view. Completed and superseded requests no longer keep old plans above the composer.
 - Find a saved work plan from desktop search even when nothing is running. Tot automatically archives verified and cancelled steps on startup and as work finishes, keeping any steps needed for unfinished work, holds or approvals.
 - Desktop chat hides inactive work plans and refreshes the indicator while the panel is closed. Running work gets a subtle text shimmer in place of the status dot.
+- Main Tot searches history faster and accepts follow-ups from connected devices while it searches. Messages waiting for another host write to finish no longer fail after ten seconds. Main Tot can ask project leads directly for recent work and pull requests, including when you follow up about another project in your own words. Completed deliveries from older versions no longer block new project handoffs.
 - Download and install updates directly on each connected computer’s row. Follow progress through restart and reconnection, then see the verified version and Up to date status.
 - The work area closes automatically when you close its last tab, including the last browser page.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
@@ -1053,6 +1055,7 @@ Verified private Stable release 474642181, source 303ac5e2c46edde147e782e9ba9e74
 - The Personas list shows one row per persona with optional conversation history. Inactive conversations no longer inherit a spinner from another conversation.
 - A finished Grok reply no longer keeps its worker running indefinitely while Tot waits for a detached shell command to report its exit.
 
+- Choose a linked Git worktree from the branch picker, or open its local edits directly from Project changes. Clean worktrees stay out of the changes menu.
 - Project changes opens faster across multiple repositories. Returning to an unchanged Changelog tab is faster, with the full document still available to search and select.
 
 - Live Voice sends a project update, or any question that needs deeper thinking or coordination, to that call’s Main Tot chat and speaks the result. Interrupting the short acknowledgement does not cancel the lookup. Ordinary conversation stays in the call.

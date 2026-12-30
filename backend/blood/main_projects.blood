@@ -91,6 +91,7 @@ priv struct MainProject {
     title: str
 }
 
+@derive(std.Json)
 priv struct LocalProject { entry: MainProject, root: str }
 
 // Discovery limits the inventory visible to chat. The local execution store
