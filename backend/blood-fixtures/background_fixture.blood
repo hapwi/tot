@@ -145,7 +145,7 @@ priv fn run() -> u8
     let full_text = if turn_params.get("input") is .Some(input_arr) {
         let it = input_arr.elems()
         if it.next(input_arr) is .Some(first_input) {
-            doc_str(first_input, "text")
+            fixture_io.scenario_text(doc_str(first_input, "text"))
         } else { "" }
     } else { "" }
 
