@@ -1,0 +1,112 @@
+namespace tot
+
+// A native command or subagent can outlive its enclosing reply. Retain only
+// identifiers, scoped to one process, and follow completion events even when
+// no turn owns the stream. Idle events never grant permission to run tools.
+priv fn mark_provider_work(mut work: Set<str>, kind: str, id: str, running: bool) {
+    if id=="" { return }
+    let key = "$kind:$id"
+    if running { let _ = work.insert(key) }
+    else { let _ = work.remove(key) }
+}
+
+priv fn observe_codex_work(mut work: Set<str>, native: str, frame: std.json.Value) {
+    let method = attr(frame,"method")
+    if method!="item/started" && method!="item/completed" && method!="thread/status/changed" &&
+        method!="thread/closed" && method!="turn/started" && method!="turn/completed" { return }
+    let p = member(frame,"params")
+    let thread = attr(p,"threadId")
+    if thread=="" { return }
+    if method=="item/started" || method=="item/completed" {
+        let item = member(p,"item")
+        let kind = attr(item,"type")
+        if kind=="commandExecution" || kind=="dynamicToolCall" || kind=="mcpToolCall" || kind=="imageGeneration" {
+            mark_provider_work(mut work,"item",attr(item,"id"),method=="item/started")
+        } else if kind=="collabAgentToolCall" && member(item,"agentsStates") is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let state = attr(values[i],"status")
+                if state!="" && keys[i]!=native {
+                    mark_provider_work(mut work,"agent",keys[i],state=="running" || state=="pendingInit")
+                }
+            }
+        }
+    } else if thread!=native {
+        let active = method=="turn/started" || (method=="thread/status/changed" && attr(member(p,"status"),"type")=="active")
+        mark_provider_work(mut work,"agent",thread,active)
+    }
+}
+
+priv fn observe_pi_work(mut work: Set<str>, frame: std.json.Value) {
+    let event = attr(frame,"type")
+    if event=="tool_execution_start" || event=="tool_execution_end" {
+        mark_provider_work(mut work,"tool",attr(frame,"toolCallId"),event=="tool_execution_start")
+        if event=="tool_execution_end" && attr(frame,"toolName")=="subagent" {
+            let details = member(member(frame,"result"),"details")
+            mark_provider_work(mut work,"async",attr(details,"asyncId"),!flag(frame,"isError"))
+        }
+    } else if event=="extension_ui_request" && attr(frame,"method")=="setWidget" {
+        let lines = member(frame,"widgetLines")
+        for i in 0..lines.len() {
+            let .Some(line) = (lines.at(i) ?? .Null).as_str() else { continue }
+            let .Ok(raw) = try std.text.strip_prefix(line,"PI_SUBAGENT_ASYNC_JSON:") else { continue }
+            let .Ok(snapshot) = try std.json.decode<std.json.Value>(raw) else { continue }
+            let runs = member(snapshot,"runs")
+            for j in 0..runs.len() {
+                let run = runs.at(j) ?? .Null
+                let state = attr(run,"state")
+                if state=="complete" || state=="partial" || state=="failed" || state=="rejected" ||
+                    state=="stopped" || state=="completed" || state=="cancelled" || state=="aborted" {
+                    mark_provider_work(mut work,"async",attr(run,"id"),false)
+                }
+            }
+        }
+    }
+}
+
+fn observe_provider_work(mut work: Set<str>, driver: str, native: str, frame: std.json.Value) {
+    if frame.is_null() { return }
+    if driver=="codex" { observe_codex_work(mut work,native,frame); return }
+    if driver=="pi" { observe_pi_work(mut work,frame); return }
+    if driver=="claudeAgent" {
+        if attr(frame,"type")!="system" { return }
+        let sid = attr(frame,"session_id")
+        if sid!="" && sid!=native { return }
+        let kind = attr(frame,"subtype")
+        if kind=="task_started" || kind=="task_progress" || kind=="task_notification" {
+            mark_provider_work(mut work,"task",attr(frame,"task_id"),kind!="task_notification")
+        }
+        return
+    }
+    if attr(frame,"method")!="session/update" { return }
+    let params = member(frame,"params")
+    let sid = attr(params,"sessionId")
+    if sid!="" && sid!=native { return }
+    let update = member(params,"update")
+    let kind = attr(update,"sessionUpdate")
+    if kind!="tool_call" && kind!="tool_call_update" { return }
+    let status = attr(update,"status")
+    if status=="pending" || status=="in_progress" {
+        mark_provider_work(mut work,"tool",attr(update,"toolCallId"),true)
+    } else if status=="completed" || status=="failed" || status=="cancelled" {
+        mark_provider_work(mut work,"tool",attr(update,"toolCallId"),false)
+    }
+}
+
+// A local OpenCode server belongs to one Tot thread. Its event stream also
+// carries child sessions, which can still be busy after the parent is idle.
+fn observe_opencode_work(mut work: Set<str>, native: str, event: std.json.Value) {
+    let kind = attr(event,"type")
+    if !kind.starts_with("session.") { return }
+    let p = if event.get_view("properties").is_some() { member(event,"properties") } else { member(event,"data") }
+    let id = attr(p,"sessionID")
+    if id=="" || id==native { return }
+    if kind=="session.status" {
+        let status = attr(member(p,"status"),"type")
+        mark_provider_work(mut work,"session",id,status=="busy" || status=="retry")
+    } else if kind=="session.execution.started" {
+        mark_provider_work(mut work,"session",id,true)
+    } else if kind=="session.idle" || kind=="session.error" || kind=="session.deleted" ||
+        kind=="session.execution.succeeded" || kind=="session.execution.interrupted" || kind=="session.execution.failed" {
+        mark_provider_work(mut work,"session",id,false)
+    }
+}

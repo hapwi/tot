@@ -24,7 +24,7 @@ linear struct ProviderSession {
     key: ProviderSessionKey, child: std.sys.IoChild, native: str = "", wire: CodexWire = codex_wire(), idle_since: u64 = 0,
     mcp: OpenCodeMcpServer = inactive_mcp(),
     server: Option<OpenCodeServerHandle> = .None, events: Option<OpenCodeSseStream> = .None,
-    steers_with_prompt: bool = false, supports_audio: bool = false
+    stale_request: bool = false, steers_with_prompt: bool = false, supports_audio: bool = false
 }
 
 fn inactive_mcp() -> OpenCodeMcpServer {
@@ -32,7 +32,14 @@ fn inactive_mcp() -> OpenCodeMcpServer {
 }
 
 linear struct ProviderSessions {
-    idle: Vec<ProviderSession> = Vec.new_linear<ProviderSession>(), next_sweep: u64 = 0
+    idle: Vec<ProviderSession> = Vec.new_linear<ProviderSession>(), next_sweep: u64 = 0,
+    viewers: Vec<str> = []
+}
+
+// Each entry is owned by one authenticated stream. Losing one window
+// cannot remove another window's view of the same thread.
+fn set_provider_viewers(pool: std.sync.Mutex<ProviderSessions>, threads: Vec<str>) {
+    std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| { sessions.viewers = threads.clone() })
 }
 
 fn close_provider_session(move session: ProviderSession) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
@@ -60,38 +67,145 @@ fn take_provider_session(pool: std.sync.Mutex<ProviderSessions>, thread: str) ->
     })
 }
 
-priv fn retention(thread: str) -> u8 {
-    if thread.starts_with("tot-chat:") { 2 } else if direct_bot_thread(thread) { 1 } else { 0 }
+// Viewing extends the idle window. Work protects the whole chain even with
+// no clients connected. Only an already loaded process is ever retained here.
+struct ProviderInterest {
+    viewed: Set<str> = Set.new<str>(),
+    working: Set<str> = Set.new<str>(),
+    main_viewed: bool = false
 }
 
-priv fn expired_session(session: ProviderSession, now: u64) -> bool {
-    let minutes = if session.key.driver=="pi" || session.key.driver=="antigravity" { 30u64 }
-        else if retention(session.key.thread)>0 { 8u64 } else { 2u64 }
-    now >= session.idle_since + minutes * 60_000_000_000
+fn provider_interest(tx: Tx, viewers: Vec<str>, runtime: Vec<str> = []) -> ProviderInterest needs { SQLite } fails { DbError } {
+    let interest = ProviderInterest {}
+    for thread in viewers { let _ = interest.viewed.insert(thread.clone()) }
+    // Follow durable ownership, including continuations and results waiting
+    // for delivery. Never infer ownership from a project name or checkout.
+    let rows = statement(tx,r#"WITH RECURSIVE
+        env(id) AS (SELECT id FROM tot_environment),
+        origin AS (SELECT o.* FROM tot_chat_origin o JOIN env ON env.id=o.environment_id),
+        workers AS (
+            SELECT d.thread_id,d.parent_thread,w.chat_thread,w.message_id,d.run_id FROM tot_delegations d
+            JOIN env ON d.environment_id=env.id
+            LEFT JOIN tot_worker_results w ON w.worker_run=d.run_id
+            LEFT JOIN origin o ON o.thread_id=w.chat_thread AND o.epoch=w.epoch
+            WHERE w.chat_thread IS NULL OR o.thread_id IS NOT NULL),
+        owners(child,parent) AS (
+            SELECT thread_id,parent_thread FROM workers
+            UNION ALL SELECT thread_id,chat_thread FROM workers WHERE chat_thread IS NOT NULL),
+        handoffs AS (
+            SELECT b.thread_id lead,o.thread_id chat FROM tot_project_handoffs h
+            JOIN tot_project_chat b ON b.run_id=h.lead_run
+            JOIN tot_chat_delivery c ON c.message_id=h.origin
+            JOIN origin o ON o.thread_id=c.thread_id AND b.environment_id=o.environment_id
+            WHERE h.report IS NULL),
+        busy(id) AS (
+            SELECT value FROM json_each(?1)
+            UNION SELECT thread_id FROM tot_codex_starts
+            UNION SELECT thread_id FROM tot_pending_inputs JOIN env ON environment_id=env.id
+                WHERE status IN ('pending','answering','sent')
+            UNION SELECT thread_id FROM tot_worker_followups JOIN env ON environment_id=env.id WHERE status='pending'
+            UNION SELECT thread FROM tot_terminals JOIN env ON environment=env.id WHERE status IN ('starting','running')
+            UNION SELECT thread_id FROM orchestration_v2_projection_threads
+                WHERE deleted_at IS NULL AND archived_at IS NULL AND (
+                    json_array_length(payload_json,'$.pendingBackgroundTasks')>0 OR
+                    payload_json->>'activeRunId' IS NOT NULL OR
+                    payload_json->>'status' IN ('preparing','queued','starting','running','waiting'))
+            UNION SELECT lead FROM handoffs
+            UNION SELECT chat FROM handoffs
+            UNION SELECT w.thread_id FROM workers w
+                LEFT JOIN tot_worker_continuations c ON c.worker_run=w.run_id
+                JOIN orchestration_v2_projection_runs r ON r.run_id=coalesce(c.run_id,w.run_id) AND r.thread_id=w.thread_id
+                WHERE w.chat_thread IS NOT NULL AND w.message_id IS NULL AND r.status IN ('completed','failed')
+                  AND julianday(r.completed_at)>julianday('now','-4 hours')
+            UNION SELECT o.parent FROM busy b JOIN owners o ON o.child=b.id
+        )
+        SELECT id,'work' FROM busy UNION ALL SELECT thread_id,'main' FROM origin"#,[std.json.encode(runtime)])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let thread = column(rows,0)?
+        if column(rows,1)?=="main" { interest.main_viewed = interest.viewed.contains(thread) }
+        else { let _ = interest.working.insert(thread) }
+    }
+    interest
 }
 
-// The existing job pollers handle expiry. Never hold the mutex during teardown.
-fn sweep_provider_sessions(pool: std.sync.Mutex<ProviderSessions>)
-    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+fn provider_viewed(interest: ProviderInterest, thread: str) -> bool {
+    interest.viewed.contains(thread) || (interest.main_viewed && thread.starts_with("tot-project-bot:"))
+}
+
+fn provider_idle_window(driver: str, viewed: bool) -> u64 {
+    let minutes = if driver=="pi" || driver=="antigravity" { 30u64 } else if viewed { 8u64 } else { 2u64 }
+    minutes * 60_000_000_000
+}
+
+priv fn retention(interest: ProviderInterest, thread: str) -> u8 {
+    if interest.viewed.contains(thread) { 4 }
+    else if provider_viewed(interest,thread) { 3 }
+    else if thread.starts_with("tot-chat:") { 2 }
+    else if direct_bot_thread(thread) { 1 } else { 0 }
+}
+
+// The existing job pollers handle expiration. Take the work snapshot and
+// tear down processes outside the lock. A failed read defers eviction.
+fn sweep_provider_sessions(pool: std.sync.Mutex<ProviderSessions>, tx: Tx)
+    needs { SQLite, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
     let now = std.sys.Clock.now()
+    let check = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> Option<(Vec<str>,Vec<str>)> {
+        if now<sessions.next_sweep { return .None }
+        sessions.next_sweep = now + 15_000_000_000
+        if sessions.idle.len_linear()==0 { return .None }
+        let runtime: Vec<str> = []
+        let idle = std.mem.replace(mut sessions.idle,Vec.new_linear<ProviderSession>())
+        for session in move idle {
+            let drained = drain_idle_events(mut session) ?? true
+            if !drained || session.wire.background.len()>0 ||
+                (session.events is .Some(stream) && stream.background.len()>0) {
+                runtime.push(session.key.thread.clone())
+            }
+            sessions.idle.push_linear(move session)
+        }
+        .Some((sessions.viewers.clone(),runtime))
+    })
+    let .Some((viewers,runtime)) = check else { return }
+    let .Ok(interest) = try provider_interest(tx,viewers,runtime) else { return }
     let expired = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> ProviderSessions {
         let retired = ProviderSessions {}
-        if now >= sessions.next_sweep {
-            sessions.next_sweep = now + 15_000_000_000
-            let idle = std.mem.replace(mut sessions.idle,Vec.new_linear<ProviderSession>())
-            for session in move idle {
-                if expired_session(session,now) || (session.child.try_wait() ?? .None).is_some() {
-                    retired.idle.push_linear(move session)
-                } else { sessions.idle.push_linear(move session) }
+        if sessions.viewers!=viewers { sessions.next_sweep=0; return retired }
+        let idle = std.mem.replace(mut sessions.idle,Vec.new_linear<ProviderSession>())
+        let unpinned = 0u64
+        for session in move idle {
+            let thread = session.key.thread
+            let busy = session.idle_since>now || interest.working.contains(thread)
+            if busy && session.idle_since<=now { session.idle_since = now }
+            if (session.child.try_wait() ?? .None).is_some() ||
+                (!busy && now >= session.idle_since + provider_idle_window(session.key.driver,provider_viewed(interest,thread))) {
+                retired.idle.push_linear(move session)
+            } else {
+                if !busy { unpinned+=1 }
+                sessions.idle.push_linear(move session)
             }
+        }
+        // Busy parents are outside the idle budget. Prefer the viewed thread,
+        // then its project leads, over unrelated idle sessions.
+        while unpinned>WORK_LANES {
+            let oldest = sessions.idle.len_linear()
+            for i in 0..sessions.idle.len_linear() {
+                let candidate = sessions.idle[i].key.thread
+                if sessions.idle[i].idle_since>now || interest.working.contains(candidate) { continue }
+                if oldest==sessions.idle.len_linear() { oldest=i; continue }
+                let rank = retention(interest,candidate)
+                let best = retention(interest,sessions.idle[oldest].key.thread)
+                if rank<best || (rank==best && sessions.idle[i].idle_since<sessions.idle[oldest].idle_since) { oldest=i }
+            }
+            let .Ok(old) = try sessions.idle.swap_remove(oldest) else { break }
+            retired.idle.push_linear(move old)
+            unpinned-=1
         }
         retired
     })
     close_provider_sessions(move expired)
 }
 
-// Bound the number of idle app-servers even when many work threads finish at once.
-// Prefer the main conversation and project leads over older worker sessions.
 fn finish_provider_session(pool: std.sync.Mutex<ProviderSessions>, move session: ProviderSession, status: str)
     needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
     if status!="completed" || session.native=="" || std.tasks.scope_cancelled() {
@@ -105,25 +219,20 @@ fn finish_provider_session(pool: std.sync.Mutex<ProviderSessions>, move session:
     session.wire.deltas = AssistantDeltas {}
     session.wire.startup_db = 0
     session.wire.startup_effect = ""
+    for i in session.wire.pending_index..session.wire.pending.len() {
+        observe_provider_work(mut session.wire.background,session.key.driver,session.native,session.wire.pending[i])
+    }
     session.wire.pending.clear()
     session.wire.pending_index = 0
     session.wire.pending_bytes = 0
     session.wire.poll = false
     session.idle_since = std.sys.Clock.now()
     let incoming = Option.Some(move session)
-    let evicted = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> Option<ProviderSession> {
+    std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| {
         if std.mem.replace(mut incoming,.None) is .Some(next) { sessions.idle.push_linear(move next) }
-        if sessions.idle.len_linear() <= WORK_LANES { return .None }
-        let oldest = 0u64
-        for i in 1..sessions.idle.len_linear() {
-            let rank = retention(sessions.idle[i].key.thread)
-            let best = retention(sessions.idle[oldest].key.thread)
-            if rank < best || (rank == best && sessions.idle[i].idle_since < sessions.idle[oldest].idle_since) { oldest = i }
-        }
-        (try sessions.idle.swap_remove(oldest)).ok()
+        if sessions.idle.len_linear()>WORK_LANES { sessions.next_sweep = 0 }
     })
     if (move incoming) is .Some(unused) { close_provider_session(move unused) }
-    if (move evicted) is .Some(old) { close_provider_session(move old) }
 }
 
 // A process can exit or Codex can unload the thread while idle. A read-only
@@ -134,6 +243,9 @@ fn codex_still_loaded(mut session: ProviderSession) -> bool
     session.wire.poll = false
     let result = codex_call(mut session.child,mut session.wire,"thread/loaded/list",
         std.json.decode<std.json.Value>(r#"{"limit":100}"#)?,std.sys.Clock.now()+2_000_000_000)?
+    for i in session.wire.pending_index..session.wire.pending.len() {
+        observe_provider_work(mut session.wire.background,session.key.driver,session.native,session.wire.pending[i])
+    }
     session.wire.pending.clear()
     session.wire.pending_index = 0
     session.wire.pending_bytes = 0
@@ -144,46 +256,58 @@ fn codex_still_loaded(mut session: ProviderSession) -> bool
     false
 }
 
-// Reject queued tool requests from the idle interval. They have no active
-// run to authorize them, even when the same user is sending the next prompt.
-priv fn session_ready(mut session: ProviderSession) -> bool
-    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Fs } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
-    if expired_session(session,std.sys.Clock.now()) || session.child.try_wait()?.is_some() { return false }
-    if session.mcp.listener is .Some(listener) {
-        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
-            std.sys.Net.close_quiet(move fd)
-            return false
-        }
-    }
+// Only inspect notifications. A stale tool request must never be authorized
+// using a later turn. Bound each pass and never wait on a provider while idle.
+priv fn drain_idle_events(mut session: ProviderSession) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Fs } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
     let driver = session.key.driver
-    if driver=="codex" { return codex_still_loaded(mut session)? }
     if driver=="opencode" {
         if std.mem.replace(mut session.events,.None) is .Some(stream) {
             defer { if std.mem.replace(mut session.events,.Some(move stream)) is .Some(old) { opencode_sse_close(move old) } }
-            // Discard idle heartbeats and late events, and catch a closed SSE
-            // subscription before sending anything to a local server.
             for _ in 0..256 {
-                if opencode_sse_poll(mut stream)?.is_none() { return true }
+                let .Some(data) = opencode_sse_poll(mut stream)? else { return true }
+                if (try std.json.decode<std.json.Value>(data)) is .Ok(event) {
+                    observe_opencode_work(mut stream.background,session.native,event)
+                }
             }
             return false
         }
         return true
     }
-    // A provider can send trailing results or telemetry after completion.
-    // These frames belong to the previous turn. Never run a queued tool.
     session.wire.poll = true
-    defer { session.wire.poll = false }
+    session.wire.idle_poll = true
+    defer { session.wire.poll = false; session.wire.idle_poll = false }
     let deadline = std.sys.Clock.now()+3_000_000
-    loop {
+    for _ in 0..256 {
         let frame = match driver {
             "pi" => pi_read_frame(mut session.child,mut session.wire,deadline)?,
             "antigravity" => antigravity_read_frame(mut session.child,mut session.wire,deadline)?,
             _ => codex_read(mut session.child,mut session.wire,deadline)?
         }
         if frame.is_null() { return session.wire.line.len()==0 }
+        observe_provider_work(mut session.wire.background,driver,session.native,frame)
+        if attr(frame,"type")=="extension_ui_request" && attr(frame,"method")=="setWidget" { continue }
         if (frame.get_view("method").is_some() && frame.get_view("id").is_some()) ||
-            attr(frame,"type")=="control_request" || attr(frame,"type")=="extension_ui_request" { return false }
+            attr(frame,"type")=="control_request" || attr(frame,"type")=="extension_ui_request" {
+            session.stale_request = true
+        }
     }
+    false
+}
+
+// Reject queued tool requests from the idle interval. They have no active
+// run to authorize them, even when the same user is sending the next prompt.
+priv fn session_ready(mut session: ProviderSession) -> bool
+    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Fs } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    if session.child.try_wait()?.is_some() { return false }
+    if session.mcp.listener is .Some(listener) {
+        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
+            std.sys.Net.close_quiet(move fd)
+            return false
+        }
+    }
+    if !drain_idle_events(mut session)? || session.stale_request { return false }
+    session.key.driver!="codex" || codex_still_loaded(mut session)?
 }
 
 fn reuse_provider_session(pool: std.sync.Mutex<ProviderSessions>, db: u64, claim: EffectClaim,

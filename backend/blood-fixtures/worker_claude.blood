@@ -12,6 +12,7 @@ priv fn run() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotF
     let args = std.os.args()
     if args.contains("--version") { std.sys.Stdio.write_out("2.1.112 (Claude Code)\n")?; return }
     let root = std.path.parent(std.sys.Process.self_path()?)?
+    let process = std.Uuid.v4()?.text()
     let session = option(args,"--resume")
     let resumed = session != ""
     if !resumed { session = option(args,"--session-id") }
@@ -37,7 +38,7 @@ priv fn run() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotF
         }
         let prompt = std.text.join(parts,"\n")
         let model = std.json.encode(option(args,"--model"))
-        fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"session_id\":\"$session\",\"is_resume\":$resumed,\"model\":$model,\"prompt\":${std.json.encode(prompt)}}")?
+        fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"process\":\"$process\",\"session_id\":\"$session\",\"is_resume\":$resumed,\"model\":$model,\"prompt\":${std.json.encode(prompt)}}")?
         std.sys.Stdio.write_out("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}\n")?
         let reply = if prompt.contains("ALPHA-42") { "Claude saw ALPHA-42 from handoff -> CLAUDE-ECHO-77." }
             else if prompt.contains("P1-TOKEN") { "Claude project handoff saw P1-TOKEN -> P2-CLAUDE." }

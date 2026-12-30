@@ -1228,6 +1228,7 @@ priv fn opencode_stream_v1(
         }
         let .Ok(ev) = try std.json.decode<std.json.Value>(payload) else { continue }
         if !ev.is_object() { continue }
+        if !handle.external { observe_opencode_work(mut sse.background,sid,ev) }
         let kind = attr(ev, "type")
         let props = ev.get("properties") ?? std.json.Value.Null
         if !props.is_object() { continue }
@@ -1637,6 +1638,7 @@ priv fn opencode_stream_v2(
         }
         let .Ok(ev) = try std.json.decode<std.json.Value>(payload) else { continue }
         if !ev.is_object() { continue }
+        if !handle.external { observe_opencode_work(mut sse.background,sid,ev) }
         let kind = attr(ev, "type")
         let data = ev.get("data") ?? std.json.Value.Null
         if !data.is_object() { continue }
@@ -1916,7 +1918,7 @@ priv fn opencode_run_session(
         .None => opencode_sse_open(handle.url, sse_path, handle.auth_header, plan.cwd, deadline)?
     }
     defer {
-        if is_v2 || handle.external { opencode_sse_close(move sse) }
+        if handle.external || (is_v2 && sse.background.len()==0) { opencode_sse_close(move sse) }
         else if std.mem.replace(mut events,.Some(move sse)) is .Some(old) { opencode_sse_close(move old) }
     }
 

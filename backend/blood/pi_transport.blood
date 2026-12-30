@@ -204,7 +204,7 @@ fn pi_read_frame(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
             wire.input.clear()
             wire.offset = 0
             let wait = stream_read_wait(wire,remaining)
-            if wait == 0 { return std.json.Value.Null }
+            if wait == 0 && !wire.idle_poll { return std.json.Value.Null }
             let n = try {
                 child.read_stdout_within(mut wire.input, wait)?
             } catch {

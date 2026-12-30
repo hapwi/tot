@@ -369,6 +369,15 @@ priv fn codex_project_continuation(site: ProviderSite, tx: Tx, root: str, main: 
     let _ = provider_site_call(site,"api/project-chat/message",message,200)?
     let completed = "SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id IN (SELECT thread_id FROM tot_delegations) AND status=?"
     provider_wait_value(tx,completed,"completed","1")?
+    let home = first(tx,"SELECT thread_id FROM tot_chat_origin",[],"")?
+    let project = first(tx,"SELECT parent_thread FROM tot_delegations LIMIT 1",[],"")?
+    let task = first(tx,"SELECT thread_id FROM tot_delegations LIMIT 1",[],"")?
+    let watched = provider_interest(tx,[home.clone()])?
+    assert provider_viewed(watched,home) && provider_viewed(watched,project) && !provider_viewed(watched,task)
+    let direct = provider_interest(tx,[task.clone()])?
+    assert provider_viewed(direct,task) && !provider_viewed(direct,home) && !provider_viewed(direct,project)
+    let active = provider_interest(tx,[],[task.clone()])?
+    assert active.working.contains(task) && active.working.contains(project) && active.working.contains(home)
     let follow = first(tx,r#"SELECT 'Continue inspection. TOOL::'||json_object('tool','tot_worker_control','arguments',
         json_object('action','follow-up','threadId',thread_id,'runId',run_id,'message','Second worker request',
         'clientRequestId','offline-codex-next','evidence','Continue inspection')) FROM tot_delegations LIMIT 1"#,[],"")?
@@ -392,6 +401,45 @@ priv fn codex_project_continuation(site: ProviderSite, tx: Tx, root: str, main: 
         turns+=1
     }
     assert turns==4 && worker!="" && lead!="" && worker!=lead && worker!=main && lead!=main
+}
+
+test "provider background work follows native tasks through completion" {
+    let tasks = Set.new<str>()
+    for (driver,start,finish) in [
+        ("codex",r#"{"method":"item/started","params":{"threadId":"home","item":{"type":"commandExecution","id":"cmd"}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"home","item":{"type":"commandExecution","id":"cmd"}}}"#),
+        ("codex",r#"{"method":"turn/started","params":{"threadId":"child"}}"#,
+            r#"{"method":"thread/status/changed","params":{"threadId":"child","status":{"type":"idle"}}}"#),
+        ("claudeAgent",r#"{"type":"system","session_id":"home","subtype":"task_started","task_id":"t"}"#,
+            r#"{"type":"system","session_id":"home","subtype":"task_notification","task_id":"t","status":"completed"}"#),
+        ("pi",r#"{"type":"tool_execution_end","toolName":"subagent","result":{"details":{"asyncId":"a"}}}"#,
+            r#"{"type":"extension_ui_request","method":"setWidget","widgetLines":["PI_SUBAGENT_ASYNC_JSON:{\"runs\":[{\"id\":\"a\",\"state\":\"complete\"}]}"]}"#),
+        ("grok",r#"{"method":"session/update","params":{"sessionId":"home","update":{"sessionUpdate":"tool_call","toolCallId":"tool","status":"pending"}}}"#,
+            r#"{"method":"session/update","params":{"sessionId":"home","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool","status":"completed"}}}"#),
+        ("antigravity",r#"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"tool","status":"in_progress"}}}"#,
+            r#"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"tool","status":"failed"}}}"#)
+    ] {
+        let frame = std.json.decode<std.json.Value>(start)?
+        observe_provider_work(mut tasks,driver,"home",frame)
+        observe_provider_work(mut tasks,driver,"home",frame)
+        assert tasks.len()==1
+        observe_provider_work(mut tasks,driver,"home",std.json.decode<std.json.Value>(finish)?)
+        assert tasks.len()==0
+    }
+    for (start,finish) in [
+        (r#"{"type":"session.status","properties":{"sessionID":"sub","status":{"type":"busy"}}}"#,
+            r#"{"type":"session.idle","properties":{"sessionID":"sub"}}"#),
+        (r#"{"type":"session.execution.started","data":{"sessionID":"sub"}}"#,
+            r#"{"type":"session.execution.succeeded","data":{"sessionID":"sub"}}"#)
+    ] {
+        let frame = std.json.decode<std.json.Value>(start)?
+        observe_opencode_work(mut tasks,"sub",frame)
+        assert tasks.len()==0
+        observe_opencode_work(mut tasks,"home",frame)
+        assert tasks.len()==1
+        observe_opencode_work(mut tasks,"home",std.json.decode<std.json.Value>(finish)?)
+        assert tasks.len()==0
+    }
 }
 
 test "provider host Codex tracks MCP startup, reuses the loaded thread and recovers from unload" {

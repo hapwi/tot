@@ -32,6 +32,7 @@ struct OpenCodeHttpResponse {
 }
 
 struct OpenCodeSseStream {
+    background: Set<str> = Set.new<str>(),
     fd: OpenCodeWire,
     raw: std.bytes.Bytes,
     raw_offset: u64,

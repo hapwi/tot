@@ -310,7 +310,7 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
         let version = first(tx,"PRAGMA data_version",[],"")?
         if version==seen && std.sys.Clock.now() < full_check { std.sys.Clock.sleep(std.time.millis(100)); continue }
         seen = version
-        sweep_provider_sessions(pool)
+        sweep_provider_sessions(pool,tx)
         full_check = std.sys.Clock.now() + 2_000_000_000
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_provider_job(db,owner,lane,"checkpoint.capture")? is .Some(capture) {

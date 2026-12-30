@@ -54,6 +54,7 @@ fn append_assistant(db: u64, plan: CodexStart, started: CodexStarted, mut batch:
 // An incomplete line stays in the transport. Wake to publish text even when
 // the next frame stalls halfway through a UTF-8 character.
 fn stream_read_wait(wire: CodexWire, remaining: u64) -> u64 needs { std.sys.Clock } {
+    if wire.idle_poll { return 0 }
     if !wire.poll { return remaining }
     let wait = if remaining > 150_000_000 { 150_000_000u64 } else { remaining }
     if wire.deltas.fragments == 0 { return wait }
@@ -110,6 +111,7 @@ fn provider_frame(db: u64, plan: CodexStart, started: CodexStarted, mut child: s
             }
         }
     }
+    observe_provider_work(mut wire.background,plan.driver,started.native_thread,frame)
     if wire.deltas.fragments != 0 && (std.sys.Clock.now() >= wire.deltas.next_flush || !may_append(peer,frame)) {
         flush_assistant(db,plan,started,mut wire.deltas)?
     }

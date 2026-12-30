@@ -272,6 +272,28 @@ fn composer_activity_tracks_project_receipts_before_the_catalog_catches_up() {
 }
 
 #[test]
+fn provider_viewer_tracks_focus_and_only_expanded_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+        thread_id: Some("main".into()), ..Default::default()
+    }));
+    let viewed = |s: &crate::State| s.viewed_provider_thread(&s.target()).map(str::to_owned);
+    assert_eq!(viewed(&s).as_deref(), Some("main"));
+    s.window_focused = false;
+    assert!(viewed(&s).is_none());
+    s.window_focused = true;
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    assert_eq!(viewed(&s).as_deref(), Some("child"));
+    s.work_area = true;
+    s.work_area_state.bench.expanded = true;
+    assert!(viewed(&s).is_none());
+    s.work_area_state.mini_chat.open = true;
+    assert_eq!(viewed(&s).as_deref(), Some("child"));
+    s.work_area_state.mini_chat.minimized = true;
+    assert!(viewed(&s).is_none());
+}
+
+#[test]
 fn provider_startup_follows_the_visible_thread_and_clears_on_turn_start() {
     for embedded in [false, true] {
         let mut s = state("http://127.0.0.1:1", embedded);
