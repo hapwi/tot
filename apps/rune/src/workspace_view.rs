@@ -1664,8 +1664,22 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .gap(6.)
         .child(usage_row)
         .children(desktop.then(|| el().grow(1.)))
-        .children(update)
-        .child(
+        .children(update);
+    #[cfg(feature = "blood-orb")]
+    let footer_bar = footer_bar.children(desktop.then(|| {
+        let active = s.orb.blood_mode();
+        let action = if active { "Turn off Blood mode" } else { "Turn on Blood mode" };
+        let red = Color { r: 0.94, g: 0.19, b: 0.24, a: 1. };
+        utility("blood-mode", action, c).size(hit, hit).px(0.).justify_center()
+            .fill(red.alpha(if active { 0.16 } else { 0. })).hover_fill(red.alpha(0.22))
+            .cursor(Cursor::Pointer).help(action).press_on_return()
+            .on_press_tx(|s: &mut State, tx| {
+                s.orb.toggle_blood_mode();
+                tx.request_poll();
+            })
+            .child(glyph(&icons::BLOOD_DROP, 18., red))
+    }));
+    let footer_bar = footer_bar.child(
             gear.size(hit, hit)
                 .px(0.)
                 .justify_center()
@@ -4115,9 +4129,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             body = body.child(open_channels(&c));
         }
         body = body.child(
-            col().key("main-chat-identity").w(column).items_center().pt(12.).gap(4.)
-                .child(mark(s, None, 32., &c).a11y_hidden())
-                .child(label(title, TITLE, c.text).key("main-chat-name").max_w(column).max_lines(1)),
+            col().key("main-chat-identity").w(column).items_center().pt(8.).gap(2.)
+                .child(mark(s, None, 56., &c).key("main-chat-orb").a11y_hidden())
+                .child(row().key("main-chat-profile").max_w(column).h(30.).px(10.).gap(3.)
+                    .items_center().radius(15.).border(1., c.edge_soft).hover_fill(c.hover)
+                    .role("button").label(format!("Assistant settings for {title}"))
+                    .help("Open assistant settings").cursor(Cursor::Pointer).focusable(true).press_on_return()
+                    .on_press(|s: &mut State| {
+                        s.open_surface(DesktopSurface::Settings);
+                        s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::General);
+                    })
+                    .child(label(title, TextStyle::new(16., 600.), c.text)
+                        .key("main-chat-name").shrink().min_w(0.).max_lines(1))
+                    .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted).a11y_hidden())),
         );
     }
     // Compact keeps only the draft and its controls.
