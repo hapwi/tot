@@ -2957,6 +2957,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_width = bench.shown_width(bench_row);
     let pane_width = if bench.split() { bench_width } else { content_width };
     let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
+    let rail_lingering = !reduced_motion && !narrow && s.rail_reveal.lingering();
     let work_lingering = !reduced_motion && s.work_area_state.reveal.lingering();
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
@@ -2977,7 +2978,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
     // Move whole surfaces on the same clock. The parked origin is the far edge
     // of the window, so the chat, resize grip, tabs and page travel equal distances.
-    let direct = bench.dragging || (s.work_area_state.is_browser_visible() && !work_lingering && !s.rail_reveal.lingering());
+    let direct = bench.dragging || (s.work_area_state.is_browser_visible() && !work_lingering && !rail_lingering);
     // A wide split travels much farther than the rail. Give it more time, capped
     // to keep the slide responsive even at full window width.
     let pane_spring = if work_lingering {
@@ -3140,7 +3141,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
     let slot = |pane: El| pane.frame_motion(pane_motion);
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
-    let chat_slot = |pane: El| if work_lingering {
+    let chat_slot = |pane: El| if work_lingering || rail_lingering {
         // The header and transcript reflow with the panel, including on reversal.
         slot(pane).motion(pane_spring).instant_entrances()
     } else { slot(pane) };
@@ -3637,7 +3638,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let can_page = s.history_loaded && s.older.is_some() && !s.earlier.is_pending()
         && s.history_error.is_none() && s.transcript_opening.is_none() && !s.chat_find.open;
     let wake = s.wake.clone();
-    let sliding_split = work_lingering && bench.split() && !bench.dragging;
+    let sliding_chat = (rail_lingering || (work_lingering && bench.split())) && !bench.dragging;
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     // Keep the first message clear at rest. The inset scrolls away beneath the fixed identity.
     let main_identity = s.page == Page::Main && !mini;
@@ -3719,10 +3720,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .growth(rune::GrowthSpec::default());
     // Resolve line breaks and row heights at the destination width on the
     // first frame, then glide the stack from its first visible row.
-    if sliding_split {
+    if sliding_chat {
         rows = rows.hold_landing_width().motion(pane_spring);
     }
-    if (in_worker && !sliding_split) || s.transcript_opening.is_some() {
+    if (in_worker && !sliding_chat) || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
         rows = rows.instant_changes();

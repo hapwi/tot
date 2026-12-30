@@ -1143,6 +1143,39 @@ fn many_projects(n: usize) -> State {
 }
 
 #[test]
+fn sidebar_slides_chat_text_without_repeated_rewrapping() {
+    // A narrow column rewraps, a wide one only recenters.
+    for window_width in [1000., 1400.] {
+        let mut s = many_projects(1);
+        s.messages = numbered_replies(0, 2);
+        s.messages[0].text = "A long reply that wraps as the sidebar moves. ".repeat(8);
+        let mut rt = Runtime::new(s, view, (window_width, 760.), Env::new(true, 1.));
+        rt.poll = Some(|s, now, tx| s.rail_reveal.poll(s.rail_hidden, now, tx));
+        settle(&mut rt);
+        let reply = |rt: &Runtime<State>| find(rt, "entry/reply-0").unwrap();
+        for closing in [true, false] {
+            let [start, _, width, _] = reply(&rt);
+            press(&mut rt, "sidebar-toggle");
+            let frames: Vec<_> = (0..45).map(|_| {
+                rt.frame(1. / 60.);
+                let (rail, _) = rt.presented("rail-slide").unwrap();
+                let hidden = -rail[0] / rail[2];
+                (reply(&rt), if closing { hidden } else { 1. - hidden })
+            }).collect();
+            settle(&mut rt);
+            let [end, _, new_width, height] = reply(&rt);
+            assert_eq!(width != new_width, window_width == 1000.);
+            assert_ne!(start, end);
+            for ([x, _, w, h], progress) in frames {
+                assert_eq!([w, h], [new_width, height], "wrap once at the final width");
+                let expected = start + (end - start) * progress;
+                assert!((x - expected).abs() <= 2., "reply at {x}, expected {expected} at {progress}");
+            }
+        }
+    }
+}
+
+#[test]
 fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
     for reduced in [false, true] {
         let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));

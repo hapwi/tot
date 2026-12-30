@@ -1128,8 +1128,9 @@ impl Host {
         self.execute(request)
     }
 
-    pub(crate) fn changed_projects(&self) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
-        self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap()))
+    pub(crate) fn changed_projects(&self, cursor: &str) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
+        self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap())
+            .query(&[("cursor", cursor)]))
     }
     fn attachment_url(&self, item: &Attachment) -> Result<Url, String> {
         let invalid = || "This attachment address is not supported.".to_owned();
