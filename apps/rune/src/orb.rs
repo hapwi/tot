@@ -93,8 +93,8 @@ const FRAME_INTERVAL_SECS: f64 = 1.0 / 30.0;
 const MAX_STEP_SECS: f64 = 0.09;
 const DEFAULT_DISPLAY_PT: f32 = 36.0;
 const MIN_RASTER_PX: u32 = 16;
-/// Matches `apps/native/Panels/orb.ts`'s 80px raster cap.
-pub const DEFAULT_RASTER_LIMIT: u32 = 80;
+/// Allow 2x resolution even for the 56-point startup orb.
+pub const DEFAULT_RASTER_LIMIT: u32 = 112;
 
 pub const SETTLE_SECS: f64 = 2.4;
 /// A settle waiting for Tot's report to finish is dropped if it would arrive this late.
@@ -650,7 +650,7 @@ impl OrbController {
             raster_limit: raster_limit.max(1),
             development,
             #[cfg(feature = "blood-orb")]
-            blood: development.then(blood::BloodOrb::default),
+            blood: None,
             surface,
             scratch: vec![0u8; (initial_size * initial_size * 4) as usize],
             motion,
@@ -816,7 +816,10 @@ impl OrbController {
             vec![0u8; len]
         };
         #[cfg(feature = "blood-orb")]
-        let painted = self.blood.as_mut().is_some_and(|orb| orb.paint(&self.motion, self.raster_size, &mut buf));
+        let painted = match &mut self.blood {
+            Some(orb) => orb.paint(&self.motion, self.raster_size, &mut buf),
+            None => blood::marble(&self.motion, self.raster_size, &mut buf),
+        };
         #[cfg(not(feature = "blood-orb"))]
         let painted = false;
         if !painted {
@@ -893,6 +896,7 @@ mod tests {
     #[test]
     fn blood_orb_moves_and_pauses_with_the_window() {
         let mut orb = OrbController::with_palette(0., DEFAULT_RASTER_LIMIT, true);
+        orb.toggle_blood_mode();
         let evidence = OrbEvidence::default();
         assert!(orb.poll(0., &evidence, true, 2.).is_some());
         let (size, first) = orb.snapshot_rgba();
@@ -1044,13 +1048,13 @@ mod tests {
     }
 
     #[test]
-    fn raster_limit_caps_high_dpi_size_at_80px() {
+    fn raster_limit_caps_high_dpi_size_at_112px() {
         let mut orb = OrbController::with_seed(1.0, DEFAULT_RASTER_LIMIT);
         orb.begin_view(false);
-        orb.observe_display_pt(36.0);
+        orb.observe_display_pt(56.0);
         orb.poll(0.0, &OrbEvidence::default(), false, 3.0);
         let (size, _) = orb.snapshot_rgba();
-        assert_eq!(size, 80);
+        assert_eq!(size, 112);
     }
 
     #[test]
@@ -1193,7 +1197,9 @@ mod tests {
 
         #[cfg(feature = "blood-orb")]
         {
-            rt.update(|s, _| s.orb.blood = Some(blood::BloodOrb::default()));
+            assert!(!rt.state.orb.blood_mode());
+            crate::tests::press(&mut rt, "blood-mode");
+            assert!(rt.state.orb.blood_mode());
             crate::tests::settle(&mut rt);
             let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
             let [x, y, _, h] = rect("main");
@@ -1225,6 +1231,8 @@ mod tests {
             });
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "dev-button-seep").is_none());
+            crate::tests::press(&mut rt, "blood-mode");
+            assert!(!rt.state.orb.blood_mode());
         }
 
         rt.set_viewport((430., 680.), 2.);

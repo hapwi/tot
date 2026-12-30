@@ -1122,7 +1122,9 @@ impl State {
             });
         if !reader_moved {
             if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
-                tx.scroll_key_to("unread-divider", 16.);
+                let mini = self.work_area && self.work_area_state.bench.overlay() && self.work_area_state.mini_chat.open;
+                let inset = if self.page == Page::Main && !mini { workspace_view::MAIN_IDENTITY_HEIGHT } else { 0. };
+                tx.scroll_key_to("unread-divider", inset + 16.);
             } else {
                 if opening.cached && !opening.previewed && !self.embedded && self.page == Page::Main {
                     tx.instant();

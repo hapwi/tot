@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
+- The main desktop chat shows a larger animated orb above your chosen assistant name. Messages fade behind the orb and name as you scroll. Click the name to open settings. Replies from project bots and personas still show who sent them.
 - Archive an idle plan from its expanded view. Completed and superseded requests no longer keep old plans above the composer.
 - Find a saved work plan from desktop search even when nothing is running. Tot automatically archives verified and cancelled steps on startup and as work finishes, keeping any steps needed for unfinished work, holds or approvals.
 - Desktop chat hides inactive work plans and refreshes the indicator while the panel is closed. Running work gets a subtle text shimmer in place of the status dot.
