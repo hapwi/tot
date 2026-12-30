@@ -4,7 +4,7 @@
 
 ## Merged code
 
-TanStack Source’s built-in GitHub sync keeps `main` in sync with `hapwi/tot` on GitHub. Run `src github-sync status` to check readiness and recent activity. If the two tips differ, investigate before starting a release.
+TanStack Source’s built-in GitHub sync keeps `main` in sync with `hapwi/tot` on GitHub. With `main` configured as a synced release branch, Source requires a linked GitHub PR for merges. Development CI runs on Source. Run `src github-sync status` to check readiness and recent activity. If the two tips differ, investigate before starting a release.
 
 ## Stable releases
 
@@ -18,12 +18,8 @@ The notes job starts after the existing `v2.30.2` entry. It skips unchanged and 
 ## PR checks
 
 Source aggregates the desktop, host, packaging and transport jobs in `ci/checks`.
-Once the workflow is on main and open PRs have the new check, the branch rule
-for the current PR-only policy is `src ci rule set main --require-pull --check ci/checks`.
-This command replaces the whole rule. Check `src ci rule list` first and preserve any additional protections.
-
-Source's macOS fleet is unavailable. For changes to the iPhone app or its shared
-Rune and panel inputs, run **iOS simulator check** on GitHub Actions from main
-with the full reviewed Source head SHA. Confirm that exact revision passed
-before merging. The mirror receives no PR events, so this check is manual and
-is outside `ci/checks`. It requires an Apple silicon runner with Xcode 27.1.
+For iPhone changes or shared Rune and panel changes, check out the exact Source
+PR head on an Apple silicon Mac with Xcode 27.1 and the
+[simulator Rust target](../../apps/native/README.md#development). Run
+`src ci run ios simulator` in that checkout. This unsigned build is manual
+and outside the aggregate until Source provides macOS runners.
