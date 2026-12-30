@@ -109,6 +109,11 @@ pub(super) const fn desktop_titlebar() -> rune::Titlebar {
 /// Theme tokens from the user's Tot appearance (bundled themes, light and dark).
 type Colors = crate::appearance::ThemeColors;
 
+#[cfg(feature = "blood-orb")]
+fn blood_red() -> Color {
+    rune::color::hex("#ed1515").unwrap()
+}
+
 fn label(t: &str, font: TextStyle, color: Color) -> El {
     text(t.to_owned()).font(font).color(color)
 }
@@ -1674,14 +1679,13 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     let footer_bar = footer_bar.children(desktop.then(|| {
         let active = s.orb.blood_mode();
         let action = if active { "Turn off Blood mode" } else { "Turn on Blood mode" };
-        let red = rune::color::hex("#ed1515").unwrap();
         let drop = utility("blood-mode", action, c).size(hit, hit).px(0.).justify_center().radius(9.)
             .cursor(Cursor::Pointer).help(action).press_on_return()
             .on_press_tx(|s: &mut State, tx| {
                 s.orb.toggle_blood_mode();
                 tx.request_poll();
             })
-            .child(glyph(&icons::BLOOD_DROP, 18., red));
+            .child(glyph(&icons::BLOOD_DROP, 18., blood_red()));
         if active { rail_selected(drop, c) } else { drop }
     }));
     let footer_bar = footer_bar.child(
@@ -4281,6 +4285,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let attach = composer_files::attach_button(s, &c);
             use rune::AnimExt;
             let send_motion = !sending && !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
+            let send_colors = &c;
+            #[cfg(feature = "blood-orb")]
+            let send_colors = if ready && s.orb.blood_mode() {
+                let red = blood_red();
+                &Colors { action: red, action_top: red.mix(Color::WHITE, 0.15), on_action: Color::WHITE, ..c }
+            } else {
+                send_colors
+            };
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
                 None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(composer_chrome::send(
@@ -4288,7 +4300,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     if !ready && sending {
                         if s.page == Page::Main { "Sending message" } else { "Message pending" }
                     } else { "Send message" },
-                    ready, sending, &c,
+                    ready, sending, send_colors,
                 )
                     .transition(if send_motion {
                         rune::Transition::offset(9., 0.).combined(rune::Transition::opacity())

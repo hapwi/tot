@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In Blood mode, the desktop Send button turns red when a message is ready to send, including in mini chat.
 - The name pill in desktop chat now sits slightly behind the orb.
 - Fixed project updates failing to reach the project bot on hosts with long settings histories or a saved default Codex tier that the selected model no longer lists.
 - Fixed a desktop update failure that could roll back the update while restoring persona chats on hosts with a large settings history.
