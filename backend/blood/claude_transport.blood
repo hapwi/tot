@@ -890,12 +890,17 @@ fn claude_stream(
                 if safe_token_count(ss, "spawned") is .Some(n) && n > 0 { has_subagents = true }
             }
             let turn_usage = normalize_claude_turn_token_usage(subtype, usage_val, has_subagents, status)
-            transaction(db, true, |mut t: Tx| -> () {
-                settle_codex(t, plan, started, status, turn_usage)?
-            })?
+            commit_claude_result(db,plan,started,status,turn_usage)?
             return status
         }
     }
+}
+
+priv fn commit_claude_result(db: u64, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        settle_codex(tx,plan,started,status,turn_usage)?
+    })?
 }
 
 fn execute_claude(

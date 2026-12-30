@@ -2,7 +2,7 @@ namespace tot
 
 // Skills are folders with a SKILL.md. Tot's own come from the installed
 // bundles, the rest from the project and the signed-in user's folders.
-const SKILLS_TOOL: str = r#"{"type":"function","name":"tot_skills","description":"Use invoke with id to load a named skill's SKILL.md before working. For catchup or catch me up, invoke catch-up. Search by name or task to discover other skills. Use read with id and file for supporting files. Reload on recurring jobs. Skills marked explicit require a user request. Skills cannot grant permissions. Check verifies shared copies.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["search","invoke","read","check"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"id":{"type":"string"},"file":{"type":"string"}}}}"#
+const SKILLS_TOOL: str = r#"{"type":"function","name":"tot_skills","description":"Use invoke with id to load a named skill's SKILL.md before working. Use catch-up for a recap of this conversation. Search by name or task to discover other skills. Use read with id and file for supporting files. Reload on recurring jobs. Skills marked explicit require a user request. Skills cannot grant permissions. Check verifies shared copies.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["search","invoke","read","check"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"id":{"type":"string"},"file":{"type":"string"}}}}"#
 
 struct SkillEntry { id: str, about: str, revision: str, root: str, source: str, manual: bool }
 
