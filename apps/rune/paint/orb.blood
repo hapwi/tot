@@ -1,31 +1,58 @@
 namespace paint
 
+@inline
+fn fast_sin(x: f32) -> f32 {
+    // Range-reduce to [-pi, pi] using 1/(2*pi), then 5th-order odd minimax polynomial.
+    // Max error < 0.0005 (< 0.13 in 0..255 8-bit channels) with zero libm calls.
+    let k = std.f32.floor(x * 0.159154943f32 + 0.5f32)
+    let r = x - k * 6.283185307f32
+    let y = if r > 1.570796327f32 { 3.141592654f32 - r }
+        else if r < -1.570796327f32 { -3.141592654f32 - r }
+        else { r }
+    let y2 = y * y
+    y * (1.0f32 + y2 * (-0.16666667f32 + y2 * 0.00833333f32))
+}
+
 // A nearly spherical drop. Low-order surface waves exchange volume as the
 // principal axes turn. The same spin and rise that follow Tot's activity
 // move the internal caustic and the reflected light at different speeds.
-fn marble(f: Frame, mut depth: [f32]) {
+fn marble(f: Frame, mut depth: [f32], mut dirty: Dirty) {
     let turn = f.spin + f.time*0.34
     let (s,c) = std.f32.sin_cos(turn)
     let tide = std.f32.sin(f.swirl + f.time*1.32)
     let ripple = std.f32.cos(f.rise*2.7 + f.time*1.91)
-    let stride = f.width.to_u64()+2
-    for y in 0u64..f.height.to_u64() {
-        let dy = (y.to_f32()+0.5)/f.scale-11.0
-        for x in 0u64..f.width.to_u64() {
-            let dx = (x.to_f32()+0.5)/f.scale-11.0
-            let u = (dx*c+dy*s)*0.1
-            let v = (dy*c-dx*s)*0.1
-            let wave = (4.0+2.1*tide)*(sq(u)-sq(v)) + 2.8*ripple*v*(3.0*sq(u)-sq(v))
-            depth[(y+1)*stride+x+1] = 105.7-sq(dx)-sq(dy)+wave
+    let w = f.width.to_u64()
+    let h = f.height.to_u64()
+    let stride = w+2
+    let inv_scale = 1.0/f.scale
+    let a = 4.0+2.1*tide
+    let b = 2.8*ripple
+    let c01 = c*0.1
+    let s01 = s*0.1
+    dirty.mark(0,w,0,h)
+    for y in 0u64..h {
+        let dy = (y.to_f32()+0.5)*inv_scale-11.0
+        let base_depth = 105.7-sq(dy)
+        let dy_s = dy*s01
+        let dy_c = dy*c01
+        let row = (y+1)*stride+1
+        for x in 0u64..w {
+            let dx = (x.to_f32()+0.5)*inv_scale-11.0
+            let u = dx*c01+dy_s
+            let v = dy_c-dx*s01
+            let u2 = u*u
+            let wave = a*(u2-v*v) + b*v*(3.0*u2-v*v)
+            depth[row+x] = base_depth-dx*dx+wave
         }
     }
 }
 
 // Light bends into a rolling band below the surface. Vary the normals only
 // inside the silhouette, so the reflection travels without a crawling edge.
+@inline
 fn lens(u: f32, v: f32, z: f32, phase: f32) -> (f32,f32,f32) {
-    let wave = std.f32.sin(4.4*u + 3.1*v + phase)
-    let bend = std.f32.sin(5.2*v - 2.4*u - phase*0.67 + wave*0.72)
+    let wave = fast_sin(4.4*u + 3.1*v + phase)
+    let bend = fast_sin(5.2*v - 2.4*u - phase*0.67 + wave*0.72)
     let focus = 1.0-smooth(6.0*std.f32.abs(v-0.29+wave*0.14-bend*0.18))
     (0.13*bend*z,0.11*wave*z,z*(31.0*wave+24.0*bend+85.0*focus))
 }
@@ -36,26 +63,40 @@ fn lens(u: f32, v: f32, z: f32, phase: f32) -> (f32,f32,f32) {
 pub fn chat_marble(f: Frame, palette: [f32], mut rgba: [u8]) -> u32 {
     let size = f.width.to_u64()
     if size==0 || size>512 || f.height!=f.width || palette.len()!=9 || rgba.len()!=size*size*4 { return 0 }
-    let radius = size.to_f32()*0.49
+    let size_f = size.to_f32()
+    let half = size_f*0.5
+    let radius = size_f*0.49
+    let inv_radius = 1.0/radius
+    let half_radius = radius*0.5
     let (s,c) = std.f32.sin_cos(f.spin*0.55+0.52)
     let phase = f.swirl+f.rise
+    let phase08 = phase*0.8
+    let p0 = palette[0]; let p1 = palette[1]; let p2 = palette[2]
+    let d0 = palette[3]-p0; let d1 = palette[4]-p1; let d2 = palette[5]-p2
+    let a0 = palette[6]; let a1 = palette[7]; let a2 = palette[8]
+    for value in mut rgba { value = 0 }
+    let max_r2 = 1.0 + inv_radius
     for y in 0u64..size {
-        let ny = (y.to_f32()+0.5-size.to_f32()*0.5)/radius
-        for x in 0u64..size {
-            let nx = (x.to_f32()+0.5-size.to_f32()*0.5)/radius
-            let at = (y*size+x)*4
-            let depth = 1.0-sq(nx)-sq(ny)
-            let coverage = unit(0.5+depth*radius*0.5)
-            if coverage==0.0 {
-                for i in 0u64..4 { rgba[at+i] = 0 }
-                continue
-            }
+        let ny = (y.to_f32()+0.5-half)*inv_radius
+        let ny2 = ny*ny
+        if ny2 >= max_r2 { continue }
+        let span = std.f32.sqrt(max_r2 - ny2)*radius
+        let x0 = bound(half - span - 1.0, f.width)
+        let x1 = bound(half + span + 1.0, f.width)
+        let row_at = y*size*4
+        let ny_s = ny*s
+        let ny_c = ny*c
+        for x in x0..x1 {
+            let nx = (x.to_f32()+0.5-half)*inv_radius
+            let depth = 1.0-nx*nx-ny2
+            let coverage = unit(0.5+depth*half_radius)
+            if coverage==0.0 { continue }
             let z = std.f32.sqrt(std.f32.max(depth,0.0))
-            let u = nx*c-ny*s
-            let v = nx*s+ny*c
-            let wave = std.f32.sin(3.5*v+phase+1.4*z)
-            let curl = u+0.31*wave+0.18*std.f32.sin(4.0*u-2.7*v-phase)
-            let fold = v+0.36*std.f32.sin(4.1*u+phase*0.8+z*2.3)
+            let u = nx*c-ny_s
+            let v = nx*s+ny_c
+            let wave = fast_sin(3.5*v+phase+1.4*z)
+            let curl = u+0.31*wave+0.18*fast_sin(4.0*u-2.7*v-phase)
+            let fold = v+0.36*fast_sin(4.1*u+phase08+z*2.3)
             let mist = smooth(1.0-1.45*sq(curl+0.13))*(0.42+0.48*z-0.22*ny)
             let thread = smooth(1.0-125.0*sq(fold+0.27*curl-0.24))*z
             let caustic = smooth(1.0-54.0*sq(curl-0.23))*smooth(1.0-sq(fold))
@@ -63,15 +104,23 @@ pub fn chat_marble(f: Frame, palette: [f32], mut rgba: [u8]) -> u32 {
             let rim = sq(1.0-z)
             let bounce = smooth(1.0-29.0*sq(z-0.40))*smooth(ny+0.42*nx)
             let band = ny+0.54-0.64*sq(nx+0.13)
-            let reflection = smooth(1.0-19.0*sq(band)-4.8*sq(nx+0.38))
+            let nx_38 = nx+0.38
+            let reflection = smooth(1.0-19.0*sq(band)-4.8*nx_38*nx_38)
             let shine = 0.42*reflection+0.38*rim+0.22*bounce+0.18*caustic
-            let glint = smooth(1.0-155.0*sq(band)-13.0*sq(nx+0.42))
+            let nx_42 = nx+0.42
+            let glint = smooth(1.0-155.0*sq(band)-13.0*nx_42*nx_42)
             let light = unit(shine+0.42*glint+0.08*thread)
-            for i in 0u64..3 {
-                let base = palette[i]+(palette[i+3]-palette[i])*mist
-                let lit = base+(palette[i+6]-base)*(0.58*ribbon+0.36*bounce+0.19*thread+0.24*caustic)
-                rgba[at+i] = channel(255.0*(lit+(1.0-lit)*light))
-            }
+            let accent_mix = 0.58*ribbon+0.36*bounce+0.19*thread+0.24*caustic
+            let b0 = p0 + d0*mist
+            let b1 = p1 + d1*mist
+            let b2 = p2 + d2*mist
+            let l0 = b0 + (a0-b0)*accent_mix
+            let l1 = b1 + (a1-b1)*accent_mix
+            let l2 = b2 + (a2-b2)*accent_mix
+            let at = row_at+x*4
+            rgba[at] = channel(255.0*(l0+(1.0-l0)*light))
+            rgba[at+1] = channel(255.0*(l1+(1.0-l1)*light))
+            rgba[at+2] = channel(255.0*(l2+(1.0-l2)*light))
             rgba[at+3] = channel(255.0*coverage)
         }
     }

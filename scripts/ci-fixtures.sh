@@ -1,23 +1,53 @@
 #!/usr/bin/env bash
-# The two builders share only immutable compiler objects. Each owns its store.
+# Builders share only immutable compiler objects. Each worker owns its store.
 set -euo pipefail
-cache=$(realpath "${TOT_CI_FIXTURE_DIR:?}")
+cache=""
+if [[ -n "${TOT_CI_FIXTURE_DIR:-}" ]]; then
+  cache=$(realpath "${TOT_CI_FIXTURE_DIR}")
+fi
+jobs="${BLOOD_JOBS:-4}"
+if ! [[ "$jobs" =~ ^[0-9]+$ ]] || (( jobs < 1 )); then
+  jobs=4
+elif (( jobs > 8 )); then
+  jobs=8
+fi
 peers=("$@")
+if (( jobs > ${#peers[@]} )); then
+  jobs=${#peers[@]}
+fi
 cd backend/blood-fixtures
 
 build_peers() {
-  local slot=$1 i peer
-  for ((i = slot; i < ${#peers[@]}; i += 2)); do
+  local slot=$1 i peer target store
+  if [[ -n "$cache" ]]; then
+    store=".blood/ci-store-$slot"
+  else
+    store=".blood/local-store-$slot"
+  fi
+  for ((i = slot; i < ${#peers[@]}; i += jobs)); do
     peer=${peers[i]}
-    if [[ ! -x "$cache/$peer" ]]; then
-      blood --db ".blood/ci-store-$slot" build --dev "$peer.main" -o "$cache/$peer"
+    if [[ -n "$cache" ]]; then
+      if [[ ! -x "$cache/$peer" ]]; then
+        blood --db "$store" build --dev "$peer.main" -o "$cache/$peer"
+      fi
+    else
+      if [[ "$peer" == *_fixture ]]; then
+        target="../blood/$peer"
+      else
+        target="../blood/.blood/$peer"
+      fi
+      blood --db "$store" build --dev "$peer.main" -o "$target"
     fi
   done
 }
 
-build_peers 0 & first=$!
-build_peers 1 & second=$!
+pids=()
+for ((slot = 0; slot < jobs; slot++)); do
+  build_peers "$slot" &
+  pids+=("$!")
+done
 status=0
-wait "$first" || status=$?
-wait "$second" || status=$?
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=$?
+done
 exit "$status"

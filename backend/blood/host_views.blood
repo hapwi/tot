@@ -111,34 +111,67 @@ priv fn release_manifest(path: str) -> Option<str> needs { std.sys.Fs } {
 
 fn identity(tx: Tx, req: http.Request, release: str, endpoint: str, hostname: str, network: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let compact = query_arg(req,"identity","")=="1"
-    let chat = stored_json(tx, "chat-t3-runtime")?
-    let previous = stored_json(tx, "tot-project-import-source")?
-    let connection = if compact && release==DEV_HOST { std.json.Value.Null } else { stored_json(tx,"connection")? }
+    let instance_raw = "null"
+    let chat_raw = "null"
+    let previous_raw = "null"
+    let connection_raw = "null"
+    {
+        let rows = prepare(tx,"SELECT key,value FROM settings WHERE key IN ('pairing:instanceId','chat-t3-runtime','tot-project-import-source','connection')")?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let k = column(rows,0)?
+            let v = column(rows,1)?
+            if k=="pairing:instanceId" { instance_raw = v }
+            else if k=="chat-t3-runtime" { chat_raw = v }
+            else if k=="tot-project-import-source" { previous_raw = v }
+            else if k=="connection" { connection_raw = v }
+        }
+    }
+    let chat = if chat_raw=="null" { std.json.Value.Null } else { std.json.decode<std.json.Value>(chat_raw)? }
+    let previous = if previous_raw=="null" { std.json.Value.Null } else { std.json.decode<std.json.Value>(previous_raw)? }
+    let connection = if (compact && release==DEV_HOST) || connection_raw=="null" { std.json.Value.Null } else { std.json.decode<std.json.Value>(connection_raw)? }
+    if compact {
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        w.field_raw("instanceId",instance_raw)?
+        match try chat.get("environmentId") {
+            .Ok(v) => w.field_raw("chatEnvironmentId",std.json.encode(v))?,
+            .Err(_) => w.field_null("chatEnvironmentId"),
+        }
+        match try connection.get("environmentId") {
+            .Ok(v) => w.field_raw("workerEnvironmentId",std.json.encode(v))?,
+            .Err(_) => w.field_null("workerEnvironmentId"),
+        }
+        match try previous.get("environmentId") {
+            .Ok(v) => w.field_raw("previousWorkerEnvironmentId",std.json.encode(v))?,
+            .Err(_) => w.field_null("previousWorkerEnvironmentId"),
+        }
+        if attr(connection,"owner")=="tot" { w.field_str("projectExecution","tot") } else { w.field_null("projectExecution") }
+        w.field_raw("host",release)?
+        w.end_object()
+        return json_text_response(200,w.finish())
+    }
     let result = std.json.object()
-    result.push("instanceId", stored_json(tx, "pairing:instanceId")?)
+    result.push("instanceId", std.json.decode<std.json.Value>(instance_raw)?)
     result.push("chatEnvironmentId", chat.get("environmentId") ?? std.json.Value.Null)
     result.push("workerEnvironmentId", connection.get("environmentId") ?? std.json.Value.Null)
     result.push("previousWorkerEnvironmentId", previous.get("environmentId") ?? std.json.Value.Null)
     result.push("projectExecution", if attr(connection,"owner")=="tot" { std.json.Value.Str { value: "tot" } } else { std.json.Value.Null })
-    if compact {
-        result.push("host", std.json.decode<std.json.Value>(release)?)
-    } else {
-        // Only the typed public device fields may cross this boundary.
-        let public: Vec<Device> = Vec.new()
-        for record in devices(tx)? { public.push(record.device.clone()) }
-        result.push("devices",std.json.decode<std.json.Value>(std.json.encode(public))?)
-        let current = chat_device(tx,req)?
-        let control = true
-        if current!="" {
-            control = terminal_control(tx,request_hash(req))?
-        }
-        let platform = if std.os.target() is .Linux { "linux" } else { "darwin" }
-        let details = first(tx,r#"SELECT json_patch(json_set(?1,'$.name',?2,'$.platform',?3,'$.endpoint',?4,
-            '$.networkManaged',json('false'),
-            '$.execution','host','$.canManageHost',json(?5),'$.canManageDevices',json(?5),
-            '$.currentDeviceId',nullif(?6,'')),?7)"#,
-            [release.clone(),hostname.clone(),platform,endpoint.clone(),std.json.encode(control),current,network.clone()],"")?
-        result.push("host",std.json.decode<std.json.Value>(details)?)
+    // Only the typed public device fields may cross this boundary.
+    let public: Vec<Device> = Vec.new()
+    for record in devices(tx)? { public.push(record.device.clone()) }
+    result.push("devices",std.json.decode<std.json.Value>(std.json.encode(public))?)
+    let current = chat_device(tx,req)?
+    let control = true
+    if current!="" {
+        control = terminal_control(tx,request_hash(req))?
     }
+    let platform = if std.os.target() is .Linux { "linux" } else { "darwin" }
+    let details = first(tx,r#"SELECT json_patch(json_set(?1,'$.name',?2,'$.platform',?3,'$.endpoint',?4,
+        '$.networkManaged',json('false'),
+        '$.execution','host','$.canManageHost',json(?5),'$.canManageDevices',json(?5),
+        '$.currentDeviceId',nullif(?6,'')),?7)"#,
+        [release.clone(),hostname.clone(),platform,endpoint.clone(),std.json.encode(control),current,network.clone()],"")?
+    result.push("host",std.json.decode<std.json.Value>(details)?)
     http.Response.json(200, std.json.ObjectBuilder.finish(move result))
 }

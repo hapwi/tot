@@ -57,7 +57,14 @@ fn settled_chat_page(db: u64, req: http.Request, endpoint: str, instance: str, n
     transaction(db,false,|mut host: Tx| -> Option<http.Response> {
         if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return .Some(rejected) }
         let raw = chat_owner(host,host)?
-        if raw=="" { return .None }
+        if raw=="" {
+            let paused = stored_json(host,"coordinator-backend")?.as_str() == .Some("paused")
+            if paused || !marked(host,"chat-current-session")? ||
+                first(host,"SELECT 1 FROM tot_chat_origin LIMIT 1",[],"")? == "" {
+                return .Some(chat_page(host,host,req,"")?)
+            }
+            return .None
+        }
         let session = std.json.decode<std.json.Value>(raw)?
         let sid = attr(session,"id")
         let thread = attr(session,"threadId")

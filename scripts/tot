@@ -3,10 +3,22 @@
 set -eu
 cd "$(dirname "$0")/.."
 unset BLOOD_DB BLOOD_TARGET BLOOD_DAEMON
-(cd scripts/blood && mkdir -p .blood && blood build --dev -o .blood/tot-tools >&2)
+bin=scripts/blood/.blood/tot-tools
+ver_file=scripts/blood/.blood/tot-tools.ver
+blood_ver=$(cd scripts/blood && blood --version)
+need_build=0
+if [ ! -x "$bin" ] || [ ! -f "$ver_file" ] || [ "$(cat "$ver_file")" != "$blood_ver" ]; then
+  need_build=1
+elif [ -n "$(find scripts/blood -maxdepth 2 -type f \( -name '*.blood' -o -name 'package.lock' \) -newer "$bin" 2>/dev/null | head -n 1)" ]; then
+  need_build=1
+fi
+if [ "$need_build" -eq 1 ]; then
+  (cd scripts/blood && mkdir -p .blood && blood build --dev -o ".blood/tot-tools.$$" >&2 && mv -f ".blood/tot-tools.$$" .blood/tot-tools)
+  printf '%s\n' "$blood_ver" > "$ver_file"
+fi
 if [ "${1-}" = relay ]; then
   shift
-  scripts/blood/.blood/tot-tools build-relay >&2
+  "$bin" build-relay >&2
   exec backend/blood/.blood/tot-relay "$@"
 fi
-exec scripts/blood/.blood/tot-tools "$@"
+exec "$bin" "$@"

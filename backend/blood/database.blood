@@ -25,8 +25,10 @@ shareable service SQLite {
     fn count(stmt: u64) -> i32;
     fn step(stmt: u64) -> i32;
     fn size(stmt: u64, column: i32) -> i32;
+    fn is_null(stmt: u64, column: i32) -> bool;
     fn copy(stmt: u64, column: i32, mut buf_out: [u8]) -> i32;
     fn finish(stmt: u64) -> i32;
+    fn total_changes(db: u64) -> i64;
 }
 
 fn savepoint_sql(sql: str) -> bool {
@@ -125,6 +127,10 @@ layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
         if bsqlite.c_bs_column_text(stmt,column.to_u32(),mut out,mut n)!=bsqlite.ABI_OK || n>2147483647 { return -1 }
         n.to_i32()
     }
+    fn is_null(stmt: u64, column: i32) -> bool {
+        let kind = 0u32
+        bsqlite.c_bs_column_type(stmt,column.to_u32(),mut kind)==bsqlite.ABI_OK && kind==bsqlite.ABI_NULL
+    }
     fn copy(stmt: u64, column: i32, mut buf_out: [u8]) -> i32 {
         let n = 0u64
         let rc = db_status(bsqlite.c_bs_column_text(stmt,column.to_u32(),mut buf_out,mut n))
@@ -132,4 +138,123 @@ layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
         rc
     }
     fn finish(stmt: u64) -> i32 { db_status(bsqlite.c_bs_finalize(stmt)) }
+    fn total_changes(db: u64) -> i64 {
+        let n = 0i64
+        if bsqlite.c_bs_total_changes(db,mut n)!=bsqlite.ABI_OK { return -1 }
+        n
+    }
+}
+
+struct CachedStmt { sql: Vec<u8>, stmt: u64 }
+struct ActiveStmt { db: u64, sql: Vec<u8> }
+struct StmtCache { pools: Map<u64, Vec<CachedStmt>>, active: Map<u64, ActiveStmt> }
+
+priv fn stmt_cacheable(sql: [u8]) -> bool {
+    if sql.len==0 || sql.len>8192 { return false }
+    let i = 0u64
+    while i<sql.len && (sql[i]==32 || sql[i]==9 || sql[i]==10 || sql[i]==13) { i+=1 }
+    if i>=sql.len { return false }
+    let b = sql[i]
+    // Cache SELECT/WITH/INSERT/UPDATE/DELETE and read-only PRAGMA data_version.
+    b==83 || b==115 || b==87 || b==119 || b==73 || b==105 || b==85 || b==117 || b==68 || b==100 ||
+        (sql.len-i==19 && (b==80 || b==112) && sql[i+7]==100)
+}
+
+priv fn exec_keeps_cache(sql: str) -> bool {
+    sql=="BEGIN" || sql=="BEGIN IMMEDIATE" || sql=="COMMIT" || sql=="ROLLBACK" ||
+        savepoint_sql(sql) || sql.starts_with("PRAGMA busy_timeout") || sql=="PRAGMA foreign_keys=ON" ||
+        sql=="PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"
+}
+
+priv fn bytes_equal(a: [u8], b: [u8]) -> bool {
+    if a.len!=b.len { return false }
+    for i in 0u64..a.len { if a[i]!=b[i] { return false } }
+    true
+}
+
+priv fn copy_sql(sql: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(sql.len)
+    for b in sql { out.push(b) }
+    out
+}
+
+fn drain_stmt_cache(cache: std.sync.Shared<std.sync.Mutex<StmtCache>>, db: u64) needs { SQLite } {
+    let stmts = std.sync.Shared.with_mutex(cache,|mut c: StmtCache| -> Vec<u64> {
+        let out: Vec<u64> = []
+        if db==0 {
+            let keys: Vec<u64> = []
+            for (k,_) in c.pools.entries() { keys.push(k) }
+            for k in keys {
+                if c.pools.remove(k) is .Some(entries) {
+                    for e in entries { out.push(e.stmt) }
+                }
+            }
+        } else if c.pools.remove(db) is .Some(entries) {
+            for e in entries { out.push(e.stmt) }
+        }
+        out
+    })
+    for stmt in stmts { let _ = SQLite.finish(stmt) }
+}
+
+layer SQLite.Cached(cache: std.sync.Shared<std.sync.Mutex<StmtCache>>): SQLite needs { SQLite, std.sys.Fs } {
+    fn close(db: u64) -> i32 {
+        drain_stmt_cache(cache,db)
+        SQLite.close(db)
+    }
+    fn exec(db: u64, sql: str) -> i32 {
+        if !exec_keeps_cache(sql) { drain_stmt_cache(cache,db) }
+        SQLite.exec(db,sql)
+    }
+    fn prepare(db: u64, sql: [u8]) -> (i32,u64) {
+        if !stmt_cacheable(sql) { return SQLite.prepare(db,sql) }
+        let hit = std.sync.Shared.with_mutex(cache,|mut c: StmtCache| -> u64 {
+            if c.pools.remove(db) is .Some(pool) {
+                let found = 0u64
+                for i in 0u64..pool.len() {
+                    if bytes_equal(pool[i].sql.view_of(),sql) {
+                        if (try pool.swap_remove(i)) is .Ok(entry) {
+                            found = entry.stmt
+                            c.active.insert(found,ActiveStmt { db, sql: move entry.sql })
+                            break
+                        }
+                    }
+                }
+                if !pool.is_empty() { c.pools.insert(db,move pool) }
+                return found
+            }
+            0u64
+        })
+        if hit!=0 { return (0,hit) }
+        let (rc,stmt) = SQLite.prepare(db,sql)
+        if rc==0 && stmt!=0 {
+            let owned = copy_sql(sql)
+            std.sync.Shared.with_mutex(cache,|mut c: StmtCache| {
+                c.active.insert(stmt,ActiveStmt { db, sql: move owned })
+            })
+        }
+        (rc,stmt)
+    }
+    fn finish(stmt: u64) -> i32 {
+        let entry = std.sync.Shared.with_mutex(cache,|mut c: StmtCache| -> Option<ActiveStmt> {
+            c.active.remove(stmt)
+        })
+        let .Some(active) = move entry else { return SQLite.finish(stmt) }
+        if bsqlite.c_bs_reset(stmt)==bsqlite.ABI_OK && bsqlite.c_bs_clear_bindings(stmt)==bsqlite.ABI_OK {
+            let evicted = std.sync.Shared.with_mutex(cache,|mut c: StmtCache| -> u64 {
+                let pool = c.pools.remove(active.db) ?? []
+                pool.push(CachedStmt { sql: move active.sql, stmt })
+                let drop_stmt = 0u64
+                if pool.len()>48 {
+                    if (try pool.remove(0)) is .Ok(old) { drop_stmt = old.stmt }
+                }
+                c.pools.insert(active.db,move pool)
+                drop_stmt
+            })
+            if evicted!=0 { let _ = SQLite.finish(evicted) }
+            return 0
+        }
+        SQLite.finish(stmt)
+    }
+    ..
 }

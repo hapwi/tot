@@ -198,6 +198,10 @@ fn expire_remote_grants(host: Tx, now: i64) needs { SQLite } fails { DbError } {
 fn serve_environment_streams()
     needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    for _ in 0u64..8 {
+        if std.tasks.scope_cancelled() { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
