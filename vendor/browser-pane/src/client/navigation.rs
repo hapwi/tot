@@ -78,7 +78,7 @@ impl BrowserHost {
             self.cancel_download_save_requests(id);
             self.send(HostMsg::CloseTab { tab_id: id });
             if self.focused_tab == Some(id) {
-                self.focused_tab = if self.tabs.is_empty() {
+                self.focused_tab = if !self.auto_focus || self.tabs.is_empty() {
                     None
                 } else {
                     Some(self.tabs[pos.min(self.tabs.len() - 1)].id)

@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::Instant;
 
+mod address;
 mod controls;
 mod inline_visual;
 mod device;
@@ -167,6 +168,7 @@ pub(crate) struct Tab {
     pub id: TabId,
     pub url: String,
     pub title: String,
+    pub favicon: Option<rune::Pixels>,
     pub loading: bool,
     committed: bool,
     pub back: bool,
@@ -199,6 +201,9 @@ impl Tab {
         self.artifact.is_none() && (self.url == HOME || self.url.is_empty())
     }
     fn shareable(&self) -> bool { self.artifact.is_none() && !self.private_sign_in }
+    fn personal_history(&self) -> bool {
+        self.shareable() && !self.agent_disposable && !self.bot_controlled()
+    }
     pub(crate) fn bot_controlled(&self) -> bool { crate::browser_engine::bot_input(self.id) }
     /// The strip label: the page's own title, else its host, else "New tab".
     pub(crate) fn label(&self) -> String {
@@ -246,6 +251,9 @@ pub struct Browser {
     pub(crate) active: usize,
     pub address: TextEdit,
     start_address: TextEdit,
+    address_edit: Option<address::Edit>,
+    select_address_on_click: bool,
+    address_widths: [f32; 2],
     pub error: Option<String>,
     engine: Option<Engine>,
     inline: Option<inline_visual::Active>,
@@ -262,7 +270,7 @@ pub struct Browser {
     float_window: Option<(TabId, rune::WindowHandle)>,
     copied: Option<String>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-    chromium_pointer: Option<(TabId, [f32; 2])>,
+    chromium_pointer: Option<(TabId, [f32; 2], Instant)>,
     generation: u64,
     rect: Option<[f32; 4]>,
     /// Where each frame draws the viewport, through the Work area's slide and resize springs.
@@ -354,15 +362,16 @@ pub(crate) fn resolve(input: &str) -> String {
     if allowed(t) {
         return if t.eq_ignore_ascii_case(HOME) { HOME.into() } else { t.into() };
     }
-    let hostish = !t.contains(char::is_whitespace)
-        && (t.contains('.') || t.starts_with("localhost") || t.contains(':'))
-        && !t.contains("://");
-    if hostish {
-        let local = t.starts_with("localhost") || t.starts_with("127.") || t.starts_with("[::1]");
-        let url = format!("{}://{t}", if local { "http" } else { "https" });
-        if allowed(&url) {
-            return url;
-        }
+    let authority = t.split(['/', '?', '#']).next().unwrap_or_default();
+    if !t.contains(char::is_whitespace) && !t.contains("://") && !authority.contains('@')
+        && (authority.contains(['.', ':']) || authority.eq_ignore_ascii_case("localhost"))
+        && let Ok(url) = reqwest::Url::parse(&format!("https://{t}"))
+        && let Some(host) = url.host_str()
+    {
+        let host = host.trim_end_matches('.');
+        let local = host == "localhost" || host.ends_with(".localhost") || host == "[::1]"
+            || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+        return format!("{}://{t}", if local { "http" } else { "https" });
     }
     let q: String = t
         .bytes()
@@ -384,6 +393,9 @@ impl Browser {
             active: 0,
             address: TextEdit::new(""),
             start_address: TextEdit::new(""),
+            address_edit: None,
+            select_address_on_click: false,
+            address_widths: [0.; 2],
             error: None,
             engine: None,
             inline: None,
@@ -448,6 +460,7 @@ impl Browser {
         }
     }
     fn sync_address(&mut self) {
+        self.address_edit = None;
         if self.notice.as_deref() == Some(ADDRESS_PROTOCOL_NOTICE) {
             self.notice = None;
         }
@@ -457,7 +470,7 @@ impl Browser {
         if self.address.text != value {
             self.address = TextEdit::new(value);
         }
-        if value.is_empty() && !self.start_address.text.is_empty() {
+        if !self.start_address.text.is_empty() {
             self.start_address = TextEdit::new("");
         }
     }
@@ -475,7 +488,7 @@ impl Browser {
     fn add_tab(&mut self, id: TabId, url: String) {
         EMPTIED.with(|e| e.set(false));
         self.tabs.push(Tab {
-            id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
+            id, url, title: String::new(), favicon: None, loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             cursor: Cursor::Default,
@@ -504,12 +517,7 @@ impl Browser {
         // Reopening creates a fresh page with no opener, grants or stored content.
         if tab.shareable() && !tab.blank() && !tab.extension_page && tab.opener.is_none()
             && tab.binding.is_none() && !tab.agent_disposable && !tab.bot_controlled()
-            && self.office_tab != Some(tab.id) && tab.url.len() <= 8192
-            && !tab.url.contains(['?', '#']) && Page::new(&tab.url, "").is_some()
-            && let Ok(url) = reqwest::Url::parse(&tab.url)
-            && url.host_str() != Some("accounts.google.com")
-            && !url.path().to_ascii_lowercase().split('/').any(|part|
-                matches!(part, "login" | "signin" | "sign-in" | "oauth" | "oauth2" | "authorize" | "callback" | "auth"))
+            && self.office_tab != Some(tab.id) && library::revisitable(&tab.url)
         {
             self.closed_pages.retain(|(_, page)| page != &tab.url);
             self.closed_pages.push_front((std::time::Instant::now(), tab.url.clone()));
@@ -528,7 +536,7 @@ impl Browser {
         if self.tabs.is_empty() {
             EMPTIED.with(|e| e.set(true));
         }
-        self.sync_address();
+        if was_active { self.sync_address(); }
     }
     pub(crate) fn has_closed_page(&self) -> bool {
         self.closed_pages.iter().any(|(_, url)| !self.tabs.iter().any(|tab| &tab.url == url))
@@ -558,6 +566,15 @@ impl Browser {
     pub(crate) fn focus_start(&self, tx: &mut Tx) {
         self.send(Cmd::FocusParent);
         tx.focus_when_shown(START_KEY, true);
+    }
+    /// Called for a user choosing a tab, never for an agent opening or closing one.
+    pub(crate) fn focus_selected_page(&self, tx: &mut Tx) {
+        let Some(tab) = self.tab().filter(|t| !t.bot_controlled() && !t.floating) else { return; };
+        if tab.blank() {
+            self.focus_start(tx);
+        } else if crate::browser_engine::chromium_requested() {
+            tx.focus_when_shown("browser-viewport", false);
+        }
     }
     pub(crate) fn set_annotation_target(&mut self, target: Option<crate::Page>) {
         self.annotation_target = target;
@@ -600,22 +617,29 @@ impl Browser {
         }
     }
     pub fn navigate(&mut self, input: &str) {
+        self.open_address(input, false);
+    }
+    fn open_address(&mut self, input: &str, new_tab: bool) -> bool {
         if let Some(tab) = self.tab()
-            && (tab.artifact.is_some() || !self.can_navigate()) { return; }
+            && (tab.artifact.is_some() || (new_tab && tab.private_sign_in) || !self.can_navigate()) { return false; }
         let input = input.trim();
         let unsupported = reqwest::Url::parse(input).is_ok_and(|url| match url.scheme() {
-            "http" | "https" => false,
+            "http" | "https" => !allowed(input) || !url.username().is_empty() || url.password().is_some(),
             "about" => !allowed(input),
             "blob" | "data" | "file" | "ftp" | "javascript" | "mailto" | "tel" => true,
             scheme => input.get(scheme.len()..).is_some_and(|suffix| suffix.starts_with("://")),
         });
-        if unsupported {
+        // A pasted user:password@host without a scheme must not become a search.
+        let credentials = input.split(['/', '?', '#']).next().and_then(|s| s.rsplit_once('@'))
+            .is_some_and(|(user, _)| user.contains(':') && !user.contains(char::is_whitespace));
+        if unsupported || credentials {
             self.notice = Some(ADDRESS_PROTOCOL_NOTICE.into());
-            return;
+            return false;
         }
         let url = resolve(input);
-        if self.tabs.is_empty() {
-            return self.insert_tab(next_tab_id(), url);
+        if self.tabs.is_empty() || new_tab {
+            self.insert_tab(next_tab_id(), url);
+            return true;
         }
         if self.active_blank() { self.park(); }
         let tab = &mut self.tabs[self.active];
@@ -627,6 +651,7 @@ impl Browser {
         let id = tab.id;
         self.send(Cmd::Load { id, url });
         self.sync_address();
+        true
     }
     fn on_active(&self, cmd: impl FnOnce(TabId) -> Cmd) {
         if let Some(t) = self.tab() {
@@ -644,6 +669,10 @@ impl Browser {
     pub fn reload(&mut self) {
         if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Reload { id, hard: false });
+    }
+    fn stop(&mut self) {
+        if !self.can_navigate() { return; }
+        self.on_active(|id| Cmd::Stop { id });
     }
     fn can_navigate(&mut self) -> bool {
         if let Some(tab) = self.tab().filter(|tab| tab.bot_controlled()) {
@@ -935,9 +964,16 @@ impl Browser {
             Event::ChromiumCursor { id, cursor } =>
                 find(&mut self.tabs, id).is_some_and(|tab| update(&mut tab.cursor, cursor)),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            Event::ChromiumFavicon { id, icon } => {
+                let Some(tab) = find(&mut self.tabs, id) else { return false; };
+                tab.favicon = icon.as_deref().and_then(extensions::icon_pixels);
+                true
+            }
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::ChromiumPointer { id, point } => {
                 if active != Some(id) { return false; }
-                update(&mut self.chromium_pointer, point.map(|point| (id, point)))
+                let expires = Instant::now() + std::time::Duration::from_millis(700);
+                self.chromium_pointer.replace((id, point, expires)).is_none_or(|(tab, last, _)| tab != id || last != point)
             }
             Event::Url { id, url } => {
                 let Some(t) = find(&mut self.tabs, id) else { return false; };
@@ -952,14 +988,14 @@ impl Browser {
                 self.error = None;
                 if navigated && active == Some(id) {
                     if self.panel == Some(Panel::Annotate) { self.dismiss_panel(); }
-                    self.sync_address();
+                    if self.address_edit.is_none() { self.sync_address(); }
                 }
                 navigated || recovered
             }
             Event::Title { id, title } => {
                 if let Some(t) = find(&mut self.tabs, id) {
                     if t.artifact.is_some() || !update(&mut t.title, title) { return false; }
-                    if !t.private_sign_in && !t.title.trim().is_empty()
+                    if t.personal_history() && !t.title.trim().is_empty()
                         && let Some(page) = Page::new(&t.url, &t.title)
                         && self.library.update_recent_title(page)
                     {
@@ -982,7 +1018,7 @@ impl Browser {
                 changed
             }
             Event::Visited { id } => {
-                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.shareable())
+                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.personal_history())
                     && let Some(page) = Page::new(&tab.url, &tab.title)
                     && self.library.remember(page)
                 {
@@ -1136,16 +1172,19 @@ impl Browser {
             Shortcut::Address => {
                 self.send(Cmd::FocusParent);
                 tx.focus(ADDRESS_KEY, true);
-                tx.select_all_text(ADDRESS_KEY);
+                self.address.set_selection(0, self.address.text.len());
             }
             Shortcut::NewTab => {
                 self.new_tab(HOME);
                 self.focus_start(tx);
             }
-            Shortcut::CloseTab => self.close_tab(self.active),
+            Shortcut::CloseTab => {
+                self.close_tab(self.active);
+                self.focus_selected_page(tx);
+            }
             Shortcut::Reload => self.reload(),
             Shortcut::HardReload => {
-                if !self.user_input(self.active) { return; }
+                if !self.can_navigate() { return; }
                 self.on_active(|id| Cmd::Reload { id, hard: true });
             }
             Shortcut::ZoomIn => self.adjust_zoom(1),
@@ -1229,16 +1268,25 @@ impl Browser {
             self.find(m.shift);
             return true;
         }
-        if key.key == Key::Escape && tx.focused() == Some(ADDRESS_KEY) {
-            self.sync_address();
-            if self.tab().is_some_and(|t| !t.blank() && !t.bot_controlled()) {
-                tx.focus("browser-viewport", false);
-            } else {
-                tx.blur();
-            }
+        if key.key == Key::Escape && matches!(tx.focused(), Some(ADDRESS_KEY | START_KEY)) {
+            return self.address_key(tx.focused() == Some(START_KEY), key, tx);
+        }
+        let page_focus = matches!(tx.focused(), None | Some("browser-viewport"));
+        let browser_focus = tx.focused().is_none_or(|key| key.starts_with("browser-"));
+        if page_focus && key.key == Key::Escape && m == rune::Mods::default()
+            && self.tab().is_some_and(|t| t.loading && !t.blank() && t.artifact.is_none())
+        {
+            self.stop();
             return true;
         }
         let s = match &key.key {
+            Key::BrowserBack if browser_focus => Shortcut::Back,
+            Key::BrowserForward if browser_focus => Shortcut::Forward,
+            Key::Left if page_focus && !cfg!(target_os = "macos") && m.alt && !m.shift && !m.ctrl && !m.logo => Shortcut::Back,
+            Key::Right if page_focus && !cfg!(target_os = "macos") && m.alt && !m.shift && !m.ctrl && !m.logo => Shortcut::Forward,
+            Key::Function(5) if browser_focus && !m.alt && !m.logo && (m.ctrl || m.shift) => Shortcut::HardReload,
+            Key::Function(5) if browser_focus && m == rune::Mods::default() => Shortcut::Reload,
+            Key::Function(6) if browser_focus && m == rune::Mods::default() => Shortcut::Address,
             _ if key.is_command('l') => Shortcut::Address,
             _ if key.is_command('t') && m.shift && !m.alt => Shortcut::ReopenTab,
             _ if key.is_command('t') && !m.shift && !m.alt => Shortcut::NewTab,
@@ -1270,6 +1318,13 @@ fn tool<S: 'static>(
     c: &ThemeColors,
     press: impl Fn(&mut S) + 'static,
 ) -> El {
+    tool_tx(key, label, glyph, enabled, c, move |s, _| press(s))
+}
+
+fn tool_tx<S: 'static>(
+    key: &str, label: &str, glyph: &'static Icon, enabled: bool, c: &ThemeColors,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
     let b = el()
         .key(key)
         .size(28., 28.)
@@ -1280,17 +1335,7 @@ fn tool<S: 'static>(
         .label(label)
         .help(label)
         .child(icon(glyph, 15.).color(if enabled { c.secondary } else { c.muted.alpha(0.45) }));
-    if enabled { b.cursor(Cursor::Pointer).focusable(true).hover_fill(c.well_hover).on_press(press) } else { b }
-}
-
-impl Browser {
-    /// Opens what the address field holds.
-    fn go(&mut self, start: bool) {
-        let input = if start { &self.start_address } else { &self.address }.text.clone();
-        if !input.trim().is_empty() {
-            self.navigate(&input);
-        }
-    }
+    if enabled { b.cursor(Cursor::Pointer).focusable(true).hover_fill(c.well_hover).on_press_tx(press) } else { b }
 }
 
 /// The address field. `start` is the large search on the start page.
@@ -1309,13 +1354,28 @@ fn address<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeCo
             let b = get(s);
             if start { &mut b.start_address } else { &mut b.address }
         })
-        .on_focus_change(move |s: &mut S, focused, _| {
-            let browser = get(s);
-            if focused && !browser.active_blank() {
-                browser.send(Cmd::FocusParent);
+        .on_input_change(move |s: &mut S, _| get(s).edit_address(start))
+        .on_input_key(move |s: &mut S, ev, tx| get(s).address_key(start, ev, tx))
+        .on_input_selection(move |s: &mut S, _| {
+            let b = get(s);
+            // Rune places the pointer caret after the focus callback. Only
+            // override that first placement, leaving drags and later clicks alone.
+            if !start && std::mem::take(&mut b.select_address_on_click) && b.address.selected().is_empty() {
+                b.address.set_selection(0, b.address.text.len());
             }
         })
-        .on_submit(move |s: &mut S, _| get(s).go(start));
+        .on_focus_change(move |s: &mut S, focused, tx| {
+            let browser = get(s);
+            browser.select_address_on_click = focused && !start && !tx.by_keys() && !tx.mods().shift;
+            if !focused {
+                browser.address_blur(start);
+            } else if !browser.active_blank() {
+                browser.send(Cmd::FocusParent);
+                if !start { browser.address.set_selection(0, browser.address.text.len()); }
+            }
+        })
+        .on_submit(move |s: &mut S, tx| get(s).go(start, false, tx));
+    let input = address::combobox(input, b, start);
     let go = el()
         .key(if start { "browser-start-go" } else { "browser-go" })
         .size(if start { 32. } else { 24. }, if start { 32. } else { 24. })
@@ -1326,13 +1386,15 @@ fn address<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeCo
         .label("Go")
         .child(icon(&GO, if start { 15. } else { 13. }).color(if ready { c.text } else { c.muted.alpha(0.45) }));
     let go = if ready {
-        go.cursor(Cursor::Pointer).focusable(true).hover_fill(c.hover).on_press(move |s: &mut S| get(s).go(start))
+        go.cursor(Cursor::Pointer).focusable(true).preserve_focus_on_press(true).hover_fill(c.hover)
+            .on_press_tx(move |s: &mut S, tx| get(s).go(start, tx.mods().cmd, tx))
     } else {
         go
     };
     let field = row()
         .grow(1.)
         .min_w(0.)
+        .on_layout(move |s: &mut S, rect| get(s).address_widths[start as usize] = rect[2])
         .items_center()
         .child(icon(&icons::SEARCH, if start { 16. } else { 14. }).color(c.muted))
         .child(input)
@@ -1517,7 +1579,7 @@ fn chromium_surface<S: 'static>(
         view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
         view = surface.draw(view).surface_unscaled(fixed.is_none() && !surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
-    if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id && crate::browser_engine::bot_input(id)) {
+    if let Some((_, [x, y], _)) = browser.chromium_pointer.filter(|(tab, ..)| *tab == id && crate::browser_engine::bot_input(id)) {
         let (sx, sy) = page_scale(browser);
         view = view.child(el().absolute(x / sx - 3., y / sy - 2.).size(21., 21.)
             .child(icon(&AGENT_POINTER, 21.).color(agent_blue(c))).inert().a11y_hidden());
@@ -1525,6 +1587,16 @@ fn chromium_surface<S: 'static>(
     let send = move |s: &mut S, value| {
         let b = get(s);
         if b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) && let Some(engine) = &b.engine { engine.chromium_input(id, value); }
+    };
+    let zoom = move |s: &mut S, phase, steps| {
+        let b = get(s);
+        if b.tab().is_some_and(|t| t.id == id)
+            && let Some(chromium) = b.engine.as_ref().and_then(|e| e.chromium.as_ref())
+            && let Some(delta) = chromium.zoom_step(id, phase, steps)
+        {
+            b.adjust_zoom(delta);
+        }
+        true
     };
     view.clip_rounded(0.)
         .frame_motion(rune::Anim::INSTANT)
@@ -1536,6 +1608,10 @@ fn chromium_surface<S: 'static>(
         // or moves focus to another desktop control.
         .on_key_preview(move |s: &mut S, ev, tx| {
             let b = get(s);
+            if crate::work_area::strip_digit(ev).is_some() || crate::work_area::page_cycle(ev).is_some() {
+                b.pending_workspace_shortcut = Some(ev.clone());
+                return true;
+            }
             if b.tab().is_some_and(|t|t.id==id) && b.on_key(ev, tx) { return true; }
             if b.tabs.iter().find(|t|t.id==id).is_none_or(|tab| tab.bot_controlled()) { return false; }
             if ev.is_command('v') && !ev.mods.alt && !ev.mods.shift {
@@ -1595,7 +1671,18 @@ fn chromium_surface<S: 'static>(
             }
             tx.live_only();
         })
+        .on_magnify(move |s: &mut S, m, _| {
+            zoom(s, m.phase, (1. + m.delta).max(0.01).ln() / 1.2_f32.ln())
+        })
         .on_wheel(move |s: &mut S, wheel, tx| {
+            let mods = wheel.mods;
+            let zoom_mod = if cfg!(target_os = "macos") { mods.cmd && !mods.ctrl } else { mods.ctrl && !mods.logo };
+            if zoom_mod && !mods.alt {
+                let steps = if wheel.momentum || wheel.dy == 0. { 0. }
+                    else if wheel.notch && !wheel.precise { wheel.dy.signum() }
+                    else { wheel.dy / 40. };
+                return zoom(s, wheel.phase, steps);
+            }
             let (sx, sy) = page_scale(get(s));
             send(s, Input::Wheel {
                 x: wheel.x * sx, y: wheel.y * sy,
@@ -1637,6 +1724,13 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     } else if b.panel == Some(Panel::Annotate) {
         controls::annotation_toolbar(toolbar, b, get, c)
     } else {
+        let navigation = |key: &str, label: &str, glyph, enabled, action: fn(&mut Browser)| {
+            tool_tx(key, label, glyph, enabled, c, move |s: &mut S, tx| {
+                let b = get(s);
+                action(b);
+                if b.tab().is_some_and(|tab| !tab.bot_controlled()) { tx.focus("browser-viewport", false); }
+            })
+        };
         let history = row()
             .key("browser-history")
             .gap(1.)
@@ -1644,25 +1738,16 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             .radius(10.)
             .continuous_corners()
             .fill(c.well)
-            .child(tool("browser-back", "Back", &BACK, active.is_some_and(|t| t.back), c, move |s: &mut S| get(s).back()))
-            .child(tool("browser-forward", "Forward", &FORWARD, active.is_some_and(|t| t.forward), c, move |s: &mut S| get(s).forward()));
+            .child(navigation("browser-back", "Back", &BACK, active.is_some_and(|t| t.back), Browser::back))
+            .child(navigation("browser-forward", "Forward", &FORWARD, active.is_some_and(|t| t.forward), Browser::forward));
         let toolbar = toolbar
             .child(history)
-            .child(tool(
+            .child(navigation(
                 "browser-reload",
                 if loading { "Stop loading" } else { "Reload page" },
                 if loading { &STOP } else { &RELOAD },
                 has && !b.active_blank(),
-                c,
-                move |s: &mut S| {
-                    let browser = get(s);
-                    if loading {
-                        if !browser.user_input(browser.active) { return; }
-                        browser.on_active(|id| Cmd::Stop { id });
-                    } else {
-                        browser.reload();
-                    }
-                },
+                if loading { Browser::stop } else { Browser::reload },
             ))
             .child(address(b, get, c, false))
             .children((!controls::compact_toolbar(b)).then(|| controls::page_actions(b, get, c)).into_iter().flatten());
@@ -1751,7 +1836,18 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         col().w_full().grow(1.).min_h(0.).child(body)
     };
 
-    let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar);
+    let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar)
+        .on_button(move |s: &mut S, button, tx| {
+            let b = get(s);
+            match button {
+                rune::PointerButton::Back if b.tab().is_some_and(|t| t.back && t.artifact.is_none()) => b.back(),
+                rune::PointerButton::Forward if b.tab().is_some_and(|t| t.forward && t.artifact.is_none()) => b.forward(),
+                _ => return false,
+            }
+            if b.tab().is_some_and(|tab| !tab.bot_controlled()) { tx.focus("browser-viewport", false); }
+            true
+        })
+        .children(address::suggestions(b, get, c));
     if crate::browser_engine::chromium_requested() {
         // The local start page and Chromium viewport swap without a fade through the panel.
         shell = shell.instant_entrances();
@@ -2006,6 +2102,10 @@ mod tests {
         assert_eq!(resolve("https://example.com/a"), "https://example.com/a");
         assert_eq!(resolve("example.com"), "https://example.com");
         assert_eq!(resolve("localhost:8765/x"), "http://localhost:8765/x");
+        assert_eq!(resolve("demo.localhost:3000/path"), "http://demo.localhost:3000/path");
+        assert_eq!(resolve("[::1]:8000"), "http://[::1]:8000");
+        assert_eq!(resolve("localhost.example.org"), "https://localhost.example.org");
+        assert_eq!(resolve("127.example.org"), "https://127.example.org");
         assert_eq!(resolve("127.0.0.1:8765/second.html"), "http://127.0.0.1:8765/second.html");
         assert_eq!(resolve("rust borrow checker"), "https://www.google.com/search?q=rust+borrow+checker");
         assert_eq!(resolve(""), "about:blank");
@@ -2017,7 +2117,8 @@ mod tests {
     fn address_entry_warns_for_explicit_non_web_addresses_without_leaving_the_page() {
         let mut browser = super::Browser::new();
         browser.new_tab("http://preview.example:43129/tot");
-        for input in ["file:///tmp/fixture", "mailto:test@example.test", "example-app://settings"] {
+        for input in ["file:///tmp/fixture", "mailto:test@example.test", "example-app://settings",
+            "user:password@example.test", "https://user:password@example.test/"] {
             browser.navigate(input);
             assert_eq!(browser.tab().unwrap().url, "http://preview.example:43129/tot");
             assert_eq!(browser.notice.as_deref(), Some("Tot didn’t open this address. Enter an HTTP or HTTPS address."));

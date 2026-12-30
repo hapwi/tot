@@ -399,7 +399,7 @@ impl BrowserHost {
         tab.residency = residency;
         self.tabs.push(tab);
         self.sync_has_tabs();
-        self.focused_tab = Some(id);
+        if self.auto_focus { self.focused_tab = Some(id); }
 
         if can_send {
             if send_open {
@@ -409,7 +409,7 @@ impl BrowserHost {
                     width_pt,
                     height_pt,
                     scale,
-                    true,
+                    self.auto_focus,
                     Vec::new(),
                     ctx_kind,
                     Some(spec),
@@ -553,7 +553,7 @@ impl BrowserHost {
         let mut tab = new_tab(id, "about:blank".into(), surface, viewport_pt, scale, context);
         tab.fail_refusal(code);
         self.tabs.push(tab);
-        self.focused_tab = Some(id);
+        if self.auto_focus { self.focused_tab = Some(id); }
         id
     }
 

@@ -614,9 +614,22 @@ impl BrowserHost {
         }
     }
 
+    /// Accumulate fractional wheel or pinch steps while the embedding app owns
+    /// the zoom presets and applies the resulting change to this tab only.
+    pub fn embed_zoom_step(&self, tab_id: u64, phase: GesturePhase, steps: f32) -> Option<i32> {
+        if matches!(phase, GesturePhase::Began | GesturePhase::Ended) {
+            self.reset_zoom_wheel(tab_id);
+        }
+        if phase == GesturePhase::Ended || self.tab(tab_id)?.prompts.has_blocking_modal() {
+            return None;
+        }
+        self.accumulate_zoom_wheel(tab_id, steps)
+    }
+
     /// Forwards a wheel event to an embedded surface from an auxiliary window.
     pub fn embed_wheel(&mut self, tab_id: u64, x: f32, y: f32, dx: f32, dy: f32, mods: rune::Mods) {
         if self.tab(tab_id).is_some() {
+            self.reset_zoom_wheel(tab_id);
             self.note_wheel_scroll(tab_id);
             self.send_wheel(tab_id, x, y, dx, dy, pack_mods(mods));
         }

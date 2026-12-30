@@ -12,7 +12,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     fs,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -27,6 +27,8 @@ pub(crate) enum Input {
     Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: rune::Mods },
 }
 
+type ActionGuard = Arc<Mutex<Option<Arc<DeviceCommandGuard>>>>;
+
 struct Tab {
     id: TabId,
     cdp: Arc<EmbeddedCdp>,
@@ -34,7 +36,7 @@ struct Tab {
     state: Mutex<(Option<uuid::Uuid>, Arc<TabState>)>,
     // The desktop binding guard stays in force on every command, including
     // all the mouse moves a single Browse click generates.
-    guard: Arc<Mutex<Option<DeviceCommandGuard>>>,
+    guard: ActionGuard,
     action: tokio::sync::Mutex<()>,
     appearance: Mutex<Option<(super::PageAppearance, Arc<std::sync::atomic::AtomicBool>)>>,
     url: Mutex<String>,
@@ -106,13 +108,14 @@ enum Reply {
     Test(mpsc::Sender<Value>),
 }
 enum Work {
-    Agent(TabId, Value),
+    Agent(TabId, Value, Weak<DeviceCommandGuard>),
     AgentActive(TabId, bool),
     Save(u64, u64, Option<String>),
 }
 #[derive(Default, PartialEq)]
 struct Page {
     cursor: rune::Cursor,
+    favicon: Option<String>,
     url: String,
     title: String,
     loading: bool,
@@ -238,6 +241,7 @@ impl Engine {
         let extensions = extensions::Runtime::start(dirs.data().to_path_buf(), out.wake.clone());
         browser_pane::installer::set_home(dirs);
         let mut host = BrowserHost::new();
+        host.set_auto_focus(false);
         host.set_waker(out.wake.clone());
         host.set_message_waker(out.wake.clone());
         let (tx, rx) = mpsc::channel();
@@ -280,9 +284,6 @@ impl Engine {
         let id = super::next_tab_id();
         let background = background || self.shown.get() != Some(opener);
         self.open(id, url.clone(), private, None);
-        if background && let Some(tab) = self.shown.get().and_then(|id| self.tab(id)) {
-            self.state.borrow_mut().host.focus_tab(tab.native);
-        }
         let disposition = if background { super::Disposition::Background } else { super::Disposition::Active };
         self.out.post(Event::OpenTab { id, opener, url, disposition });
     }
@@ -299,7 +300,6 @@ impl Engine {
             return;
         }
         let agent = super::bot_input(id);
-        let visual = html.is_some();
         let native = if let Some(html) = html {
             let page = match PrivatePage::new(&html) {
                 Ok(page) => page,
@@ -316,66 +316,29 @@ impl Engine {
             s.artifacts.insert(n, page);
             n
         } else {
-            s.host.open_tab_with_context(
-                &url,
-                vec![],
-                if private {
-                    ContextKind::Private
-                } else {
-                    ContextKind::Default
-                },
-                !agent,
-                agent,
-            )
+            let context = if private { ContextKind::Private } else { ContextKind::Default };
+            s.host.open_tab_with_context(&url, Vec::new(), context, !agent, agent)
         };
-        if (agent || visual)
-            && let Some(old) = self
-                .shown
-                .get()
-                .and_then(|id| s.tabs.get(&id))
-                .map(|t| t.native)
-        {
-            s.host.focus_tab(old);
-        }
         self.register(&mut s, id, native, url);
     }
 
     fn register(&self, s: &mut State, id: TabId, native: u64, url: String) {
-        let guard: Arc<Mutex<Option<DeviceCommandGuard>>> = Arc::new(Mutex::new(None));
+        let guard: ActionGuard = Arc::new(Mutex::new(None));
         let command_guard = guard.clone();
         let tx = self.tx.clone();
         let out = self.out.clone();
         let cdp = Arc::new(EmbeddedCdp::new(move |message| {
-            if !command_guard
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(DeviceCommandGuard::live)
-            {
-                return Err(CdpError::TargetClosed);
-            }
+            // A queued input must expire with its own action, even if another
+            // agent has acquired this tab by the time the UI thread drains it.
+            let lease = command_guard.lock().unwrap().as_ref()
+                .filter(|guard| guard.live()).map(Arc::downgrade).ok_or(CdpError::TargetClosed)?;
             #[cfg(test)]
             if std::env::var_os("TOT_BROWSE_BENCH").is_some() {
                 eprintln!("CDP {}", message["method"]);
             }
-            let pointer = (message["method"] == "Input.dispatchMouseEvent")
-                .then(|| {
-                    Some([
-                        message["params"]["x"].as_f64()? as f32,
-                        message["params"]["y"].as_f64()? as f32,
-                    ])
-                })
-                .flatten();
-            tx.send(Work::Agent(id, message))
+            tx.send(Work::Agent(id, message, lease))
                 .map_err(|_| CdpError::Disconnected)?;
-            if let Some(point) = pointer {
-                out.post(Event::ChromiumPointer {
-                    id,
-                    point: Some(point),
-                });
-            } else {
-                (out.wake)();
-            }
+            (out.wake)();
             Ok(())
         }));
         let _enter = self.runtime.enter();
@@ -431,6 +394,11 @@ impl Engine {
             self.check_store_click(id);
         }
         result == browser_pane::EmbedKeyOutcome::Handled
+    }
+    pub(crate) fn zoom_step(&self, id: TabId, phase: rune::GesturePhase, steps: f32) -> Option<isize> {
+        if !self.visible(id) || super::bot_input(id) { return None; }
+        let s = self.state.borrow();
+        s.host.embed_zoom_step(s.tabs.get(&id)?.native, phase, steps).map(|d| d as isize)
     }
     pub(super) fn input(&self, id: TabId, input: Input) {
         if !self.visible(id) || super::bot_input(id) {
@@ -692,7 +660,7 @@ impl Engine {
                             Ok(Ok(_))
                         );
                         if ready && guard.live() && *tab.url.lock().unwrap() == url {
-                            *tab.guard.lock().unwrap() = Some(guard);
+                            *tab.guard.lock().unwrap() = Some(Arc::new(guard));
                             // Background Chromium pages suspend layout frames. Keep the
                             // renderer running only for this serialized action, without
                             // selecting the tab or taking keyboard focus from the user.
@@ -714,9 +682,6 @@ impl Engine {
                         None
                     };
                     out.post(Event::DeviceAction { request, result });
-                    // Keep the last point visible briefly after the action finishes.
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                    out.post(Event::ChromiumPointer { id, point: None });
                 });
             }
             Cmd::Shutdown => self.state.borrow_mut().host.shutdown_sidecar(),
@@ -1142,6 +1107,10 @@ impl Engine {
                 let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
             }
             let changed = old.url != page.url;
+            if old.favicon != page.favicon {
+                old.favicon.clone_from(&page.favicon);
+                let _ = self.out.send.send(Event::ChromiumFavicon { id, icon: page.favicon.clone() });
+            }
             {
                 let mut saved = t.appearance.lock().unwrap();
                 if let Some((scheme, session)) = saved.as_ref() {
@@ -1292,21 +1261,19 @@ impl Engine {
                     .borrow_mut()
                     .host
                     .answer_download_save(tab, request, path),
-                Work::Agent(id, mut m) => {
+                Work::Agent(id, mut m, lease) => {
                     let reply = Reply::Agent(id, m["id"].take());
-                    if !super::bot_input(id)
-                        || !self.tab(id).is_some_and(|t| {
-                            t.guard
-                                .lock()
-                                .unwrap()
-                                .as_ref()
-                                .is_some_and(DeviceCommandGuard::live)
-                        })
-                    {
+                    if !super::bot_input(id) || !lease.upgrade().is_some_and(|guard| guard.live()) {
                         self.complete(reply, Err("Browser control ended".into()));
                         continue;
                     }
                     let params = m["params"].take();
+                    // No cursor traffic from hidden pages in Rune's input queue.
+                    if self.shown.get() == Some(id) && m["method"] == "Input.dispatchMouseEvent"
+                        && let (Some(x), Some(y)) = (params["x"].as_f64(), params["y"].as_f64())
+                    {
+                        let _ = self.out.send.send(Event::ChromiumPointer { id, point: [x as f32, y as f32] });
+                    }
                     self.request(id, m["method"].as_str().unwrap_or_default(), params, reply);
                 }
             }
@@ -1656,10 +1623,10 @@ fn cef_managed_smoke() {
     let action = |kind: &str, input: Value| {
         let tab = e.tab(id).unwrap();
         let decoded = PageAction::decode(kind, input.as_object().unwrap()).unwrap();
-        *tab.guard.lock().unwrap() = Some(DeviceCommandGuard {
+        *tab.guard.lock().unwrap() = Some(Arc::new(DeviceCommandGuard {
             session: Arc::new(AtomicBool::new(true)),
             binding: Arc::new(AtomicBool::new(true)),
-        });
+        }));
         let start = Instant::now();
         let handle = e.runtime.spawn({
             let url = url.clone();

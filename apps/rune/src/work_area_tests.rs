@@ -964,6 +964,7 @@ fn browser_pages_share_the_single_work_area_strip() {
         assert_eq!(rt.state.browser.pages().1, 0);
         assert!(shown(&rt, "browser-start-page") && shown(&rt, "browser-start-field"));
         assert!(!shown(&rt, "browser-viewport"));
+        assert_eq!(rt.presented_focus_key(), Some("browser-start-search"));
 
         // A tool tab hides the browser; a page pill brings it back on that page.
         // Revealing the selected page can leave the first tab partially offscreen.
@@ -981,6 +982,9 @@ fn browser_pages_share_the_single_work_area_strip() {
         rt.frame(0.);
         assert!(rt.state.wa.is_browser_visible());
         assert_eq!(rt.state.browser.pages().1, 1);
+        if crate::browser_engine::chromium_requested() {
+            assert_eq!(rt.presented_focus_key(), Some("browser-viewport"));
+        }
 
         std::mem::swap(&mut rt.state.wa, &mut wa);
         std::mem::swap(&mut rt.state.browser, &mut browser);
@@ -1068,6 +1072,63 @@ fn project_picker_reuses_the_catalog_and_preserves_authoritative_titles() {
     wa.sync_catalog(&catalog);
     assert_eq!(wa.available_projects()[0].id, "new");
     assert_eq!(wa.available_projects().len(), 4);
+}
+
+#[test]
+fn browser_strip_drag_middle_click_and_shortcuts_follow_the_same_order() {
+    use crate::work_area::{Stop, on_key, stops};
+    let mut wa = make_state("http://127.0.0.1:9");
+    let mut browser = Browser::new();
+    wa.show_browser();
+    browser.new_tab("https://first.example/");
+    let first = browser.tabs[0].id;
+    wa.open_project("proj-demo", "Demo App");
+    wa.show_browser();
+    browser.new_tab("https://last.example/");
+    let last = browser.tabs[1].id;
+    let mut rt = harness_runtime(Harness { wa, browser, narrow: false }, (970., 680.));
+    for _ in 0..25 { rt.frame(1. / 60.); }
+    let (x, y) = rt.find(&format!("work-area-page-{last}")).unwrap();
+    let (target, _) = rt.find(&format!("work-area-page-{first}")).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 12., y);
+    rt.frame(1. / 60.);
+    rt.pointer_move(target - 15., y);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.wa.strip_drop, Some((first, false)));
+    rt.pointer_up(target - 15., y);
+    rt.frame(0.);
+    let Harness { wa, browser, .. } = &mut rt.state;
+    assert_eq!(stops(wa, browser), [Stop::Page(0, 0), Stop::Page(0, 1), Stop::Tab(1)]);
+    assert_eq!(browser.tabs[browser.active].id, last);
+    assert!(on_key(wa, browser, &chord('9', false)));
+    assert_eq!(wa.active, Some(1));
+    assert!(on_key(wa, browser, &KeyEvent { key: Key::PageUp, mods: Mods { ctrl: true, ..Default::default() } }));
+    assert_eq!(browser.tabs[browser.active].id, first);
+    assert!(on_key(wa, browser, &chord('1', false)));
+    assert_eq!(browser.tabs[browser.active].id, last);
+    rt.invalidate();
+    for _ in 0..25 { rt.frame(1. / 60.); }
+    let (x, y) = rt.find(&format!("work-area-page-{first}")).unwrap();
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    rt.frame(0.);
+    assert_eq!(rt.state.browser.tabs.len(), 1);
+    assert_eq!(rt.state.browser.tabs[0].id, last);
+    assert!(rt.state.wa.is_browser_visible());
+}
+
+#[test]
+fn browser_strip_reopens_a_search_after_the_work_area_collapses() {
+    let mut rt = app(1400.);
+    rt.state.browser.new_tab("https://example.test/search?q=widgets&page=3");
+    rt.state.browser.close_tab(0);
+    assert!(!rt.state.work_area);
+    rt.key(chord('t', true));
+    settle_app(&mut rt);
+    assert!(rt.state.work_area && rt.state.work_area_state.is_browser_visible());
+    assert_eq!(rt.state.browser.tabs[0].url, "https://example.test/search?q=widgets&page=3");
 }
 
 #[test]
@@ -1187,7 +1248,7 @@ fn ctrl_tab_cycles_the_whole_strip_and_picker_close_ends_the_browser() {
     assert!(wa.browser_slot().is_none());
 }
 
-fn app(width: f32) -> Runtime<crate::State> {
+pub(crate) fn app(width: f32) -> Runtime<crate::State> {
     let host = Host::new(
         Connection { endpoint: "http://127.0.0.1:1".into(), instance_id: String::new(), access_token: String::new() },
         None,
