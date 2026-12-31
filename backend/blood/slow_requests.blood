@@ -16,7 +16,7 @@ struct WaitingReads { ids: Vec<http.ConnId> }
 fn take_waiting(waiting: std.sync.Shared<std.sync.Mutex<WaitingReads>>, id: http.ConnId) -> bool {
     std.sync.Shared.with_mutex(waiting,|mut reads: WaitingReads| -> bool {
         for i in 0..reads.ids.len() {
-            if reads.ids[i]==id { let _ = try reads.ids.swap_remove(i); return true }
+            if reads.ids[i]==id { return (try reads.ids.swap_remove(i)) is .Ok(_) }
         }
         false
     })
@@ -71,10 +71,11 @@ fn slow_route(id: u32) -> bool {
     }
 }
 
-// Worker activity pages can walk a long thread too. The same route also serves
-// project conversations, which use a different query and stay on the listener.
+// A queued request takes over the socket. Only clients that close it to cancel
+// may opt in. Other clients can pipeline requests or close just the write side.
 fn worker_page(req: http.Request) -> bool {
-    req.route_id()==27 && req.body_bytes().len==0 && req.rx.len()<=65536 && query_arg(req,"view","")=="worker-progress"
+    req.route_id()==27 && req.body_bytes().len==0 && req.rx.len()<=65536 &&
+        query_arg(req,"view","")=="worker-progress" && query_arg(req,"cancelOnDisconnect","")=="1"
 }
 
 fn take_request(mut req: http.Request) -> http.Request {

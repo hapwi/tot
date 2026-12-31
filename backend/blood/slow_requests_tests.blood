@@ -54,10 +54,12 @@ test "slow provider check leaves profile requests responsive and releases connec
     }
 }
 
-test "worker activity pages run off the listener and project messages stay direct" {
-    for (target,route,slow) in [("/api/agent?threadId=w&view=worker-progress&window=recent",27u32,true),
-        ("/api/agent?threadId=w&view=worker-progress&beforePosition=9",27u32,true),
-        ("/api/agent?threadId=w&view=messages&window=recent",27u32,false),
+test "worker activity pages run off the listener only when the client opts in" {
+    for (target,route,slow) in [("/api/agent?threadId=w&view=worker-progress&cancelOnDisconnect=1&window=recent",27u32,true),
+        ("/api/agent?threadId=w&view=worker-progress&cancelOnDisconnect=1&beforePosition=9",27u32,true),
+        ("/api/agent?threadId=w&view=worker-progress&window=recent",27u32,false),
+        ("/api/agent?threadId=w&view=worker-progress&cancelOnDisconnect=0",27u32,false),
+        ("/api/agent?threadId=w&view=messages&cancelOnDisconnect=1&window=recent",27u32,false),
         ("/api/agent/activity?threadId=w&view=worker-progress",31u32,false),("/api/history",45u32,true)] {
         let rx = std.bytes.Bytes.new()
         rx.push_str("GET $target HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n")

@@ -2010,6 +2010,11 @@ mod tests {
                 ),
                 (
                     "GET",
+                    "/api/agent?threadId=ui&view=worker-progress&cancelOnDisconnect=1&window=recent",
+                    r#"{"items":[],"historyBefore":null}"#,
+                ),
+                (
+                    "GET",
                     "/api/agent?threadId=golf&view=messages&window=recent",
                     r#"{"items":[{"type":"assistant_message","text":"Ready"}],"historyBefore":3}"#,
                 ),
@@ -2101,6 +2106,7 @@ mod tests {
         .unwrap();
         let channels = host.catalog(false, None).unwrap().project_bots;
         assert_eq!(channels[0].workers[0].title, "Interface");
+        assert!(host.history_page(Some("ui"), false, None).unwrap().messages.is_empty());
         let thread = channels[0].thread_id.as_deref();
         let recent = host.history_page(thread, true, None).unwrap();
         assert_eq!(recent.messages[0].text, "Ready");
