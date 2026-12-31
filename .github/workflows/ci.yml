@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci-bun.sh
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run typecheck
+      - run: bun run test:client
+
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      host: ${{ steps.paths.outputs.host }}
+      transport: ${{ steps.paths.outputs.transport }}
+      rune: ${{ steps.paths.outputs.rune }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        # Compare the PR merge tree with its first parent. Run everything
+        # on main, manual runs, merge queues and missing history.
+        run: |
+          affected() {
+            local job=$1
+            shift
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet --no-renames HEAD^1 HEAD -- "$@"; then
+              echo "$job=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$job=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          affected host . ':!apps/rune' ':!apps/native' ':!docs' ':!README.md' ':!CHANGELOG.md'
+          affected transport network/tailnet 'go.work*' 'network/go.work*' .github/workflows/ci.yml
+          affected rune apps/rune vendor/rune vendor/browser-pane src/shared/app-themes.ts public/favicon.png \
+            scripts/host-update-bridge.sh scripts/ci-blood.sh package.json .github/workflows/ci.yml
+
+  host:
+    needs: changes
+    if: needs.changes.outputs.host == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      BLOOD_CC: /usr/bin/clang-19
+      BLOOD_JOBS: '4'
+      TOT_CI_FIXTURE_DIR: backend/blood-fixtures/.blood/ci-peers
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Prepare host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 binutils sqlite3 socat libdigest-sha-perl lsof iproute2 procps
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          mkdir -p "$TOT_CI_FIXTURE_DIR" "$RUNNER_TEMP/blood-objects"
+          echo "BLOOD_OBJ_CACHE=$RUNNER_TEMP/blood-objects" >> "$GITHUB_ENV"
+          bash scripts/ci-bun.sh
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run build
+      - name: Package host and check startup, memory, transfer and integration
+        run: bash scripts/ci-blood.sh scripts/tot check-host --suite
+
+  transport:
+    needs: changes
+    if: needs.changes.outputs.transport == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - working-directory: network/tailnet
+        run: |
+          go test -mod=readonly -timeout 5m ./...
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/tot-tailnet" .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/tot-tailnet-mac" .
+
+  rune:
+    needs: changes
+    if: needs.changes.outputs.rune == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check the Linux desktop client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 libdigest-sha-perl libgtk-3-dev libasound2-dev libpulse-dev libsqlite3-dev cmake
+          rustup toolchain install 1.99.1 --profile minimal
+          export PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19
+          bash scripts/ci-blood.sh cargo +1.99.1 check --locked --jobs 3 --manifest-path apps/rune/Cargo.toml --features bundled-desktop
+
+  checks:
+    name: ci/checks
+    if: always()
+    needs: [client, changes, host, transport, rune]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all applicable checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            .client.result == "success" and .changes.result == "success" and
+            all(("host", "transport", "rune") as $job | [.changes.outputs[$job], .[$job].result];
+              . == ["true", "success"] or . == ["false", "skipped"])
+          ' <<< "$RESULTS"

@@ -1,0 +1,29 @@
+name: Source release notes
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-release-notes
+  cancel-in-progress: false
+
+jobs:
+  notes:
+    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: source-release-notes
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/github-mirror
+      - name: Verify release and mirror its notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_RELEASE_TOKEN: ${{ secrets.SOURCE_RELEASE_TOKEN }}
+        run: node scripts/github-mirror/stable.mjs --publish

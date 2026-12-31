@@ -1,0 +1,32 @@
+name: iOS simulator
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Select Xcode and install simulator target
+        run: |
+          test "$(uname -m)" = arm64
+          if [[ -d /Applications/Xcode_27.1.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version | grep -E '^27\.'
+          rustup target add aarch64-apple-ios-sim
+          bash scripts/ci-bun.sh
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Compile unsigned iPhone simulator app
+        working-directory: apps/native
+        run: |
+          Tools/xcodebuild.sh -project Tot.xcodeproj -scheme "Tot iOS" \
+            -configuration Debug -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
