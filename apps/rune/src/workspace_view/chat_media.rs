@@ -408,6 +408,8 @@ fn decode(cache: &ImageCache, bytes: Vec<u8>, mime: &str, width: f32) -> Result<
 pub(crate) fn load_visible(s: &mut State) -> bool {
     let now = Instant::now();
     s.media.next_check = now + Duration::from_secs(5);
+    s.media.inline_images.release_expired(now);
+    s.media.full_previews.release_expired(now);
     if s.media.inline_refs.is_none() {
         s.media.inline_refs = Some(inline_refs(s));
     }
