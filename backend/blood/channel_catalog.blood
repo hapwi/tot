@@ -421,6 +421,13 @@ priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, com
                   'activeRunId',CASE WHEN r.status IN ('preparing','starting','running','waiting') THEN r.run_id END,
                   'branch',c.payload_json->>'branch','worktree',c.payload_json->>'worktreePath','group',json(c.payload_json->'group'),
                   'driverKind',r.provider,'model',r.payload_json->>'$.modelSelection.model',
+                  'reasoningLabel',(SELECT CASE effort WHEN 'xhigh' THEN 'Extra High'
+                      ELSE upper(substr(effort,1,1))||substr(effort,2) END
+                    FROM (SELECT CASE WHEN type='object' THEN value->>'id' ELSE key END option_id,
+                        CASE WHEN type='object' THEN value->>'value' ELSE value END effort
+                      FROM json_each(r.payload_json,'$.modelSelection.options'))
+                    WHERE option_id IN ('reasoningEffort','effort','thought_level','variant','thinking')
+                      AND typeof(effort)='text' AND effort!='' LIMIT 1),
                   'finishedAtMs',CAST(round(unixepoch(r.completed_at,'subsec')*1000) AS INTEGER),
                   'settled',json(CASE WHEN c.payload_json->>'settledAt' IS NULL THEN 'false' ELSE 'true' END)) detail
             FROM tree JOIN orchestration_v2_projection_threads c ON c.thread_id=tree.id
@@ -541,7 +548,8 @@ test "channel workers follow registered roots and exclude unrelated activity" {
                 'codex' FROM input"#,[])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
             status,requested_at,payload_json) SELECT 'run-'||thread_id,thread_id,1,'codex','codex',
-            CASE WHEN payload_json->>'settledAt' IS NULL THEN 'running' ELSE 'completed' END,'now','{}'
+            CASE WHEN payload_json->>'settledAt' IS NULL THEN 'running' ELSE 'completed' END,'now',
+            '{"modelSelection":{"options":[{"id":"reasoningEffort","value":"high"}]}}'
             FROM orchestration_v2_projection_threads"#,[])?
         run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.issues',
             json_array(json_object('host','github.com','repository','team/demo','title','Fix export','number',1,'state','open')))"#,[])?
@@ -560,6 +568,7 @@ test "channel workers follow registered roots and exclude unrelated activity" {
             AND ?1->'$.projectBots[1].issueLinks.active' IS NULL
             AND ?1->>'$.projectBots[0].subagents.active[0].threadId'='nested'
             AND json_array_length(?1,'$.projectBots[0].settledWorkers')=1
+            AND ?1->>'$.projectBots[0].settledWorkers[0].reasoningLabel'='High'
             AND ?1->>'$.projectBots[0].settledWorkers[0].threadId'='closed'"#,inventory,"")? == "1"
     }
 }

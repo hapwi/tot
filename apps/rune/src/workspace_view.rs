@@ -3544,7 +3544,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 meta = meta.child(label(reasoning, META, c.secondary)
                     .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
             }
-            meta = meta.child(label(w.status_label(), META, c.muted));
+            if w.status.as_deref() != Some("completed") {
+                meta = meta.child(label(w.status_label(), META, c.muted));
+            }
             if let Some(time) = w.timing.as_ref().filter(|time| !time.is_live()) {
                 meta = meta.child(label(&time.elapsed(0), CODE_META, c.secondary).key("worker-duration"));
             }
