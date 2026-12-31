@@ -17,16 +17,10 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     let steer_effect = ""
     let steer_message = ""
     let sent_steers = Map.new<str,str>()
+    let closed_to_steers = false
     let tx = Tx { db }
-    // Set once the provider reports that this turn can no longer take input.
-    let closed = false
-    let ending = std.json.Value.Null
-    let ending_by = 0u64
     loop {
         let clock = std.sys.Clock.now()
-        if !ending.is_null() && (steer_id=="" || clock>=ending_by) {
-            return finish_codex_turn(db,plan,started,ending,mut usage)?
-        }
         if interrupt_id!="" && clock>=next_poll {
             next_poll = clock + 100_000_000
             if forced_turn(tx,plan)? {
@@ -38,7 +32,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
                 return "interrupted"
             }
         }
-        if interrupt_id == "" && ending.is_null() && clock >= next_poll {
+        if interrupt_id == "" && clock >= next_poll {
             flush_assistant(db,plan,started,mut wire.deltas)?
             flush_commands(db,plan,started,mut wire.commands)?
             next_poll = clock + 100_000_000
@@ -53,7 +47,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
                 let response = take_decision(db,plan,started)?
                 if response!="" { codex_send(mut child,response,deadline)? }
             }
-            if interrupt_id=="" && steer_id == "" && !closed {
+            if interrupt_id=="" && steer_id == "" && !closed_to_steers {
                 let id = "tot-${wire.serial + 1}"
                 let data = if direct_bot_thread(plan.thread) {
                     claim_project_steer(tx,plan,started,id)?
@@ -70,17 +64,9 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
                 }
             }
         }
-        let frame = try { provider_frame(db,plan,started,mut child,mut wire,deadline,.Codex)? } catch {
-            error => {
-                // The turn already completed. Losing the pipe now only leaves the last steer uncertain.
-                if ending.is_null() { fail error }
-                return finish_codex_turn(db,plan,started,ending,mut usage)?
-            }
-        }
+        let frame = provider_frame(db,plan,started,mut child,mut wire,deadline,.Codex)?
         if frame.is_null() { continue }
         let method = attr(frame,"method")
-        // The turn is over. Only the awaited answer and final usage may still count.
-        if !ending.is_null() && method != "" && method != "thread/tokenUsage/updated" { continue }
         if decision_method(method) && frame.get_view("id").is_some() {
             let accepted = receive_decision(db,plan,started,frame)?
             if !accepted {
@@ -99,7 +85,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             let result = frame.get("result") ?? std.json.Value.Null
             let ok = !frame.get_view("error").is_some() && attr(result,"turnId") == started.native_turn
             let unread = plan.thread.starts_with("tot-project-bot:") && steer_never_read(frame)
-            if unread { closed = true }
+            if unread { closed_to_steers = true }
             transaction(db,true,|mut t: Tx| -> () {
                 if unread { release_steer(t,plan,steer_effect,worker_now(t)?)?; return }
                 finish_steers(t,plan.thread,plan.run,steer_effect,if ok { "succeeded" } else { "failed" },worker_now(t)?)?
@@ -144,14 +130,19 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             if status != "completed" && status != "failed" && status != "interrupted" {
                 fail CodexError { reason: "invalid terminal status" }
             }
-            // The answer to a steer written just before completion can follow it.
-            // Wait briefly, because only that answer shows whether it was read.
-            if status=="completed" && steer_id!="" && interrupt_id=="" && plan.thread.starts_with("tot-project-bot:") {
-                if ending.is_null() { ending_by = std.sys.Clock.now() + 1_000_000_000 }
-                ending = turn
-                continue
-            }
-            return finish_codex_turn(db,plan,started,turn,mut usage)?
+            let turn_usage = peek_codex_turn_token_usage(usage,started.native_turn,status == "completed")
+            let why = if status == "failed" { attr(turn.get("error") ?? std.json.Value.Null,"message") } else { "" }
+            transaction(db,true,|mut tx: Tx| -> () {
+                if why != "" {
+                    let run = active_provider_run(tx,plan,started)?
+                    let now = worker_now(tx)?
+                    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+                    emit_turn_error(tx,cmd,run,plan.instance,"Turn failed","provider_error",why,now)?
+                }
+                settle_codex(tx,plan,started,status,turn_usage)?
+            })?
+            let _ = complete_codex_turn_token_usage(mut usage,started.native_turn,status == "completed")
+            return status
         }
         if attr(params,"turnId") != started.native_turn { continue }
         if method == "item/commandExecution/outputDelta" {
@@ -203,24 +194,6 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         continue
     }
-}
-
-priv fn finish_codex_turn(db: u64, plan: CodexStart, started: CodexStarted, turn: std.json.Value, mut usage: CodexTurnTokenUsageState) -> str
-    needs { SQLite, std.sys.Random } fails { std.json.Bad, DbError, std.os.Errno } {
-    let status = attr(turn,"status")
-    let turn_usage = peek_codex_turn_token_usage(usage,started.native_turn,status == "completed")
-    let why = if status == "failed" { attr(turn.get("error") ?? std.json.Value.Null,"message") } else { "" }
-    transaction(db,true,|mut tx: Tx| -> () {
-        if why != "" {
-            let run = active_provider_run(tx,plan,started)?
-            let now = worker_now(tx)?
-            let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
-            emit_turn_error(tx,cmd,run,plan.instance,"Turn failed","provider_error",why,now)?
-        }
-        settle_codex(tx,plan,started,status,turn_usage)?
-    })?
-    let _ = complete_codex_turn_token_usage(mut usage,started.native_turn,status == "completed")
-    status
 }
 
 fn active_provider_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
@@ -392,6 +365,7 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
         if !preservable_local_start(tx,effect)? { fail DbError { code: 19 } }
         return
     }
+    // Settle immediately. A provider answer that has not arrived yet is uncertain.
     if status=="completed" { requeue_unread_steers(tx,plan,scalar(tx,"SELECT ?->>'id'",turn,"")?,now)? }
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
     if status=="interrupted" { run_sql(tx,"DELETE FROM tot_forced_turns WHERE run_id=?",[plan.run.clone()])? }

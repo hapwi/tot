@@ -3,7 +3,7 @@ namespace tot
 struct FollowupCase { bot: str, plan: CodexStart, started: CodexStarted }
 
 priv fn followup_post(db: u64, bot: str, id: str, text: str) -> std.json.Value
-    needs { SQLite, std.sys.Random, std.sys.Fs } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, std.Malformed } {
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno } {
     let body = first(Tx { db },"SELECT json_object('id',?,'messageId',?,'text',?)",[bot.clone(),id.clone(),text.clone()],"")?
     let response = project_message(Tx { db },db,updates_test_post("/api/project-chat/message",32u32,body,"")?,true)?
     assert response.status==200
@@ -12,7 +12,7 @@ priv fn followup_post(db: u64, bot: str, id: str, text: str) -> std.json.Value
 }
 
 priv fn followup_turn(db: u64, native: str) -> FollowupCase
-    needs { SQLite, std.sys.Random } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, CodexError } {
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, CodexError } {
     let tx = Tx { db }
     let .Some(job) = claim_effect(db,"project","provider-turn.start",worker_now(tx)?,5000,false)? else { fail DbError { code: 12 } }
     let plan = load_codex_start(tx,job)?
@@ -23,7 +23,7 @@ priv fn followup_turn(db: u64, native: str) -> FollowupCase
 
 // One running project turn with its first message already delivered.
 priv fn followup_fixture(db: u64, dir: str) -> FollowupCase
-    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
     initialize(db)?
     init_execution(db)?
     let tx = Tx { db }
@@ -38,19 +38,19 @@ priv fn followup_fixture(db: u64, dir: str) -> FollowupCase
 }
 
 priv fn followup_settle(db: u64, turn: FollowupCase, status: str)
-    needs { SQLite, std.sys.Random } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(db,true,|mut t: Tx| -> () {
         settle_codex(t,turn.plan,turn.started,status,unavailable_codex_turn_token_usage(false))?
     })?
 }
 
-priv fn followup_queue(tx: Tx) -> str needs { SQLite } fails { http.Rejected, DbError } {
+priv fn followup_queue(tx: Tx) -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT coalesce(group_concat(b.source_id,',' ORDER BY r.payload_json->>'queuePosition'),'')
         FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
         JOIN tot_codex_queue q USING(thread_id,run_id,message_id) WHERE r.status='queued'"#,[],"")?
 }
 
-priv fn followup_notices(tx: Tx) -> str needs { SQLite } fails { http.Rejected, DbError } {
+priv fn followup_notices(tx: Tx) -> str needs { SQLite } fails { DbError } {
     first(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE command_type='steering.delivery-unconfirmed'",[],"")?
 }
 
@@ -192,25 +192,26 @@ test "a long project conversation settles uncertain and unsent follow-ups" {
     }
 }
 
-// Runs the real stream after its first follow-up is written. The provider
-// has already reported completion and sends only the given frames after it.
-// Otherwise it reads the request and exits.
-priv fn followup_stream(db: u64, turn: FollowupCase, after: [str], alive: bool) -> str
-    needs { std.sys.Host, WorkspaceFiles, SQLite, std.mem.Arena } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
-    let cmd = std.sys.command(if alive { "sleep" } else { "head" })
-    std.sys.arg(mut cmd,if alive { "5" } else { "-n1" })
+// Give the provider one outstanding request. Only a matching answer received
+// before turn completion can decide its delivery.
+priv fn followup_stream(db: u64, turn: FollowupCase, before: [str], after: [str]) -> str
+    needs { std.sys.Host, WorkspaceFiles, SQLite, std.mem.Arena } fails { DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
+    let cmd = std.sys.command("sleep")
+    std.sys.arg(mut cmd,"5")
     let child = codex_spawn(cmd)?
     defer std.sys.IoChild.abort(move child)
     let wire = codex_wire()
+    for frame in before { wire.pending.push(std.json.decode<std.json.Value>(frame)?) }
     wire.pending.push(std.json.decode<std.json.Value>(r#"{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn-1","status":"completed"}}}"#)?)
     for frame in after { wire.pending.push(std.json.decode<std.json.Value>(frame)?) }
     let usage = make_codex_turn_token_usage_state()
     let status = codex_stream(db,turn.plan,turn.started,mut child,mut wire,std.sys.Clock.now()+4_000_000_000,mut usage)?
+    assert wire.pending.len() - wire.pending_index == after.len()
     assert wire.deltas.fragments==0
     status
 }
 
-test "a finished project turn takes only the answer to its last follow-up" {
+test "a project turn settles immediately without waiting for a late follow-up answer" {
     provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
         let late = r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"turn-1","itemId":"late","delta":"LATE"}}"#
         let tool = r#"{"id":"late-tool","method":"item/tool/call","params":{"threadId":"native","turnId":"turn-1","callId":"late","tool":"tot_projects","arguments":{}}}"#
@@ -218,7 +219,7 @@ test "a finished project turn takes only the answer to its last follow-up" {
         let accepted = r#"{"id":"tot-1","result":{"turnId":"turn-1"}}"#
         // An answer to another request never decides this follow-up.
         let stale = r#"{"id":"tot-9","error":{"code":-32600,"message":"no active turn to steer"}}"#
-        for name in ["refused","accepted","lost","closed"] {
+        for name in ["refused","accepted","lost","late refusal","late success"] {
             std.r#test.with_temp_dir("follow-stream", |dir: str| -> () {
                 let db = SQLite.open(":memory:")
                 defer { let _ = SQLite.close(db) }
@@ -226,13 +227,16 @@ test "a finished project turn takes only the answer to its last follow-up" {
                 let tx = Tx { db }
                 let _ = followup_post(db,turn.bot,"follow-request-1","written")?
                 let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
-                let frames: Vec<str> = [late.clone(),tool.clone(),stale.clone()]
-                if name=="refused" { frames.push(refused.clone()) }
-                if name=="accepted" { frames.push(accepted.clone()) }
-                assert followup_stream(db,turn,frames,name!="closed")?=="completed"
+                let before: Vec<str> = [stale.clone()]
+                if name=="refused" { before.push(refused.clone()) }
+                if name=="accepted" { before.push(accepted.clone()) }
+                let after: Vec<str> = [late.clone(),tool.clone()]
+                if name=="late refusal" { after.push(refused.clone()) }
+                if name=="late success" { after.push(accepted.clone()) }
+                assert followup_stream(db,turn,before,after)?=="completed"
                 assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE role='assistant'",[],"")?=="0"
                 assert "$name:${followup_queue(tx)?}"=="$name:${if name=="refused" { "follow-request-1,follow-request-2" } else { "follow-request-2" }}"
-                assert "$name:${followup_notices(tx)?}"=="$name:${if name=="lost" || name=="closed" { "1" } else { "0" }}"
+                assert "$name:${followup_notices(tx)?}"=="$name:${if name!="accepted" && name!="refused" { "1" } else { "0" }}"
             })?
         }
     }
@@ -268,7 +272,7 @@ test "a photo sent behind unsent follow-ups keeps its message and place across a
     }
 }
 
-test "a host lost while awaiting a follow-up answer keeps the reply and resends nothing" {
+test "a host lost before turn completion keeps the reply and resends nothing" {
     provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("follow-lost", |dir: str| -> () {
             let db = SQLite.open(":memory:")
@@ -291,6 +295,29 @@ test "a host lost while awaiting a follow-up answer keeps the reply and resends 
             assert followup_queue(tx)?=="" && followup_notices(tx)?=="2"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="1"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')",[],"")?=="0"
+        })?
+    }
+}
+
+test "a follow-up moved to a new turn stops reporting queued if that turn fails" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-failed", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let _ = followup_post(db,turn.bot,"follow-request-1","new turn")?
+            followup_settle(db,turn,"completed")?
+            assert followup_queue(tx)?=="follow-request-1"
+            let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+            capture_checkpoint(db,capture)?
+            let next = followup_turn(db,"turn-2")?
+            followup_settle(db,next,"failed")?
+            let receipt = followup_post(db,turn.bot,"follow-request-1","new turn")?
+            assert attr(receipt,"status")=="unconfirmed" && member(receipt,"delivered").as_bool()==.Some(false)
+            assert member(receipt,"duplicate").as_bool()==.Some(true)
+            assert followup_queue(tx)?==""
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="2"
         })?
     }
 }
