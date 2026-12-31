@@ -3837,7 +3837,8 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 let mut h = host.lock().unwrap();
                 let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1")
                     || path.starts_with("/api/agent?threadId=child&updates=1");
-                if matches!(path.as_str(), "/api/events?chatUpdates=1" | "/api/events?chatUpdates=1&live=1&delta=1") || scoped {
+                let feed = path.split_once("&viewThreadId=").map_or(path.as_str(), |(feed, _)| feed);
+                if matches!(feed, "/api/events?chatUpdates=1" | "/api/events?chatUpdates=1&live=1&delta=1") || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
@@ -4425,6 +4426,7 @@ fn project_team_refreshes_settled_history_from_events_and_reconnects() {
     s.catalog.ordered_chat_delivery = true;
     s.wake = Some(Arc::new(|| {}));
     s.open(Page::Project("project".into()));
+    s.show_team = true;
     s.expanded_settled.insert("project".into());
     s.next_read = f64::MAX;
     let mut rt = Runtime::new(s, view, (1400., 860.), Env::new(true, 1.));
