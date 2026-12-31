@@ -872,7 +872,11 @@ pub fn main() -> u8 {
                 if !bound { retire_split()? }
             }
             if archive=="1" && !std.sys.Fs.exists(PRIMARY_STORE)? { return 1u8 }
-            let db = open_host_database(!preparing && archive=="")?
+            // A bound update only reads identity, schema and service settings.
+            // The replacement still performs full writer admission before serving.
+            let updating = !split && backup.is_some() && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE)
+            let db = if updating { SQLite.open_source(PRIMARY_STORE) }
+                else { open_host_database(!preparing && archive=="")? }
             if db == 0 { return 1u8 }
             defer { let _ = SQLite.close(db) }
             {
@@ -887,7 +891,9 @@ pub fn main() -> u8 {
                 if preparing && bound {
                     let _ = check_blood_execution_version(Tx { db })?
                     if !split && backup is .Some(previous) {
-                        save_update_store(db,PRIMARY_STORE,previous)?
+                        if updating {
+                            snapshot_stopped_host(db,PRIMARY_STORE,previous,pinned ?? "",expected ?? "")?
+                        } else { save_update_store(db,PRIMARY_STORE,previous)? }
                     }
                     // An installed host already has selection, provider and
                     // workspace state. Avoid a second initialization on update.

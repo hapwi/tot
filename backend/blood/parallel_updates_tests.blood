@@ -107,6 +107,14 @@ test "updates download URL allowlist, feed YAML validation and desktop release v
     assert updates_release_asset(latest_rel, "Tot-2.19.1-linux-x64.AppImage").is_ok()
     assert updates_release_asset(latest_rel, "evil.sh").is_err()
     assert updates_release_asset(latest_rel, "Tot-2.19.1-darwin-arm64.dmg").is_err()
+
+    let cached = updates_compact_catalog(std.json.decode<std.json.Value>("[$catalog_raw]")?)
+    assert cached.len()==3
+    assert std.json.encode(updates_format_desktop_view(cached.view_of(),"2.18.3")?)==std.json.encode(view_modern)
+    let .Some(latest) = updates_published_release(cached.view_of()) else { assert false; return }
+    let .Ok(asset) = updates_release_asset(latest,"Tot-2.19.1-linux-x64.AppImage") else { assert false; return }
+    assert asset.id==501 && asset.size==1024 && asset.digest==.Some("sha256:deadbeef")
+    assert updates_release_asset(latest,"evil.sh").is_err()
 }
 
 test "updates host controller liveness, remote request lifecycle, verified completion after a restart" {

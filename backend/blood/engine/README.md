@@ -40,5 +40,7 @@ HTTP connections share topic counts for recent committed WAL snapshots.
 Readers match the publication pinned by their transaction. A gap or a write
 from an untracked connection invalidates all topics. Stores without a shared
 WAL still use `PRAGMA data_version`.
-Backups stream committed pages, including WAL contents, to a new private
-file. The host checks the copy before using it.
+The pager backs up committed pages, including WAL contents, to a new
+private file. [Stopped host updates](../../../docs/app-host-lifecycle.md)
+can instead clone the database and WAL under the exclusive host lock.
+The host checks the snapshot before starting the replacement.

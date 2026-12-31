@@ -74,6 +74,15 @@ pub struct HostSession {
     relaunch: bool,
 }
 
+#[cfg(target_os = "linux")]
+fn in_desktop_service() -> bool {
+    fs::read_to_string("/proc/self/cgroup").map_or(true, |groups| {
+        groups.lines().any(|line| line.rsplit('/').next().is_some_and(|unit| {
+            unit.ends_with(".service") && !unit.starts_with("user@")
+        }))
+    })
+}
+
 impl HostSession {
     pub fn has_exited(&mut self) -> bool {
         self.child
@@ -82,20 +91,35 @@ impl HostSession {
     }
 
     pub fn listen(directory: &Path) -> Result<Self, ListenError> {
+        let exe = std::env::current_exe()
+            .map_err(|_| ListenError::Failed("Could not locate the Tot app."))?;
+        // A service manager kills the entire desktop cgroup when Rune exits.
+        // Put the supervisor and its host together in a transient scope. The
+        // private owner socket still stops both on quit or failed adoption.
+        #[cfg(target_os = "linux")]
+        if in_desktop_service() {
+            let mut scoped = Command::new("systemd-run");
+            scoped.args(["--user", "--scope", "--quiet", "--"]).arg(&exe);
+            match Self::spawn(directory, scoped) {
+                Err(ListenError::Failed(_)) => {} // No user manager. Use the normal quit path.
+                result => return result,
+            }
+        }
+        Self::spawn(directory, Command::new(exe))
+    }
+
+    fn spawn(directory: &Path, mut command: Command) -> Result<Self, ListenError> {
         let spawn_error = |_| ListenError::Failed("Could not start the Tot host supervisor.");
         let (owner, helper) = UnixStream::pair().map_err(spawn_error)?;
         let input = helper.try_clone().map_err(spawn_error)?;
-        let child = Command::new(
-            std::env::current_exe()
-                .map_err(|_| ListenError::Failed("Could not locate the Tot app."))?,
-        )
-        .arg(ARG)
-        .arg(directory)
-        .process_group(0)
-        .stdin(Stdio::from(OwnedFd::from(input)))
-        .stdout(Stdio::from(OwnedFd::from(helper)))
-        .spawn()
-        .map_err(spawn_error)?;
+        let child = command.arg(ARG)
+            .arg(directory)
+            .process_group(0)
+            .stdin(Stdio::from(OwnedFd::from(input)))
+            .stdout(Stdio::from(OwnedFd::from(helper)))
+            .spawn()
+            .map_err(spawn_error)?;
+        drop(command);
         let mut session = Self {
             child: Some(child),
             connection: BufReader::new(owner),
@@ -340,6 +364,12 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
                     Ok(Operation::PrepareQuit { instance }) => {
                         supervisor.prepare_native_quit(&instance).map_err(Into::into)
                     }
+                    // Check the supervisor's own cgroup in case creating a
+                    // scope failed or a new desktop adopted this supervisor.
+                    #[cfg(target_os = "linux")]
+                    Ok(Operation::PrepareRelaunch(_)) if in_desktop_service() => {
+                        Err("This host must restart with its desktop service.".into())
+                    }
                     Ok(Operation::PrepareRelaunch(target)) if relaunch.is_none() => {
                         Relaunch::prepare(&directory, target)
                             .map(|prepared| relaunch = Some(prepared))
@@ -374,4 +404,40 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
     // An installer already accepted on that pipe finishes before either service stops.
     supervisor.close(ORDER);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_verified_desktop_can_adopt_the_running_supervisor() {
+        let home = std::env::temp_dir().join(format!("tot-{}", uuid::Uuid::new_v4().simple()));
+        let directory = home.join("supervisor");
+        fs::create_dir_all(&directory).unwrap();
+        let target = RelaunchTarget {
+            instance_id: "original".into(),
+            version: "1.2.3".into(),
+            source_commit: "a".repeat(40),
+        };
+        let record = home.join("installation.json");
+        fs::write(&record, serde_json::to_vec(&target).unwrap()).unwrap();
+        let offer = Relaunch::prepare(&directory, target).unwrap();
+        assert!(HostSession::adopt(&directory, "another").is_none());
+        std::thread::scope(|scope| {
+            let listener = scope.spawn(|| {
+                let (mut reader, mut writer) = offer.accept(&directory, Duration::from_secs(3)).unwrap();
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(matches!(serde_json::from_str(&line), Ok(Operation::CancelRelaunch)));
+                write_reply(&mut writer, Ok(())).unwrap();
+            });
+            let mut owner = HostSession::adopt(&directory, "original").unwrap();
+            owner.request(Operation::CancelRelaunch).unwrap();
+            listener.join().unwrap();
+        });
+        drop(offer);
+        assert!(!directory.join(RELAUNCH_RECEIPT).exists());
+        fs::remove_dir_all(home).unwrap();
+    }
 }
