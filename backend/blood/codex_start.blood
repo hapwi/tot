@@ -254,7 +254,7 @@ fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u
 fn codex_direct_tools(thread: str) -> str {
     if thread.starts_with("tot-chat:") { return r#"["tot_projects","tot_project_handoff","tot_recall"]"# }
     if thread.starts_with("tot-project-bot:") {
-        return r#"["tot_thread_start","tot_worker_control","tot_project_review","tot_thread_wait","tot_project_context"]"#
+        return r#"["tot_thread_start","tot_worker_control","tot_project_review","tot_project_context"]"#
     }
     if thread.starts_with("tot-persona:") { return r#"["tot_routine","tot_attach_file","tot_skills","tot_request_secret"]"# }
     r#"["tot_submit_output"]"#

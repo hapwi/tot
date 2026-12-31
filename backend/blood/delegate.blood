@@ -203,6 +203,12 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         if prompt=="" { fail DbError { code: 19 } }
         run_sql(tx,"INSERT INTO tot_review_tasks(task_id,worker_run,plan,revision,prompt) VALUES(?,?,?,0,?)",
             [message,run.clone(),outcome,prompt])?
+        // Enroll in the default 'any' wake in the same transaction as the
+        // assignment. Never expand the lead's explicit selection on retry.
+        run_sql(tx,r#"INSERT INTO tot_thread_waits(parent_run,worker_run)
+            SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM tot_project_handoffs WHERE lead_run=?1)
+              AND NOT EXISTS(SELECT 1 FROM tot_wait_options WHERE parent_run=?1)"#,
+            [plan.run.clone(),run.clone()])?
     }
     run_sql(tx,r#"INSERT INTO tot_worker_results(worker_run,chat_thread,epoch)
         VALUES(?1,?2->>'threadId',?2->>'epoch')"#,[run,session])?
@@ -382,7 +388,11 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
                 json((SELECT payload_json->'modelSelection' FROM orchestration_v2_projection_runs
                     WHERE run_id=?1->>'runId' AND thread_id=?1->>'threadId')))"#,binding,"")?
             if plan.thread.starts_with("tot-project-bot:") {
-                return checkout_receipt(tx,thread,first(tx,"SELECT json_set(?,'$.taskId',?)",[receipt,attr(entry,"messageId")],"")?)?
+                let task = first(tx,"SELECT json_set(?,'$.taskId',?)",[receipt,attr(entry,"messageId")],"")?
+                if scalar(tx,"SELECT 1 FROM tot_thread_waits WHERE worker_run=?",run,"")?=="1" {
+                    task = scalar(tx,"SELECT json_set(?,'$.next','Review arrives automatically. End this turn after dispatch. Use tot_thread_wait only to group or select results.')",task,"")?
+                }
+                return checkout_receipt(tx,thread,task)?
             }
             receipt
         })?

@@ -146,10 +146,13 @@ fn project_handoff_case(mut h: HandoffHost)
     assert first(h.tx,"SELECT count(*) FROM tot_project_chat",[],"")?=="1"
     assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
     assert first(h.tx,r#"SELECT 1 FROM tot_delegations d JOIN tot_worker_results w ON w.worker_run=d.run_id
+        JOIN tot_thread_waits wait ON wait.worker_run=d.run_id AND wait.parent_run=d.parent_run
         JOIN tot_review_wakes a ON a.source_run=d.run_id AND a.parent_run=d.parent_run
         WHERE d.parent_thread=? AND d.parent_run=? AND w.message_id=?"#,
         [thread.clone(),attr(receipt,"run"),attr(receipt,"report")],"")?=="1"
     let text = scalar(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id=?",attr(receipt,"report"),"")?
+    assert text.contains(r#""workId":"main-project-0001""#) && text.contains(r#""revision":1"#)
+    assert text.contains("Check my project.") && !text.contains("tot_requests read")
     assert text.contains("Lead checked the result") && text.contains("unverified")
     assert !text.contains("RAW-WORKER-OUTPUT") && !text.contains("I started a check")
     let history = std.json.encode(wh_call(h,"messages?view=native&limit=50","",200)?.get("messages")?)
