@@ -108,6 +108,7 @@
 - Text follow-ups sent while Tot starts a reply now reach that reply in order as soon as the provider supports steering.
 - Tot chat retries messages automatically when another host update briefly blocks delivery. If the host stays busy, Tot tells you to retry the message.
 - Long questions in desktop chat scroll above the answers so you can see the choices or start typing a reply right away.
+- Long desktop chats with many pull request links open faster and keep up better while you type and scroll. Links show their latest status when they come into view.
 - Tot uses less CPU while idle. The sidebar looks up persona settings directly, reuses unchanged worker history, and skips repeated checks of an empty In flight list.
 - The desktop sidebar updates with far less data when you pin a project, read a reply or a bot starts or stops. Finished workers download again only when they change.
 - Desktop updates free the space used by temporary database copies once the new Blood host is verified and saved.

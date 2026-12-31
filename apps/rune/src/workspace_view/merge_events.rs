@@ -171,6 +171,181 @@ mod tests {
         assert!(rt.state.work_area_state.active_tab().unwrap().title().starts_with("#1552 "));
     }
 
+    const LINKED: &str = "entry/link-300";
+
+    /// A long chat with a link in every other reply. Reply 300 names `OPEN`,
+    /// far enough from the end that a normal window never mounts it.
+    fn long_linked_fixture() -> State {
+        let mut s = status_fixture();
+        s.history_loaded = true;
+        s.transcript_windowed = Some(true);
+        s.messages = (0..600).map(|i| serde_json::from_value(json!({
+            "id": format!("link-{i}"), "runId": format!("link-run-{i}"), "sourceThreadId": "bot-thread",
+            "role": if i % 2 == 0 { "assistant" } else { "user" },
+            "text": match i {
+                300 => format!("Needle review <{OPEN}>."),
+                596 => format!("Draft <{DRAFT}>, failing <{FAILED}> and [notes]({FOREIGN})."),
+                i if i % 4 == 0 => format!("Update {i} on <https://github.com/example/tot/pull/{}>.", 2000 + i),
+                i => format!("Update {i}."),
+            },
+        })).unwrap()).collect();
+        s
+    }
+
+    fn link(rt: &Runtime<State>, url: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| !e.exiting && e.role == "link" && e.key.as_deref() == Some(url))
+    }
+
+    fn help(rt: &Runtime<State>, url: &str) -> Option<String> { link(rt, url).unwrap().help }
+
+    fn show(rt: &mut Runtime<State>, key: &'static str) {
+        rt.update(move |_, tx| tx.scroll_into_view(key));
+        settle(rt);
+        assert!(find(rt, key).is_some(), "{key} is mounted");
+    }
+
+    fn status_rows(failing: bool, draft_card: bool) -> serde_json::Value {
+        json!({"chatPullRequests":[
+            observed(OPEN, "fixture-tot", "example/tot", 1550, false, failing),
+            observed(DRAFT, "fixture-tot", "example/tot", 1551, true, false),
+        ], "pullEvents": if draft_card { json!([{
+            "key":"draft", "ref":{"projectId":"fixture-tot","host":"github.com","repository":"example/tot","number":1551},
+            "projectTitle":"Tot", "url":DRAFT, "title":"Draft change", "createdAt":"2026-12-01T00:00:00Z", "state":"draft",
+        }]) } else { json!([]) }})
+    }
+
+    #[test]
+    fn offscreen_pr_links_build_only_when_their_row_is_shown() {
+        let built = || crate::performance::BUILT_ROWS.replace(0);
+        built();
+        let mut rt = Runtime::new(long_linked_fixture(), view, (840., 790.), Env::new(true, 1.));
+        settle(&mut rt);
+        let first = built();
+        assert!(first <= 60, "built {first} rows for one viewport");
+        assert!(find(&rt, LINKED).is_none());
+        assert_eq!(help(&rt, DRAFT).as_deref(), Some("Draft pull request · example/tot #1551"));
+        assert_eq!(help(&rt, FAILED).as_deref(), Some("Open pull request · example/tot #1552 · Checks failed"));
+        assert_eq!(help(&rt, FOREIGN).as_deref(), Some("Pull request · example/notes #1552"));
+
+        rt.update(|_, tx| tx.focus("message", true));
+        rt.frame(0.016);
+        built();
+        for (i, c) in "keep typing".chars().enumerate() {
+            rt.key(KeyEvent { key: Key::Text(c.to_string()), mods: Default::default() });
+            rt.frame(0.016);
+            // The first key can move the mounted window by a row.
+            if i == 0 { assert!(built() <= 2); }
+        }
+        assert_eq!(rt.state.editor.text, "keep typing");
+        assert_eq!(built(), 0, "typing leaves every reply alone");
+
+        // Refreshing every status also touches only the mounted window.
+        rt.update(|s, _| s.review.load_for_test(status_rows(true, false), None));
+        settle(&mut rt);
+        let refreshed = built();
+        assert!(refreshed <= 40, "a refresh rebuilt {refreshed} rows");
+        assert!(help(&rt, FAILED).unwrap().starts_with("Pull request"));
+    }
+
+    #[test]
+    fn offscreen_pr_links_use_the_latest_status_when_they_return() {
+        for mini in [false, true] {
+            let mut s = long_linked_fixture();
+            if mini {
+                s.work_area = true;
+                s.work_area_state.bench.expanded = true;
+                s.work_area_state.mini_chat.open = true;
+            }
+            let mut rt = Runtime::new(s, view, (1200., 790.), Env::new(true, 1.));
+            rt.on_key = Some(on_key);
+            settle(&mut rt);
+            assert_eq!(find(&rt, "mini-chat-header").is_some(), mini);
+            show(&mut rt, LINKED);
+            assert_eq!(help(&rt, OPEN).as_deref(), Some("Open pull request · example/tot #1550"));
+
+            // Changed while unmounted.
+            show(&mut rt, "entry/link-599");
+            assert!(find(&rt, LINKED).is_none());
+            rt.update(|s, _| s.review.load_for_test(status_rows(true, false), None));
+            settle(&mut rt);
+            show(&mut rt, LINKED);
+            assert_eq!(help(&rt, OPEN).as_deref(), Some("Open pull request · example/tot #1550 · Checks failed"));
+            assert!(find(&rt, &format!("Checks failed/{OPEN}")).is_some());
+
+            // Expired while unmounted, as when updates stop arriving, then restored in place.
+            show(&mut rt, "entry/link-599");
+            rt.update(|s, _| s.review.age_chat_prs_for_test());
+            settle(&mut rt);
+            show(&mut rt, LINKED);
+            assert_eq!(help(&rt, OPEN).as_deref(), Some("Pull request · example/tot #1550"));
+            assert!(find(&rt, &format!("Checks failed/{OPEN}")).is_none());
+            rt.update(|s, _| s.review.load_for_test(status_rows(false, false), None));
+            settle(&mut rt);
+            assert_eq!(help(&rt, OPEN).as_deref(), Some("Open pull request · example/tot #1550"));
+
+            // Proof can arrive after the reply is on screen and focused.
+            for _ in 0..200 {
+                if link(&rt, OPEN).is_some_and(|e| e.focused) { break; }
+                rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+                rt.frame(0.016);
+            }
+            let before = link(&rt, OPEN).filter(|e| e.focused).expect("the link takes focus");
+            let run = rt.state.messages[300].run_id.clone();
+            rt.update(move |s, _| s.messages.push(serde_json::from_value::<ThreadItem>(json!({
+                "type":"notification", "itemId":"late-proof", "sourceThreadId":"bot-thread", "runId":run, "text":"Merged",
+                "mergedPullRequests":[{"repository":"example/tot","number":1550,"title":"Sort notes","url":OPEN}],
+            })).unwrap().present(true).unwrap()));
+            settle(&mut rt);
+            let after = link(&rt, OPEN).unwrap();
+            assert_eq!(after.help.as_deref(), Some("Merged pull request · example/tot #1550"));
+            assert!(after.focused);
+            assert_eq!(before.path, after.path);
+            assert_eq!(before.text, after.text);
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            settle(&mut rt);
+            assert!(rt.state.work_area_state.active_tab().unwrap().title().starts_with("#1550 "));
+        }
+    }
+
+    #[test]
+    fn offscreen_pr_links_keep_drafts_streaming_copy_and_search() {
+        let mut rt = Runtime::new(long_linked_fixture(), view, (840., 790.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        assert!(find(&rt, &format!("Draft/{DRAFT}")).is_some());
+        rt.update(|s, _| s.review.load_for_test(status_rows(false, true), None));
+        settle(&mut rt);
+        show(&mut rt, "entry/link-596");
+        assert!(find(&rt, &format!("Draft/{DRAFT}")).is_none(), "the draft card already says so");
+        assert_eq!(help(&rt, DRAFT).as_deref(), Some("Draft pull request · example/tot #1551"));
+
+        let shown = |rt: &Runtime<State>, text: &str| rt.elements().iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(text)));
+        rt.update(|s, _| s.messages[596].streaming = true);
+        settle(&mut rt);
+        assert!(shown(&rt, DRAFT));
+        assert_eq!(help(&rt, DRAFT), None);
+        rt.update(|s, _| s.messages[596].streaming = false);
+        settle(&mut rt);
+        assert_eq!(help(&rt, DRAFT).as_deref(), Some("Draft pull request · example/tot #1551"));
+
+        rt.key(KeyEvent { key: Key::Command('f'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        settle(&mut rt);
+        rt.key(KeyEvent { key: Key::Text("needle review".into()), mods: Default::default() });
+        settle(&mut rt);
+        assert_eq!(rt.state.chat_find.current.as_deref(), Some(LINKED));
+        let [x, y, w, h] = link(&rt, OPEN).expect("search mounts the reply").rect;
+        assert!((0. ..790.).contains(&y));
+        assert_eq!(help(&rt, OPEN).as_deref(), Some("Open pull request · example/tot #1550"));
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.secondary_down(x + w / 2., y + h / 2.);
+        rt.secondary_up(x + w / 2., y + h / 2.);
+        settle(&mut rt);
+        press(&mut rt, "message-action-copy");
+        assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(format!("Needle review <{OPEN}>.").as_str()));
+    }
+
     #[test]
     fn multiple_verified_merge_chips_preserve_pr_numbers_in_a_narrow_chat() {
         let mut rt = Runtime::new(status_fixture(), view, (390., 760.), Env::new(true, 1.));

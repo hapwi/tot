@@ -70,7 +70,8 @@ impl Rows {
         });
     }
 
-    pub fn finish(self, style: Style) -> El {
+    /// `draft_rows` are the drafts this view already shows as their own cards.
+    pub fn finish(self, style: Style, draft_rows: Vec<String>) -> El {
         let Some(rows) = self.window else { return self.root };
         let rows = Rc::new(rows);
         let keys = rows.clone();
@@ -93,8 +94,16 @@ impl Rows {
                     let project = style.project_id.as_ref().and_then(|id|
                         s.catalog.project_bots.iter().find(|p| &p.id == id));
                     let Some((speaker, body)) = message.presentation(&s.catalog, &style.assistant, project) else { return el() };
+                    let streaming = message.streaming
+                        || message.id.as_deref().is_some_and(|id| s.stream_reveal.shown(id).is_some());
+                    // Only visible rows look up pull request status. A row without a
+                    // link keeps the same memo when that status changes.
+                    let live_prs = if message.role == "assistant" && !streaming
+                        && pull_request_links::contains_pull_host(body) {
+                        pull_request_links::LiveRefs::for_chat(s, &draft_rows)
+                    } else { Default::default() };
                     style.render(s, message, (project, speaker, body), *group, result_cards::ReplyKeys {
-                        entry, palette: &style.palette, participants, verified_merges: &[], live_prs: Default::default(),
+                        entry, palette: &style.palette, participants, verified_merges: &[], live_prs,
                     })
                 }
             }).virtual_overscan(0.5, 0.5)

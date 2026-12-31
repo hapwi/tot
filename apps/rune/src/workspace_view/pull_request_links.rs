@@ -157,12 +157,12 @@ enum Scope<'a> { Main, Project(&'a str) }
 /// Read-only view of the already-polled Review snapshot, never a request driven by message text.
 #[derive(Clone, Copy, Default)]
 pub(super) struct LiveRefs<'a> {
-    draft_rows: &'a [&'a str],
+    draft_rows: &'a [String],
     snapshot: Option<(Scope<'a>, Instant, &'a [Observation])>,
 }
 
 impl<'a> LiveRefs<'a> {
-    pub(super) fn for_chat(s: &'a State, draft_rows: &'a [&'a str]) -> Self {
+    pub(super) fn for_chat(s: &'a State, draft_rows: &'a [String]) -> Self {
         if s.embedded || !s.catalog_loaded || !s.surfaces.client.scopes().can_read { return Self::default(); }
         let scope = match &s.page {
             Page::Main => Scope::Main,
