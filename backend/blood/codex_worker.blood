@@ -360,13 +360,19 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
     .None
 }
 
+// Every lane keeps its connection open while idle. Lowering the limit frees
+// the finished job's pages at once. Then the lane's 8 MiB limit returns.
+priv fn release_lane_cache(db: u64) needs { SQLite } {
+    let _ = SQLite.exec(db,"PRAGMA cache_size=-256; PRAGMA cache_size=-8192")
+}
+
 fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
     polls: std.sync.Channel<u8>, pool: std.sync.Mutex<ProviderSessions>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open_runtime()
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-8192"))?
     let tx = Tx { db }
     if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
     let owner = std.Uuid.v4()?.text()
@@ -415,5 +421,6 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
             }
         }
         sync_turn_after_work(db,job.thread)?
+        release_lane_cache(db)
     }
 }
