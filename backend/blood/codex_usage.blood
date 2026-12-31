@@ -369,12 +369,23 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="", after: i64
         return
     }
     let now = worker_now(host)?
-    let changed = if after<0 { "" } else {
-        // Seek on the sequence primary key. An aggregate_kind predicate
-        // selects the stream index and reads every historical thread event.
-        " AND v.provider_turn_id IN (SELECT payload_json->>'id' FROM orchestration_events WHERE sequence>$after AND event_type='provider-turn.updated')"
+    // Drive the join from the changed keys. An IN filter on provider turns
+    // still walks the whole projection, even for one late correction.
+    let source = if after<0 && runs!="" {
+        r#"(SELECT DISTINCT value AS run_id FROM json_each(?3)) selected
+        JOIN orchestration_v2_projection_run_attempts a ON a.run_id=selected.run_id
+        JOIN orchestration_v2_projection_provider_turns v
+          ON v.thread_id=a.thread_id AND v.run_attempt_id=a.attempt_id"#
+    } else {
+        let turns = if after>=0 {
+            // Multiple updates to the same turn share one current projection.
+            "(SELECT DISTINCT payload_json->>'id' AS turn_id FROM orchestration_events WHERE sequence>$after AND event_type='provider-turn.updated') changed JOIN orchestration_v2_projection_provider_turns v ON v.provider_turn_id=changed.turn_id"
+        } else if thread_filter!="" {
+            "(SELECT ?2 AS thread_id) selected JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=selected.thread_id"
+        } else { "orchestration_v2_projection_provider_turns v" }
+        "$turns JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=v.run_attempt_id AND a.thread_id=v.thread_id"
     }
-    let query = r#"WITH owned(thread_id,project_id) AS (
+    let owned = r#"WITH owned(thread_id,project_id) AS (
             SELECT thread_id,'tot-chat-project:' || ?1 FROM tot_chat_origin
             WHERE environment_id=?1 AND thread_id='tot-chat:' || session_id
             UNION
@@ -382,11 +393,8 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="", after: i64
             UNION
             SELECT thread_id,binding->>'projectId' FROM tot_delegations WHERE environment_id=?1
         )
-        SELECT v.thread_id, a.run_id, v.payload_json
-        FROM orchestration_v2_projection_provider_turns v
-        JOIN orchestration_v2_projection_run_attempts a
-          ON a.attempt_id = v.run_attempt_id AND a.thread_id = v.thread_id
-        JOIN orchestration_v2_projection_runs r
+        SELECT v.thread_id, a.run_id, v.payload_json"#
+    let filters = r#"JOIN orchestration_v2_projection_runs r
           ON r.run_id = a.run_id AND r.thread_id = a.thread_id
         JOIN orchestration_v2_projection_provider_threads p
           ON p.provider_thread_id = v.provider_thread_id AND p.thread_id = v.thread_id
@@ -398,8 +406,9 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="", after: i64
           AND v.run_attempt_id IS NOT NULL
           AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'grok', 'pi', 'antigravity')
           AND p.owner_node_id IS NULL
-          AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'"#
-    let rows = statement(tx, "$query$changed ORDER BY v.completed_at, v.rowid", [env.clone(), thread_filter.clone(), runs.clone()])?
+          AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'
+        ORDER BY v.completed_at, v.rowid"#
+    let rows = statement(tx, "$owned FROM $source $filters", [env.clone(), thread_filter.clone(), runs.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let binding = RunUsageBinding {
