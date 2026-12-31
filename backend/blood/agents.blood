@@ -16,10 +16,11 @@ fn agent_snapshot(host: Tx, tx: Tx, now: i64) -> str needs { SQLite } fails { Db
     let paused: Vec<std.json.Value> = Vec.new()
     let activity = "{}"
     if env != "" {
-        let projects = first(tx,r#"SELECT json_group_array(p.project_id)
-            FROM projection_projects p JOIN json_each(?1,'$.projects') j
-              ON j.value->>'id'=p.project_id AND j.value->>'workspaceRoot'=p.workspace_root
-            WHERE p.deleted_at IS NULL AND p.project_id!=?2 AND p.project_id!='tot-chat-project:'||?3"#,
+        // Match ID and root as one pair. Joining json_each rescans it per project.
+        let projects = first(tx,r#"SELECT json_group_array(project_id) FROM projection_projects
+            WHERE deleted_at IS NULL AND project_id!=?2 AND project_id!='tot-chat-project:'||?3
+              AND (project_id,workspace_root) IN (
+                SELECT value->>'id',value->>'workspaceRoot' FROM json_each(?1,'$.projects'))"#,
             [discovery,WORKSPACE,env.clone()],"[]")?
         let coordinators = first(host,"SELECT json_group_array(thread_id) FROM coordinators WHERE thread_id IS NOT NULL",[],"[]")?
         // Include saved recency without reintroducing removed projects.

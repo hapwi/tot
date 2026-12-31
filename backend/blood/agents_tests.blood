@@ -19,9 +19,9 @@ test "agent inventory verifies local owners and separates paused and running wor
         save_setting(tx,"project-bot-thread:parent",std.json.encode(bot))?
         save_setting(tx,"act-as-thread-project:parent",std.json.encode("p"))?
         run_sql(tx,"INSERT INTO tot_project_chat VALUES('work','hash','env',?,'p','parent','msg','parent-run','now')",[bot])?
-        run_sql(tx,r#"WITH input(id,parent) AS (VALUES ('child','parent'),('paused',NULL),('unowned',NULL))
-            INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
                 runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+            WITH input(id,parent) AS (VALUES ('child','parent'),('paused',NULL),('unowned',NULL))
             SELECT id,'p',id,'codex','approval-required','default','now','2026-01-01',
                 json_object('lineage',json_object('parentThreadId',parent,'relationshipToParent','subagent')),'codex' FROM input"#,[])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
@@ -102,5 +102,49 @@ test "agent inventory prioritizes verified worker permissions over blocking ques
         run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json='{"pendingRuntimeRequest":{"kind":"approval"}}'
             WHERE thread_id='worker'"#,[])?
         assert scalar(tx,attention,agent_snapshot(tx,tx,1000)?,"")? == std.json.encode("approval")
+    }
+}
+
+test "agent inventory matches each project ID and root as an exact pair" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env"}"#)?
+        run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at,deleted_at)
+            VALUES('a','A','/a','[]','now','now',NULL),('b','B','/b','[]','now','now',NULL),
+              ('gone','Gone','/gone','[]','now','now','now'),('private','Private','/private','[]','now','now',NULL),
+              (?1,'Workspace','/w','[]','now','now',NULL),('tot-chat-project:env','Chat','/c','[]','now','now',NULL)"#,[WORKSPACE])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+                runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+            SELECT 'work-'||project_id,project_id,'Work','codex','approval-required','default','now','2026-01-01','{}','codex'
+            FROM projection_projects"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
+            status,requested_at,payload_json) SELECT 'run-'||project_id,thread_id,1,'codex','codex','running','2026-01-01','{}'
+            FROM orchestration_v2_projection_threads"#,[])?
+        run_sql(tx,r#"INSERT INTO settings(key,value) SELECT 'acting-for:env:'||thread_id||':thread',
+            json_object('originId','work','environmentId','env','projectId',project_id,'route','worker','threadId',thread_id)
+            FROM orchestration_v2_projection_threads"#,[])?
+        // Each case lists the discovered projects, then the project IDs allowed to appear.
+        for (projects,allowed) in [
+            (r#"[{"id":"b","workspaceRoot":"/b"},{"id":"a","workspaceRoot":"/a"}]"#,r#"["a","b"]"#),
+            (r#"[{"id":"a","workspaceRoot":"/b"},{"id":"b","workspaceRoot":"/a"}]"#,"[]"),
+            (r#"[{"id":"a","workspaceRoot":"/a"},{"id":"a","workspaceRoot":"/a"},{"id":"b","workspaceRoot":"/x"}]"#,r#"["a"]"#),
+            (r#"[{"id":"a","workspaceRoot":"/A"},{"id":"B","workspaceRoot":"/b"}]"#,"[]"),
+            (r#"[{"id":"a"},{"workspaceRoot":"/b"},{"id":"a","workspaceRoot":null},{"id":null,"workspaceRoot":"/b"}]"#,"[]"),
+            (r#"[{"id":"gone","workspaceRoot":"/gone"},{"id":"b","workspaceRoot":"/b"}]"#,r#"["b"]"#),
+            (r#"[{"id":"__workspace__","workspaceRoot":"/w"},{"id":"tot-chat-project:env","workspaceRoot":"/c"}]"#,"[]"),
+            ("[]","[]")
+        ] {
+            save_setting(tx,"discovery","{\"environmentId\":\"env\",\"projects\":$projects}")?
+            let result = agent_snapshot(tx,tx,1000)?
+            assert scalar(tx,"SELECT json_group_array(value->>'projectId') FROM json_each(?,'$.agents')",result,"")? == allowed
+            assert scalar(tx,"SELECT json_group_array(key) FROM (SELECT key FROM json_each(?,'$.projectActivity.latestByProject') ORDER BY key)",result,"")? == allowed
+        }
     }
 }
