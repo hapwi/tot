@@ -164,6 +164,7 @@ fn fail_local_start_with_usage(tx: Tx, effect: str, message: str, lost: bool, tu
         let _ = emit_thread(tx,cmd,kind,failed,provider,"",now)?
     }
     let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,provider,driver,now)?
+    hold_after_failed_followup(tx,cmd,id,provider,now)?
 }
 
 fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {

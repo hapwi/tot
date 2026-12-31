@@ -299,25 +299,31 @@ test "a host lost before turn completion keeps the reply and resends nothing" {
     }
 }
 
-test "a follow-up moved to a new turn stops reporting queued if that turn fails" {
+test "a failed requeued follow-up leaves the remaining queue held and open to new messages" {
     provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
-        std.r#test.with_temp_dir("follow-failed", |dir: str| -> () {
-            let db = SQLite.open(":memory:")
-            defer { let _ = SQLite.close(db) }
-            let turn = followup_fixture(db,dir)?
-            let tx = Tx { db }
-            let _ = followup_post(db,turn.bot,"follow-request-1","new turn")?
-            followup_settle(db,turn,"completed")?
-            assert followup_queue(tx)?=="follow-request-1"
-            let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
-            capture_checkpoint(db,capture)?
-            let next = followup_turn(db,"turn-2")?
-            followup_settle(db,next,"failed")?
-            let receipt = followup_post(db,turn.bot,"follow-request-1","new turn")?
-            assert attr(receipt,"status")=="unconfirmed" && member(receipt,"delivered").as_bool()==.Some(false)
-            assert member(receipt,"duplicate").as_bool()==.Some(true)
-            assert followup_queue(tx)?==""
-            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="2"
-        })?
+        for crash in [false,true] {
+            std.r#test.with_temp_dir("follow-failed", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","new turn")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","/note next")?
+                followup_settle(db,turn,"completed")?
+                assert followup_queue(tx)?=="follow-request-1,follow-request-2"
+                let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                capture_checkpoint(db,capture)?
+                let next = followup_turn(db,"turn-2")?
+                if crash { recover_local_starts(db)? } else { followup_settle(db,next,"failed")? }
+                let receipt = followup_post(db,turn.bot,"follow-request-1","new turn")?
+                assert attr(receipt,"status")=="unconfirmed" && member(receipt,"delivered").as_bool()==.Some(false)
+                assert member(receipt,"duplicate").as_bool()==.Some(true)
+                assert followup_queue(tx)?=="follow-request-2"
+                let _ = followup_post(db,turn.bot,"follow-request-3","another")?
+                assert followup_queue(tx)?=="follow-request-2,follow-request-3"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='queued' AND payload_json->>'queueHeld'=1",[],"")?=="2"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="4"
+            })?
+        }
     }
 }

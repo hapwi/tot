@@ -367,6 +367,7 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
     }
     // Settle immediately. A provider answer that has not arrived yet is uncertain.
     if status=="completed" { requeue_unread_steers(tx,plan,scalar(tx,"SELECT ?->>'id'",turn,"")?,now)? }
+    if status=="failed" { hold_after_failed_followup(tx,cmd,plan.run,plan.instance,now)? }
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
     if status=="interrupted" { run_sql(tx,"DELETE FROM tot_forced_turns WHERE run_id=?",[plan.run.clone()])? }
     finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?

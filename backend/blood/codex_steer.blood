@@ -425,6 +425,19 @@ priv fn requeue_steer(tx: Tx, plan: CodexStart, effect: str, position: u64, reor
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
 }
 
+// A failed run gets no checkpoint to start the message behind it. Keep
+// later messages visible without automatically replaying them.
+fn hold_after_failed_followup(tx: Tx, cmd: std.json.Value, run: str, provider: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(cmd,"threadId")
+    if !thread.starts_with("tot-project-bot:") { return }
+    let moved = first(tx,r#"SELECT 1 FROM tot_project_chat b JOIN orchestration_v2_effect_outbox e
+        ON e.thread_id=b.thread_id AND e.command_id='act-as:'||b.message_id AND e.effect_type='provider-turn.steer'
+        JOIN orchestration_command_receipts c ON c.command_id='command:steer-requeue:'||e.effect_id
+        WHERE b.thread_id=?1 AND b.run_id=?2 AND c.status='accepted' LIMIT 1"#,[thread.clone(),run.clone()],"")?
+    if moved!="" { let _ = hold_codex_queue(tx,cmd,thread,provider,now,0)? }
+}
+
 // The steering message has its own receipt and may have been accepted
 // after a session change. Check both grants before writing to the peer.
 priv fn claim_project_steer_row(execution: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
