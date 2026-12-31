@@ -849,6 +849,31 @@ fn cold_open_foreground_main_does_not_wait_for_background_work() {
 }
 
 #[test]
+fn first_paired_main_opens_before_catalog_without_seeding_receipts() {
+    let root = std::env::temp_dir().join(format!("tot-first-pair-{}", uuid::Uuid::new_v4()));
+    let (endpoint, _) = serve(Duration::ZERO);
+    let mut s = state(&endpoint, false);
+    s.catalog = Default::default();
+    s.host.read_receipt_identity = Some("paired:host\ndevice".into());
+    s.read_receipt_store = Some(startup_cache::ReadReceiptStore::in_root(&root, "device"));
+    s.next_read = f64::MAX;
+    setup_workspace(&mut s, Arc::new(|| {}));
+    s.refresh.cancel();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    drive(&mut rt, Instant::now(), "first paired history", |rt| {
+        find(rt, "entry/reply-49").is_some() && rt.state.transcript_opening.is_none()
+    });
+    assert!(!rt.state.catalog_loaded);
+    assert!(rt.state.read_receipt_store.as_ref().unwrap().is_missing());
+    assert!(find(&rt, "unread-divider").is_none());
+    rt.state.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    assert_eq!(rt.state.read_receipts["main"], "reply-49");
+    assert_eq!(rt.state.read_receipts["project"], "reply-49");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cold_open_project_only_uses_a_saved_boundary_proven_by_its_history() {
     let root = std::env::temp_dir().join(format!("tot-cold-boundary-{}", uuid::Uuid::new_v4()));
     let (endpoint, _) = serve(Duration::ZERO);
