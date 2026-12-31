@@ -6,7 +6,7 @@ namespace tot
 struct CodexStart {
     thread: str, run: str, binding: str, native: str, model: str, cwd: str,
     message: str, effort: str, mode: str, interaction: str, text: str, instance: str,
-    driver: str = "codex", options: str = "[]", attempt: i64 = 1
+    driver: str = "codex", options: str = "[]", attempt: i64 = 1, threadMode: str = ""
 }
 
 struct CodexStarted { native_thread: str, native_turn: str, provider_turn: str = "" }
@@ -44,7 +44,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
     let messages = "SELECT * FROM orchestration_v2_projection_messages WHERE run_id=?6"
     let raw = first(tx,turn_inputs(messages,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,'attempt',a.attempt_ordinal,
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
-        'cwd',s.payload_json->>'cwd','mode',CASE WHEN wake.run_id IS NOT NULL AND t.runtime_mode!='full-access' THEN 'approval-required' ELSE t.runtime_mode END,
+        'cwd',s.payload_json->>'cwd','threadMode',t.runtime_mode,
+        'mode',CASE WHEN wake.run_id IS NOT NULL AND t.runtime_mode!='full-access' THEN 'approval-required' ELSE t.runtime_mode END,
         'interaction',t.interaction_mode,'text',CASE WHEN e.payload_json->>'updateFrom' IS NOT NULL THEN
           'Tot restarted for an update. Continue the interrupted task in this session. Check current state before retrying anything and do not repeat completed actions.'
           WHEN wake.run_id IS NOT NULL THEN m.payload_json->>'text'

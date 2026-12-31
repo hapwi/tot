@@ -8,6 +8,16 @@ struct ProviderSessionKey {
     driver: str, spec: ProviderLaunchSpec, background: bool, attachments: str, model: str, options: str, mode: str, interaction: str
 }
 
+// Codex receives the sandbox and approvals on every turn. A project review
+// tightens that one turn without changing the thread's configured access.
+// Other adapters can set their permissions at launch, so keep those distinct.
+fn provider_session_mode(plan: CodexStart) -> str {
+    if plan.driver=="codex" && plan.thread.starts_with("tot-project-bot:") && plan.threadMode!="" {
+        return plan.threadMode.clone()
+    }
+    plan.mode.clone()
+}
+
 fn provider_session_key(tx: Tx, plan: CodexStart, spec: ProviderLaunchSpec, background: bool=false, attachments: str="") -> ProviderSessionKey
     needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError } {
     // Reasoning effort is applied by turn/start. Retain other launch options.
@@ -17,7 +27,7 @@ fn provider_session_key(tx: Tx, plan: CodexStart, spec: ProviderLaunchSpec, back
     ProviderSessionKey { thread: plan.thread.clone(), binding: plan.binding.clone(), instance: plan.instance.clone(),
         cwd: plan.cwd.clone(), folder: std.sys.Fs.stat(plan.cwd)?.file_id(),
         driver: plan.driver.clone(), spec: spec.clone(), background, attachments: attachments.clone(),
-        model: plan.model.clone(), options, mode: plan.mode.clone(), interaction: plan.interaction.clone() }
+        model: plan.model.clone(), options, mode: provider_session_mode(plan), interaction: plan.interaction.clone() }
 }
 
 linear struct ProviderSession {
@@ -71,11 +81,12 @@ fn take_provider_session(pool: std.sync.Mutex<ProviderSessions>, thread: str) ->
 // no clients connected. Only an already loaded process is ever retained here.
 struct ProviderInterest {
     viewed: Set<str> = Set.new<str>(),
+    related: Set<str> = Set.new<str>(),
     working: Set<str> = Set.new<str>(),
     main_viewed: bool = false
 }
 
-fn provider_interest(tx: Tx, viewers: Vec<str>, runtime: Vec<str> = []) -> ProviderInterest needs { SQLite } fails { DbError } {
+fn provider_interest(tx: Tx, viewers: Vec<str>, runtime: Vec<str> = [], loaded: Vec<str> = []) -> ProviderInterest needs { SQLite } fails { DbError } {
     let interest = ProviderInterest {}
     for thread in viewers { let _ = interest.viewed.insert(thread.clone()) }
     // Follow durable ownership, including continuations and results waiting
@@ -119,18 +130,26 @@ fn provider_interest(tx: Tx, viewers: Vec<str>, runtime: Vec<str> = []) -> Provi
                   AND julianday(r.completed_at)>julianday('now','-4 hours')
             UNION SELECT o.parent FROM busy b JOIN owners o ON o.child=b.id
         )
-        SELECT id,'work' FROM busy UNION ALL SELECT thread_id,'main' FROM origin"#,[std.json.encode(runtime)])?
+        SELECT id,'work' FROM busy UNION ALL SELECT thread_id,'main' FROM origin
+        UNION ALL SELECT w.thread_id,'related' FROM json_each(?2) i JOIN workers w ON w.thread_id=i.value
+          JOIN orchestration_v2_projection_threads t ON t.thread_id=w.thread_id
+          WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND w.parent_thread LIKE 'tot-project-bot:%'
+            AND EXISTS (SELECT 1 FROM json_each(?3) v WHERE v.value IN (w.parent_thread,w.chat_thread))"#,
+        [std.json.encode(runtime),std.json.encode(loaded),std.json.encode(viewers)])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let thread = column(rows,0)?
-        if column(rows,1)?=="main" { interest.main_viewed = interest.viewed.contains(thread) }
+        let kind = column(rows,1)?
+        if kind=="main" { interest.main_viewed = interest.viewed.contains(thread) }
+        else if kind=="related" { let _ = interest.related.insert(thread) }
         else { let _ = interest.working.insert(thread) }
     }
     interest
 }
 
 fn provider_viewed(interest: ProviderInterest, thread: str) -> bool {
-    interest.viewed.contains(thread) || (interest.main_viewed && thread.starts_with("tot-project-bot:"))
+    interest.viewed.contains(thread) || interest.related.contains(thread) ||
+        (interest.main_viewed && thread.starts_with("tot-project-bot:"))
 }
 
 fn provider_idle_window(driver: str, viewed: bool) -> u64 {
@@ -150,13 +169,17 @@ priv fn retention(interest: ProviderInterest, thread: str) -> u8 {
 fn sweep_provider_sessions(pool: std.sync.Mutex<ProviderSessions>, tx: Tx)
     needs { SQLite, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
     let now = std.sys.Clock.now()
-    let check = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> Option<(Vec<str>,Vec<str>)> {
+    let check = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> Option<(Vec<str>,Vec<str>,Vec<str>)> {
         if now<sessions.next_sweep { return .None }
         sessions.next_sweep = now + 15_000_000_000
         if sessions.idle.len_linear()==0 { return .None }
         let runtime: Vec<str> = []
+        let loaded: Vec<str> = []
         let idle = std.mem.replace(mut sessions.idle,Vec.new_linear<ProviderSession>())
         for session in move idle {
+            if !sessions.viewers.is_empty() && !session.key.thread.starts_with("tot-") {
+                loaded.push(session.key.thread.clone())
+            }
             let drained = drain_idle_events(mut session) ?? true
             if !drained || session.wire.background.len()>0 ||
                 (session.events is .Some(stream) && stream.background.len()>0) {
@@ -164,10 +187,10 @@ fn sweep_provider_sessions(pool: std.sync.Mutex<ProviderSessions>, tx: Tx)
             }
             sessions.idle.push_linear(move session)
         }
-        .Some((sessions.viewers.clone(),runtime))
+        .Some((sessions.viewers.clone(),runtime,loaded))
     })
-    let .Some((viewers,runtime)) = check else { return }
-    let .Ok(interest) = try provider_interest(tx,viewers,runtime) else { return }
+    let .Some((viewers,runtime,loaded)) = check else { return }
+    let .Ok(interest) = try provider_interest(tx,viewers,runtime,loaded) else { return }
     let expired = std.sync.Mutex.with(pool,|mut sessions: ProviderSessions| -> ProviderSessions {
         let retired = ProviderSessions {}
         if sessions.viewers!=viewers { sessions.next_sweep=0; return retired }

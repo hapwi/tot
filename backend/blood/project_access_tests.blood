@@ -147,6 +147,11 @@ priv fn check_review_policy(host: Tx, tx: Tx, lead: CodexStart)
     let .Some(job) = claim_effect(tx.db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
     let wake = load_codex_start(tx,job)?
     assert wake.native=="native" && wake.binding==lead.binding
+    assert provider_session_mode(wake)==lead.mode
+    assert codex_policy(wake.mode,true)?.contains("readOnly")
+    let separate = wake.clone()
+    separate.driver = "antigravity"
+    assert provider_session_mode(separate)==wake.mode
     if lead.mode=="full-access" {
         assert wake.mode=="full-access"
         assert codex_policy(wake.mode)?.contains("dangerFullAccess")

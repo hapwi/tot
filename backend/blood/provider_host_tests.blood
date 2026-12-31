@@ -374,6 +374,11 @@ priv fn codex_project_continuation(site: ProviderSite, tx: Tx, root: str, main: 
     let task = first(tx,"SELECT thread_id FROM tot_delegations LIMIT 1",[],"")?
     let watched = provider_interest(tx,[home.clone()])?
     assert provider_viewed(watched,home) && provider_viewed(watched,project) && !provider_viewed(watched,task)
+    for viewer in [home.clone(),project.clone()] {
+        let linked = provider_interest(tx,[viewer.clone()],[],[task.clone(),"unknown"])?
+        assert provider_viewed(linked,task) && !provider_viewed(linked,"unknown")
+    }
+    assert !provider_viewed(provider_interest(tx,["another"],[],[task.clone()])?,task)
     let direct = provider_interest(tx,[task.clone()])?
     assert provider_viewed(direct,task) && !provider_viewed(direct,home) && !provider_viewed(direct,project)
     let active = provider_interest(tx,[],[task.clone()])?
