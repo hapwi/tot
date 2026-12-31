@@ -140,3 +140,32 @@ test "a saved project reply wakes only its failed parent after restart and survi
         })?
     }
 }
+
+priv fn listed_projects(tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Text(body) = project_index(tx,0)?.body else { assert false; return "" }
+    body
+}
+
+test "project list keeps recency order, ties, repeated keys and malformed dates" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/tot"}"#)?
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[
+            {"id":"b","title":"beta"},{"id":"a2","title":"ALPHA"},{"id":"a1","title":"alpha"},{"title":"No ID"},
+            {"id":"bad","title":"Bad date"},{"id":"old","title":"Aged"},{"id":"early","title":"Early"},
+            {"id":"offset","title":"Offset"},{"id":"new","title":"Zed"},{"id":"root","title":"Root","workspaceRoot":"/tot/"}]}"#)?
+        let titles = r#"SELECT json_group_array(value->>'title') FROM json_each(?,'$.projects')"#
+        assert scalar(tx,titles,listed_projects(tx)?,"")? == r#"["Aged","ALPHA","alpha","Bad date","beta","Early","No ID","Offset","Zed"]"#
+        save_setting(tx,"project-message-recency:env",r#"{"new":"2026-01-02T00:00:00Z","old":"2020-01-01","root":"2027-01-01",
+            "offset":"2026-01-01T23:00:00-02:00","early":"1960-01-01","bad":"never","old":"2019-01-01","gone":"2028-01-01"}"#)?
+        assert scalar(tx,titles,listed_projects(tx)?,"")? == r#"["Offset","Zed","Aged","Aged","ALPHA","alpha","Bad date","beta","No ID","Early"]"#
+        save_setting(tx,"project-message-recency:env","{")?
+        let broken: Option<str> = try listed_projects(tx)
+        assert broken.is_none()
+    }
+}
