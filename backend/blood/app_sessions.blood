@@ -147,13 +147,43 @@ const APP_SEARCH: str = r#"{"name":"app_search","type":"function","description":
 const APP_CALL: str = r#"{"name":"app_call","type":"function","description":"Call a connected tool by exact name from app_search with arguments matching its schema.","inputSchema":{"type":"object","required":["name","arguments"],"properties":{"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":true}}}}"#
 
 fn app_search(tx: Tx, tools: str, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"WITH matches AS (
-        SELECT value FROM json_each(?1)
-        WHERE instr(lower(value->>'name' || ' ' || (value->>'description')),lower(?2))>0
-        LIMIT 9 OFFSET max(0,cast(coalesce(?3->>'offset',0) AS INTEGER))
-    ) SELECT json_object('tools',json((SELECT json_group_array(json(value)) FROM (SELECT value FROM matches LIMIT 8))),
-        'nextOffset',CASE WHEN count(*)>8 THEN max(0,cast(coalesce(?3->>'offset',0) AS INTEGER))+8 END) FROM matches"#,
-        [tools.clone(),attr(args,"query"),std.json.encode(args)],"{}")?
+    let terms: Vec<str> = []
+    for word in std.text.lower(attr(args,"query")).split(" ") {
+        if word!="" && !terms.contains(word) { terms.push(word.clone()) }
+        if terms.len()==12 { break }
+    }
+    if terms.len()==0 { terms.push("") }
+    let offset = member(args,"offset").as_i64() ?? 0
+    if offset<0 { offset=0 }
+    let stmt = statement(tx,r#"WITH catalog AS (
+        SELECT key idx,value item,lower(value->>'name') name,lower(coalesce(value->>'description','')) details
+        FROM json_each(?1))
+        SELECT item FROM catalog JOIN json_each(?2) term
+            ON instr(name,term.value)>0 OR instr(details,term.value)>0
+        GROUP BY idx ORDER BY sum(CASE WHEN name=term.value THEN 100 WHEN instr(name,term.value)>0 THEN 4 ELSE 1 END) DESC,idx
+        LIMIT 9 OFFSET cast(?3 AS INTEGER)"#,[tools.clone(),std.json.encode(terms),"$offset"])?
+    defer { let _ = SQLite.finish(stmt) }
+    // Reserve room for the result envelope. Never split JSON at a provider's byte limit.
+    let out: Vec<str> = []
+    let bytes = 0u64
+    let next = "null"
+    while next_row(stmt)? {
+        let item = column(stmt,0)?
+        if out.len()==8 || (out.len()>0 && bytes+item.len()>7900) {
+            next = "${offset+out.len().to_i64()}"
+            break
+        }
+        if item.len()>7900 {
+            item = scalar(tx,r#"SELECT json_set(?1,'$.description',substr(?1->>'description',1,160))"#,item,"")?
+            if item.len()>7900 {
+                item = scalar(tx,r#"SELECT json_object('name',?->>'name','description','Schema exceeds the response limit.',
+                    'schemaOmitted',json('true'))"#,item,"")?
+            }
+        }
+        bytes += item.len()+1
+        out.push(item)
+    }
+    "{\"tools\":[${std.text.join(out,",")}],\"nextOffset\":$next}"
 }
 
 // Flatten only plain text blocks for Codex. Retain structured fields, the

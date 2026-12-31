@@ -18,6 +18,12 @@ For Codex, Main keeps the provider's plugin catalog. Project leads and managed t
 
 On builds that support them, Tot requests incremental skill listings and on-demand image generation. These Codex features are experimental. You can override them with `-c features.skill_catalog_deltas=false` or `-c features.defer_image_generation=false` on the provider instance. Provider checks and personas keep their existing settings.
 
+Main starts with project discovery, handoff and recall. Project leads can start and continue threads, inspect project context and review results. Managed threads can return requested output. Other authorized tools load on demand.
+
+Codex uses deferred namespaces for optional Tot actions and connected apps, including small grants. Very large app catalogs use paged app search and call tools. Claude, Pi, Grok, OpenCode and Antigravity expose `tot_tool_search` and `tot_tool_call` alongside their role's routing tools. Search by keyword or use an empty query to browse. Each page has at most eight results and fits within 8,000 bytes. Use `nextOffset` to continue. If one schema exceeds the limit even with a shortened description, the result flags it with `schemaOmitted`.
+
+Connections still require a grant for the environment, conversation and provider instance. Project overrides apply at lookup and execution. Optional calls resolve the grant again before dispatch. A lead's grant does not transfer to its managed threads.
+
 Open Context in Main to inspect the last 20 user requests. Request input adds the provider's per-turn input across Main, project leads and managed threads, including corrections and reviews. Each row shows how much input came from cache. The context window measures what fits in the current conversation, so its size can differ from the sum across calls.
 
 The report follows recorded handoffs and run IDs within the current session. It displays separate numbered rows for multiple leads or threads without including task titles, messages or paths. Shared runs count once on the earliest request shown. Partial totals include only reported input. A dash means a count is unavailable.

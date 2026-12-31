@@ -1720,8 +1720,8 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
         let tstmt = statement(host, "SELECT value->>'name',coalesce(value->>'description',''),coalesce(value->'inputSchema','{}') FROM json_each(?,'$.tools')", [rec])?
         defer { let _ = SQLite.finish(tstmt) }
         while next_row(tstmt)? {
-            // Inline small schemas to avoid a discovery round trip. Bound both count and total prompt size.
-            if advertise && out.len() >= (if native { 128u64 } else { 16u64 }) { return "[$APP_SEARCH,$APP_CALL,$APP_SLOT,$APP_SUM]" }
+            // Bound the Codex registration frame. MCP bridges page the catalog at search time.
+            if advertise && native && out.len()>=128 { return "[$APP_SEARCH,$APP_CALL,$APP_SLOT,$APP_SUM]" }
             let tname = column(tstmt,0)?
             let tdesc = column(tstmt,1)?
             let schema = column(tstmt,2)?
@@ -1729,24 +1729,19 @@ fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provi
             let description = std.json.encode("$conn_name. $tname. $tdesc")
             let item = "{\"name\":${std.json.encode(exposed)},\"description\":$description,\"inputSchema\":$schema}"
             bytes += item.len()
-            if advertise && bytes > (if native { 98304u64 } else { 4096u64 }) { return "[$APP_SEARCH,$APP_CALL,$APP_SLOT,$APP_SUM]" }
+            if advertise && native && bytes>98304 { return "[$APP_SEARCH,$APP_CALL,$APP_SLOT,$APP_SUM]" }
             out.push(item)
         }
     }
     if advertise && out.len()>0 {
         let result_schema = r#"{"type":"object","properties":{"messages":{"type":"array","items":{"type":"string"}},"structuredContent":{},"isError":{"type":"boolean"}}}"#
-        if native && (out.len()>32 || bytes>8192) {
+        if native {
             return first(host,r#"SELECT json_array(json_object(
                 'type','namespace','name','tot_apps','description','Connected app tools granted to this conversation.',
-                'tools',json_group_array(json_set(value,'$.type','function','$.deferLoading',json('true'),
-                    '$.outputSchema',json(?4)))),
-                json(?2),json(?3)) FROM json_each(?1)"#,
-                ["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM,result_schema],"[]")?
-        }
-        if native {
-            return first(host,r#"SELECT json_insert(json_group_array(json_set(value,'$.deferLoading',json('false'),
-                '$.outputSchema',json(?4))),
-                '$[#]',json(?2),'$[#]',json(?3)) FROM json_each(?1)"#,["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM,result_schema],"[]")?
+                'tools',json_insert(json_group_array(json_set(value,'$.type','function','$.deferLoading',json('true'),
+                    '$.outputSchema',json(?4))),
+                    '$[#]',json_set(?2,'$.deferLoading',json('true')),'$[#]',json_set(?3,'$.deferLoading',json('true')))))
+                FROM json_each(?1)"#,["[${std.text.join(out,",")}]",APP_SLOT,APP_SUM,result_schema],"[]")?
         }
         out.push(APP_SLOT.clone())
         out.push(APP_SUM.clone())

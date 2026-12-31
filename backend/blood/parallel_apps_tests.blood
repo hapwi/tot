@@ -485,6 +485,17 @@ test "MCP deferred search pages granted schemas" {
         assert page.contains("\"nextOffset\":8") && !page.contains("app_echo_9")
         let tail = app_search(tx,tools,std.json.decode<std.json.Value>(r#"{"offset":8}"#)?)?
         assert tail.contains("app_echo_9") && tail.contains("\"nextOffset\":null")
+        let large = first(tx,r#"SELECT json_group_array(json_set(value,'$.description',printf('%03000d',key)))
+            FROM json_each(?)"#,[tools],"")?
+        let page1 = app_search(tx,large,.Null)?
+        let page2 = app_search(tx,large,std.json.decode<std.json.Value>(r#"{"offset":2}"#)?)?
+        assert page1.len()<=8000 && std.json.decode<std.json.Value>(page1)?.get("nextOffset")?.as_i64()==.Some(2)
+        assert page2.contains("app_echo_3") && !page2.contains("app_echo_2")
+        let ranked = app_search(tx,large,std.json.decode<std.json.Value>(r#"{"query":"echo APP_ECHO_9"}"#)?)?
+        assert scalar(tx,"SELECT ?->>'$.tools[0].name'",ranked,"")?=="app_echo_9"
+        let huge = first(tx,r#"SELECT json_array(json_object('name','app_big','inputSchema',json_object('payload',printf('%09000d',1))))"#,[],"")?
+        let omitted = app_search(tx,huge,.Null)?
+        assert omitted.len()<=8000 && omitted.contains("app_big") && omitted.contains("\"schemaOmitted\":true")
     }
 }
 

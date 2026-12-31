@@ -17,6 +17,14 @@ priv fn request(mut buf: std.bytes.Bytes, mut pos: u64, endpoint: str, auth: str
     std.json.decode<std.json.Value>(output)?.get("result")?.clone()
 }
 
+const REVIEW: str = "A worker finished. Use tot_project_review to inspect task "
+
+// A completion report quotes the launch request. Only new work should start a thread.
+pub fn coordination(prompt: str) -> bool {
+    prompt.contains(REVIEW) || prompt.contains("CONTINUE_WORKER|") ||
+        (prompt.contains("LAUNCH_ISOLATED") && !prompt.contains("Project lead reports for requests"))
+}
+
 pub fn dispatch(mut buf: std.bytes.Bytes, mut pos: u64, config: std.json.Value, name: str, model: str, prompt: str)
     needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let sdk = name=="claudeAgent"
@@ -30,6 +38,33 @@ pub fn dispatch(mut buf: std.bytes.Bytes, mut pos: u64, config: std.json.Value, 
     let tools = request(mut buf,mut pos,endpoint,auth,2,"tools/list","{}")?
     let manifest = std.json.encode(tools)
     assert !manifest.contains("thread_launch")
+    let lead = manifest.contains("tot_thread_start")
+    assert tools.get("tools")?.len()==(if lead { 6u64 } else { 5u64 })
+    assert manifest.len()<=(if lead { 8600u64 } else { 3800u64 })
+    assert manifest.contains("tot_tool_search") && manifest.contains("tot_tool_call") && !manifest.contains("tot_skills")
+    let found = request(mut buf,mut pos,endpoint,auth,5,"tools/call",
+        "{\"name\":\"${prefix}tot_tool_search\",\"arguments\":{\"query\":\"tot_skills\"}}")?
+    assert std.json.encode(found).contains("tot_skills")
+    let optional = request(mut buf,mut pos,endpoint,auth,6,"tools/call",
+        "{\"name\":\"${prefix}tot_tool_call\",\"arguments\":{\"name\":\"tot_skills\",\"arguments\":{\"action\":\"search\",\"query\":\"offline-probe\"}}}")?
+    assert (optional.get("isError") ?? .Null)==.Bool(false)
+    let denied = request(mut buf,mut pos,endpoint,auth,7,"tools/call",
+        "{\"name\":\"${prefix}tot_tool_call\",\"arguments\":{\"name\":\"tot_tool_call\",\"arguments\":{}}}")?
+    assert (denied.get("isError") ?? .Null)==.Bool(true)
+    if prompt.contains(REVIEW) {
+        let task = std.json.encode(std.text.replace(prompt.split(REVIEW)[1],"\\\"","\"").split("\"")[1])
+        let inspection = request(mut buf,mut pos,endpoint,auth,8,"tools/call",
+            "{\"name\":\"${prefix}tot_project_review\",\"arguments\":{\"action\":\"inspect\",\"taskId\":$task}}")?
+        let text = inspection.get("content")?.at(0)?.get("text")?.as_str() ?? ""
+        let run = std.json.encode(std.json.decode<std.json.Value>(text)?.get("runId")?)
+        let read = request(mut buf,mut pos,endpoint,auth,9,"tools/call",
+            "{\"name\":\"${prefix}tot_tool_call\",\"arguments\":{\"name\":\"tot_project_files\",\"arguments\":{\"action\":\"read\",\"path\":\"created.txt\"}}}")?
+        assert std.json.encode(read).contains("offline edit")
+        let accept = request(mut buf,mut pos,endpoint,auth,10,"tools/call",
+            "{\"name\":\"${prefix}tot_project_review\",\"arguments\":{\"action\":\"accept\",\"taskId\":$task,\"runId\":$run,\"findings\":[\"Read the offline edit in created.txt.\"],\"evidenceIds\":[\"latest-read\"]}}")?
+        assert (accept.get("isError") ?? .Null)==.Bool(false)
+        return
+    }
     let tool = "tot_project_handoff"
     let args = ""
     if prompt.contains("CONTINUE_WORKER|") {

@@ -34,11 +34,23 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
         json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?10),json(?12),json(?13))"#,[PROJECT_HANDOFF_TOOL,TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL,WORKER_CONTROL_TOOL,ROUTINE_TOOL,PERSONA_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,SECRET_TOOL,PROJECTS_TOOL,THREAD_WAIT_TOOL,RECALL_TOOL],"")?
 }
 
+priv fn codex_grants(tx: Tx, thread: str, instance: str) -> str needs { SQLite } fails { DbError } {
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")? == "1" {
+        let env = connected_environment(tx) ?? ""
+        if env != "" {
+            let now = std.num.parse_i64(first(tx,"SELECT CAST(strftime('%s','now')*1000 AS INTEGER)",[],"0")?) ?? 0
+            let granted = app_connection_tools_for_session(tx,env,thread,instance,now,true,true)?
+            if granted != "[]" { return granted }
+        }
+    }
+    ""
+}
+
 // A resumed Codex session can keep its original tools and developer message.
 // Include only advertised tool definitions, never tokens or per-turn inputs.
 fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> str needs { SQLite } fails { DbError } {
     if driver!="codex" { return "" }
-    let exposure = "$CODEX_OPTIONAL\n${codex_direct_tools(thread)}"
+    let exposure = "$CODEX_OPTIONAL\n${direct_tool_names(thread)}"
     let tools = if thread.starts_with("tot-chat:") { main_tools(tx)? }
         else if thread.starts_with("tot-project-bot:") { project_tools(tx)? }
         else {
@@ -47,16 +59,9 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
             let mode = scalar(tx,r#"SELECT t.runtime_mode FROM tot_delegations d
                 JOIN orchestration_v2_projection_threads t USING(thread_id) WHERE d.thread_id=?"#,thread,"")?
             if mode=="" || thread.starts_with("tot-") { return "" }
-            return digest("$exposure\n${worker_tools()}\n$mode\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS")
+            return digest("$exposure\n${worker_tools()}\n$mode\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS${codex_grants(tx,thread,instance)?}")
         }
-    if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")? == "1" {
-        let env = connected_environment(tx) ?? ""
-        if env != "" {
-            let now = std.num.parse_i64(first(tx,"SELECT CAST(strftime('%s','now')*1000 AS INTEGER)",[],"0")?) ?? 0
-            let granted = app_connection_tools_for_session(tx,env,thread,instance,now,true,true)?
-            if granted != "[]" { tools.push(granted) }
-        }
-    }
+    tools.push(codex_grants(tx,thread,instance)?)
     if thread.starts_with("tot-project-bot:") { tools.push(FORGE_TOOLS) }
     tools.push(WORKSPACE_TOOLS)
     tools.push(BROWSER_TOOLS)
@@ -433,7 +438,7 @@ fn codex_tool_params(tx: Tx, plan: CodexStart, params: std.json.Value) -> std.js
     if plan.driver!="codex" || attr(params,"namespace")!=CODEX_OPTIONAL { return params.clone() }
     let tool = attr(params,"tool")
     if (!tool.starts_with("tot_") && tool!="t3_thread_organize") || !provider_slug(tool) ||
-        codex_direct_tools(plan.thread).contains("\"$tool\"") { return params.clone() }
+        direct_tool_names(plan.thread).contains("\"$tool\"") { return params.clone() }
     let raw = scalar(tx,"SELECT json_remove(?,'$.namespace')",std.json.encode(params),"")?
     std.json.decode<std.json.Value>(raw) ?? .Null
 }

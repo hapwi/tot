@@ -77,7 +77,7 @@ priv fn stream(server: std.os.Fd, fd: std.os.Fd, token: str, v1: bool, mcp: std.
         if ok && path.ends_with("/instructions/entries/t3-code") {
             assert raw.starts_with("PUT ")
             let body = std.json.decode<std.json.Value>(raw.split("\r\n\r\n")[1])?
-            assert (body.get("value")?.as_str() ?? "").starts_with("# Tot")
+            assert (body.get("value")?.as_str() ?? "").starts_with("Respect scope, stops, permissions and project rules.")
             instructed = true
         }
         answer(client,path,ok,v1)?
@@ -91,7 +91,7 @@ priv fn stream(server: std.os.Fd, fd: std.os.Fd, token: str, v1: bool, mcp: std.
     let mid = std.Uuid.v4()?.text()
     let parent = std.json.encode(msg.get("messageID") ?? .Str("user"))
     let usage = r#"{"input":1500,"output":120,"reasoning":30,"cache":{"read":300,"write":50}}"#
-    if prompt.contains("LAUNCH_ISOLATED") || prompt.contains("CONTINUE_WORKER|") {
+    if provider_mcp.coordination(prompt) {
         let buf = std.bytes.Bytes.new()
         let pos = 0u64
         provider_mcp.dispatch(mut buf,mut pos,mcp,"opencode","openai/gpt-5.4-oc",prompt)?

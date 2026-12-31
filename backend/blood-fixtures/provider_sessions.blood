@@ -85,7 +85,7 @@ pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
                     return
                 }
                 if line.contains("PROJECT_LEAD_CHECK") {
-                    assert (params.get("prompt")?.at(0)?.get("text")?.as_str() ?? "").starts_with("# Tot")
+                    assert (params.get("prompt")?.at(0)?.get("text")?.as_str() ?? "").contains("You lead this project.")
                     if grok {
                         let argv = std.os.args()
                         assert argv[0]=="--tools" && argv[1]=="" && argv[2]=="--permission-mode" && argv[3]=="default"
@@ -93,7 +93,7 @@ pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
                     let tool = r#""toolCall":{"toolCallId":"lead","kind":"execute","title":"Run echo","rawInput":{"command":"echo","CommandLine":"echo"}},"options":[{"optionId":"allow","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
                     exchange(mut buf,mut pos,"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$sid\",$tool}}","reject")?
                 }
-                if line.contains("LAUNCH_ISOLATED") || line.contains("CONTINUE_WORKER|") {
+                if provider_mcp.coordination(line) {
                     provider_mcp.dispatch(mut buf,mut pos,mcp,name,if grok { "grok-4.6" } else { "gemini-4-neon" },line)?
                 } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,name,sid)? }
                 else if line.contains("Offline turn 1") { decisions(mut buf,mut pos,sid,grok)? }
@@ -197,14 +197,14 @@ pub fn pi(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.json.Ba
                     std.sys.write_text("$root/steered","ok")?
                 }
                 if line.contains("PROJECT_LEAD_CHECK") {
-                    assert (msg.get("message")?.as_str() ?? "").starts_with("# Tot")
+                    assert (msg.get("message")?.as_str() ?? "").contains("You lead this project.")
                     let argv = std.os.args()
                     assert argv.contains("--no-extensions") && argv.contains("--no-tools")
                     assert std.sys.Env.var("T3_PI_PROJECT_LEAD")==.Some("1")
                     exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"lead-command","method":"confirm","title":"Allow bash?","message":"echo approved"}"#,"false")?
                     exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"lead-mcp","method":"confirm","title":"Allow mcp__tot__tot_project_files?","message":"{\"path\":\"README.md\"}"}"#,"true")?
                 }
-                if line.contains("LAUNCH_ISOLATED") || line.contains("CONTINUE_WORKER|") {
+                if provider_mcp.coordination(line) {
                     provider_mcp.dispatch(mut buf,mut pos,.Null,"pi","openrouter/deepseek/deepseek-v4-flash",line)?
                 } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"pi","")? }
                 else if line.contains("Offline turn 1") {
@@ -283,7 +283,7 @@ pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.
             write(r#"{"type":"result","session_id":"SESSION","subtype":"success","is_error":false,"terminal_reason":"api_error","api_error_status":529,"result":"DISCARD_ERROR_RESULT"}"#.replace("SESSION",sid))?
             return
         }
-        if line.contains("LAUNCH_ISOLATED") || line.contains("CONTINUE_WORKER|") {
+        if provider_mcp.coordination(line) {
             provider_mcp.dispatch(mut buf,mut pos,.Null,"claudeAgent","claude-sonnet-4-6",line)?
         } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"claudeAgent","")? }
         else if !resumed && line.contains("Offline turn 1") {

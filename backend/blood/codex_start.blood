@@ -249,17 +249,6 @@ fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u
     let _ = codex_initialize_agent(mut child,mut wire,deadline)?
 }
 
-// Keep routing visible. Codex discovers the other granted functions by
-// name and loads their schemas on demand. Connected apps own their namespace.
-fn codex_direct_tools(thread: str) -> str {
-    if thread.starts_with("tot-chat:") { return r#"["tot_projects","tot_project_handoff","tot_recall"]"# }
-    if thread.starts_with("tot-project-bot:") {
-        return r#"["tot_thread_start","tot_worker_control","tot_project_review","tot_project_context"]"#
-    }
-    if thread.starts_with("tot-persona:") { return r#"["tot_routine","tot_attach_file","tot_skills","tot_request_secret"]"# }
-    r#"["tot_submit_output"]"#
-}
-
 const CODEX_OPTIONAL: str = "tot_optional"
 
 fn codex_tools(tx: Tx, thread: str, tools: str) -> str needs { SQLite } fails { DbError } {
@@ -275,7 +264,7 @@ fn codex_tools(tx: Tx, thread: str, tools: str) -> str needs { SQLite } fails { 
             SELECT json_object('type','namespace','name',?3,'description','Additional Tot tools for this conversation.',
                 'tools',json_group_array(json_set(item,'$.deferLoading',json('true'))))
             FROM catalog WHERE deferred HAVING count(*)>0)"#,
-        [tools.clone(),codex_direct_tools(thread),CODEX_OPTIONAL],"[]")?
+        [tools.clone(),direct_tool_names(thread),CODEX_OPTIONAL],"[]")?
 }
 
 priv fn codex_policy(mode: str, lead: bool=false) -> str fails { CodexError } {

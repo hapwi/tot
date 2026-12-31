@@ -32,12 +32,12 @@ fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.m
         let _ = eval_app_grant(h,24)?
         let sid = stored_json(h.host,"chat-current-session")?.as_str() ?? ""
         let env = connected_environment(h.host)?
-        let direct = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
-        assert direct.contains("\"deferLoading\":false") && direct.contains("app_tfixture_echo") && !direct.contains("app_search")
+        let small = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
+        assert small.contains("tot_apps") && small.contains("\"deferLoading\":true") && small.contains("app_tfixture_echo") && !small.contains("app_search")
         let _ = eval_app_grant(h,33)?
         let native = app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true,true)?
         assert native.contains("\"type\":\"namespace\"") && native.contains("\"deferLoading\":true") && native.contains("app_find_slot") && !native.contains("app_search")
-        assert app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true)?.contains("app_search")
+        assert !app_connection_tools_for_session(h.host,env,"tot-chat:$sid","codex",0,true)?.contains("app_search")
         let target = eval_app_grant(h,129)?
         let steps = eval_case("mcp-discovery")?.get("steps")?
         let script = std.text.replace(r#"{"match":"Probe","reply":"Done","call":{"tool":"app_search","arguments":{"query":"Probe"},"then":[{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"reject-me"}}},{"tool":"app_call","arguments":{"name":"TARGET","arguments":{"message":"hello"}}}]}}"#,"TARGET",target)

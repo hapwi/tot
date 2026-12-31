@@ -233,19 +233,7 @@ priv fn opencode_mcp_handle_rpc(
     }
     let tx = Tx { db }
     if method == "tools/list" {
-        let base_tools = if plan.thread.starts_with("tot-chat:") {
-            main_tools(tx)?
-        } else if direct_bot_thread(plan.thread) {
-            direct_tools(tx,plan.thread)?
-        } else if scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1" {
-            worker_tools()
-        } else { "[]" }
-        let tools_json = session_with_app_tools(tx, plan, base_tools)?
-        let normalized = scalar(tx, r#"SELECT coalesce(json_group_array(json_object(
-            'name', value->>'name',
-            'description', coalesce(value->>'description', ''),
-            'inputSchema', json(value->'inputSchema')
-        )), '[]') FROM json_each(?)"#, tools_json, "[]")?
+        let normalized = mcp_listing(tx,plan)?
         return (200u16, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"result\":{\"tools\":$normalized}}")
     }
     if method == "tools/call" {
@@ -259,25 +247,7 @@ priv fn opencode_mcp_handle_rpc(
             ?? std.text.strip_prefix(raw_name, "mcp__tot__")
             ?? raw_name
         let arguments = params.get("arguments") ?? std.json.decode<std.json.Value>("{}")?
-        let call_id = "opencode-mcp-${std.Uuid.v4() catch { std.os.Errno { .. } => std.Uuid.nil() }}"
-        let synth_frame_str = first(tx, r#"SELECT json_object('id', json(?1), 'params', json_object(
-            'tool', ?2, 'arguments', json(?3), 'threadId', ?4, 'turnId', ?5, 'namespace', '', 'callId', ?6))"#,
-            [rpc_id.clone(), tool_name.clone(), std.json.encode(arguments), st.native_thread.clone(),
-             st.native_turn.clone(), call_id], "")?
-        let synth_frame = std.json.decode<std.json.Value>(synth_frame_str)?
-        let tool_res_str = tool_response(db, plan, st, synth_frame, mut apps, mut streak)?
-        let tool_res = std.json.decode<std.json.Value>(tool_res_str)?
-        let res_inner = tool_res.get("result") ?? std.json.Value.Null
-        let ok = (res_inner.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
-        let text = scalar(tx, "SELECT coalesce(?->>'$.result.contentItems[0].text', '')", tool_res_str, "")?
-        if app_native_response(tool_name,text,ok,rpc_id) is .Some(native) {
-            return (200u16,native)
-        }
-        let mcp_res = first(tx, r#"SELECT json_object(
-            'jsonrpc', '2.0', 'id', json(?1),
-            'result', json_object('content', json_array(json_object('type','text','text',?2)), 'isError', json(?3)))"#,
-            [rpc_id, text, std.json.encode(!ok)], "")?
-        return (200u16, mcp_res)
+        return (200u16,mcp_call(db,plan,st,rpc_id,tool_name,arguments,mut apps,mut streak)?)
     }
     (200u16, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
 }

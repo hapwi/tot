@@ -1,0 +1,86 @@
+namespace tot
+
+// Keep routing visible across providers. Both discovery paths use the same role list.
+fn direct_tool_names(thread: str) -> str {
+    if thread.starts_with("tot-chat:") { return r#"["tot_projects","tot_project_handoff","tot_recall"]"# }
+    if thread.starts_with("tot-project-bot:") {
+        return r#"["tot_thread_start","tot_worker_control","tot_project_review","tot_project_context"]"#
+    }
+    if thread.starts_with("tot-persona:") { return r#"["tot_routine","tot_attach_file","tot_skills","tot_request_secret"]"# }
+    r#"["tot_submit_output"]"#
+}
+
+// MCP clients snapshot tools/list. Keep search and call stable while resolving
+// optional tools from the current conversation and connection grants on each use.
+priv fn mcp_catalog(tx: Tx, plan: CodexStart, initial: bool=false) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    let base = if plan.thread.starts_with("tot-chat:") { main_tools(tx)? }
+        else if direct_bot_thread(plan.thread) { direct_tools(tx,plan.thread)? }
+        else if scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" { worker_tools() }
+        else { return "[]" }
+    // Main and leads route with their base tools. A managed thread's output
+    // tool comes from its workspace. Avoid loading apps or skills for tools/list.
+    if initial && !plan.thread.starts_with("tot-persona:") {
+        if plan.thread.starts_with("tot-") { return base }
+        return workspace_tools(tx,plan,base)?
+    }
+    session_with_app_tools(tx,plan,base)?
+}
+
+fn mcp_listing(tx: Tx, plan: CodexStart) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    first(tx,r#"WITH tools AS (
+        SELECT value item,value->>'name' IN (SELECT value FROM json_each(?2)) direct FROM json_each(?1)
+    ), listed AS (
+        SELECT item FROM tools WHERE direct
+        UNION ALL SELECT json_set(?3,'$.name','tot_tool_search','$.description',
+            'Find additional Tot tools and granted apps by keyword, or list with an empty query. Returns up to 8 schemas. Pass nextOffset as offset for more.')
+            WHERE EXISTS (SELECT 1 FROM tools WHERE NOT direct)
+        UNION ALL SELECT json_set(?4,'$.name','tot_tool_call','$.description',
+            'Call a tool by exact name from tot_tool_search with arguments matching its schema.')
+            WHERE EXISTS (SELECT 1 FROM tools WHERE NOT direct)
+    ) SELECT json_group_array(json_object('name',item->>'name','description',coalesce(item->>'description',''),
+        'inputSchema',json(item->'inputSchema'))) FROM listed"#,
+        [mcp_catalog(tx,plan,true)?,direct_tool_names(plan.thread),APP_SEARCH,APP_CALL],"[]")?
+}
+
+priv fn mcp_result(id: str, text: str, ok: bool) -> str {
+    let error = !ok
+    let message = std.json.encode(text)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":$message}],\"isError\":$error}}"
+}
+
+fn mcp_call(db: u64, plan: CodexStart, started: CodexStarted, rpc_id: str, name: str, args: std.json.Value,
+    mut apps: AppSessions, mut streak: ToolStreak) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, CodexError } {
+    let tx = Tx { db }
+    let tool = name.clone()
+    let arguments = args.clone()
+    if name=="tot_tool_search" || name=="tot_tool_call" {
+        let .Ok(_) = try active_provider_run(tx,plan,started) else { return mcp_result(rpc_id,"Turn is not active.",false) }
+        let catalog = first(tx,r#"SELECT json_group_array(json(value)) FROM json_each(?1)
+            WHERE value->>'name' NOT IN (SELECT value FROM json_each(?2))"#,
+            [mcp_catalog(tx,plan)?,direct_tool_names(plan.thread)],"[]")?
+        if name=="tot_tool_search" {
+            check_tool_loop(mut streak,name,args,std.sys.Clock.now())?
+            return mcp_result(rpc_id,app_search(tx,catalog,args)?,true)
+        }
+        tool = attr(args,"name")
+        arguments = args.get("arguments") ?? .Null
+        if !arguments.is_object() || first(tx,"SELECT 1 FROM json_each(?) WHERE value->>'name'=?",
+            [catalog,tool.clone()],"")?!="1" {
+            return mcp_result(rpc_id,"Use a current tot_tool_search result and an arguments object.",false)
+        }
+    }
+    // Dispatch the resolved name through the normal permission, loop and reply paths.
+    let uuid = std.Uuid.v4() catch { std.os.Errno { .. } => std.Uuid.nil() }
+    let raw = first(tx,r#"SELECT json_object('id',json(?1),'params',json_object(
+        'tool',?2,'arguments',json(?3),'threadId',?4,'turnId',?5,'namespace','','callId',?6))"#,
+        [rpc_id.clone(),tool.clone(),std.json.encode(arguments),started.native_thread.clone(),started.native_turn.clone(),"mcp-$uuid"],"")?
+    let frame = std.json.decode<std.json.Value>(raw)?
+    let result = tool_response(db,plan,started,frame,mut apps,mut streak)?
+    let ok = flag(member(std.json.decode<std.json.Value>(result)?,"result"),"success")
+    let text = scalar(tx,"SELECT coalesce(?->>'$.result.contentItems[0].text','')",result,"")?
+    app_native_response(tool,text,ok,rpc_id) ?? mcp_result(rpc_id,text,ok)
+}
