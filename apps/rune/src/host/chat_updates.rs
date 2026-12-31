@@ -85,9 +85,20 @@ struct HistoryFrame {
     keep: Option<usize>,
     page: Option<Map<String, Value>>,
     items: Option<Vec<Value>>,
+    append: Option<ReplyAppend>,
     meta: Option<Map<String, Value>>,
     #[serde(default)]
     reset: bool,
+}
+
+/// New text for the first item after the kept prefix, which must be `item_id`. `at` is its prior UTF-8 length.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyAppend {
+    item_id: String,
+    at: usize,
+    text: String,
+    updated_at: String,
 }
 
 const HISTORY_PAGE_LIMIT: usize = 128 * 1024;
@@ -121,7 +132,19 @@ impl ScopedHistory {
             let drop = frame.drop.ok_or(())?;
             let end = drop.checked_add(frame.keep.ok_or(())?).ok_or(())?;
             let mut replacement = items.get(drop..end).ok_or(())?.to_vec();
-            replacement.extend(frame.items.ok_or(())?);
+            match (frame.items, frame.append) {
+                (Some(changed), None) => replacement.extend(changed),
+                (None, Some(append)) => {
+                    let mut reply = items.get(end).ok_or(())?.clone();
+                    if reply["itemId"].as_str() != Some(append.item_id.as_str()) { return Err(()); }
+                    let Some(Value::String(text)) = reply.get_mut("text") else { return Err(()) };
+                    if text.len() != append.at { return Err(()); }
+                    text.push_str(&append.text);
+                    reply["updatedAt"] = Value::String(append.updated_at);
+                    replacement.push(reply);
+                }
+                _ => return Err(()),
+            }
             let mut page = if let Some(meta) = frame.meta {
                 if meta.contains_key("items") { return Err(()); }
                 meta
@@ -132,6 +155,7 @@ impl ScopedHistory {
             page.insert("items".into(), Value::Array(replacement));
             page
         } else {
+            if frame.append.is_some() { return Err(()); }
             let page = frame.page.ok_or(())?;
             page.get("items").and_then(Value::as_array).ok_or(())?;
             page
@@ -181,6 +205,112 @@ fn compact_history_preserves_window_metadata_and_exact_reply_identity() {
     assert_eq!(page.tracked_send.unwrap().id, "accepted");
     assert_eq!(compact.identities(), vec![(10, "keep".into()), (11,"early".into())]);
     assert!(compact.apply(&delta.to_string(), true).unwrap().is_none());
+}
+
+#[test]
+fn compact_history_appends_reply_text_and_rejects_a_different_base() {
+    use serde_json::json;
+    let mut compact = ScopedHistory::default();
+    let old = json!({"type":"user_message","position":3,"itemId":"ask","text":"Go"});
+    let reply = json!({"type":"assistant_message","position":4,"itemId":"r","text":"Café 👩","streaming":true,"updatedAt":"1"});
+    let snapshot = json!({"v":1,"sequence":5,"page":{"items":[old,reply],"nextPosition":4}}).to_string();
+    let append = |sequence: u64, at: usize, text: &str| json!({"v":1,"sequence":sequence,"base":sequence - 1,
+        "drop":0,"keep":1,"append":{"itemId":"r","at":at,"text":text,"updatedAt":"2"}}).to_string();
+    assert!(compact.apply(&append(5, 0, "x"), true).is_err(), "no base yet");
+    compact.apply(&snapshot, true).unwrap().unwrap();
+    let (page, reset) = compact.apply(&append(6, "Café 👩".len(), "\u{200d}💻\n\"done\""), true).unwrap().unwrap();
+    assert!(!reset);
+    let mut expected = reply.clone();
+    expected["text"] = json!("Café 👩\u{200d}💻\n\"done\"");
+    expected["updatedAt"] = json!("2");
+    let full = json!({"items":[old,expected],"nextPosition":4});
+    assert_eq!(compact.base.as_ref().unwrap().1, full);
+    assert!(page.messages == HistoryPage::from_thread_event(&full.to_string(), true).unwrap().messages);
+    // A replay is ignored. Wrong lengths, gaps, missing rows and mixed frames reopen the stream.
+    assert!(compact.apply(&append(6, 0, "again"), true).unwrap().is_none());
+    assert!(compact.apply(&append(7, "Café 👩".len(), "x"), true).is_err());
+    assert!(compact.apply(&append(8, full["items"][1]["text"].as_str().unwrap().len(), "x"), true).is_err());
+    for change in [json!({"keep":2}), json!({"items":[]}), json!({"page":{"items":[]}}), json!({"base":null,"page":{"items":[]}})] {
+        let mut frame: Value = serde_json::from_str(&append(7, 0, "x")).unwrap();
+        frame["append"]["at"] = json!(full["items"][1]["text"].as_str().unwrap().len());
+        for (key, value) in change.as_object().unwrap() { frame[key] = value.clone(); }
+        assert!(compact.apply(&frame.to_string(), true).is_err(), "{frame}");
+    }
+    let end = full["items"][1]["text"].as_str().unwrap().len();
+    assert!(compact.apply(&append(7, end, "x").replace("\"r\"", "\"other\""), true).is_err(), "another reply");
+    assert_eq!(compact.base.as_ref().unwrap().1, full, "a rejected frame leaves the last good page");
+    compact = ScopedHistory::default();
+    compact.apply(&snapshot, true).unwrap().unwrap();
+    assert!(compact.apply(&append(6, "Café 👩".len(), "!"), true).is_ok(), "a new connection starts from its snapshot");
+}
+
+#[test]
+fn append_feed_survives_edits_and_duplicates_then_recovers_from_a_gap() {
+    use serde_json::json;
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener, sync::mpsc, time::Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (send, frames) = mpsc::channel::<Option<Value>>();
+    let served = std::thread::spawn(move || {
+        // None ends one connection's script. The client must close it, then reconnect.
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("delta=1&append=1"), "{line}");
+            while line.trim() != "" { line.clear(); reader.read_line(&mut line).unwrap(); }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+            while let Some(frame) = frames.recv().unwrap() {
+                let event = format!("event: thread-history-v1\ndata: {frame}\n\n");
+                // Split inside multibyte text as a slow link can.
+                for part in event.as_bytes().chunks(7) { stream.write_all(part).unwrap(); }
+            }
+            line.clear();
+            assert!(reader.read_line(&mut line).map_or(true, |read| read == 0), "the client kept a broken feed");
+        }
+    });
+    let host = Host::new(super::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+    let feed = ChatUpdates::for_thread(host, Arc::new(|| {}), "bot".into(), None, true, false).unwrap();
+    let see = |text: &str| {
+        let started = Instant::now();
+        loop {
+            if let Some(page) = feed.history().0 {
+                let shown = page.messages.last().unwrap().text.clone();
+                if shown == text { return; }
+                assert!(text.starts_with(&shown), "showed {shown:?} before {text:?}");
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{text:?} never arrived");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let row = |text: &str| json!({"type":"assistant_message","itemId":"r","position":1,"text":text,"streaming":true,"updatedAt":"1"});
+    let full = |text: &str| json!({"v":1,"sequence":1,"page":{"items":[row(text)]}});
+    let patch = |sequence: u64, text: &str| json!({"v":1,"sequence":sequence,"base":sequence - 1,"drop":0,"keep":0,"items":[row(text)]});
+    let append = |sequence: u64, at: usize, text: &str| json!({"v":1,"sequence":sequence,"base":sequence - 1,"drop":0,"keep":0,
+        "append":{"itemId":"r","at":at,"text":text,"updatedAt":"2"}});
+    let push = |frame: Value| send.send(Some(frame)).unwrap();
+    push(full("Café 1"));
+    see("Café 1");
+    push(append(2, 7, " 👩"));
+    see("Café 1 👩");
+    push(append(2, 7, " 👩"));
+    push(full("stale"));
+    // Same byte length, different words. The next append must extend the edit.
+    push(patch(3, "Cafe\u{301}1👩"));
+    see("Cafe\u{301}1👩");
+    push(append(4, "Cafe\u{301}1👩".len(), "\u{200d}💻"));
+    see("Cafe\u{301}1👩\u{200d}💻");
+    // Frame 5 is missing, so nothing from frame 6 may appear.
+    push(append(6, "Cafe\u{301}1👩\u{200d}💻".len(), "lost"));
+    send.send(None).unwrap();
+    push(full("Recovered"));
+    see("Recovered");
+    push(append(2, 9, " reply"));
+    see("Recovered reply");
+    send.send(None).unwrap();
+    drop(feed);
+    served.join().unwrap();
 }
 
 #[test]
@@ -353,7 +483,7 @@ impl ChatUpdates {
                     } else {
                         let request = if *messages_first { request.query(&[("detail", "messages")]) } else { request };
                         let request = if *project { request.query(&[("suggestions", "1")]) } else { request };
-                        request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
+                        request.query(&[("content", "recent"), ("delta", "1"), ("append", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
                     let path = if live_main { "/api/events?chatUpdates=1&live=1&delta=1" } else { "/api/events?chatUpdates=1" };

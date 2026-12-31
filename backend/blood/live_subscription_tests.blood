@@ -77,6 +77,17 @@ priv fn feed_history(local: DeviceClient, tx: Tx, env: str)
     assert (feed_event(mut general,mut c,"change")?.get("revision")?.as_i64() ?? -1i64)>rev
     let empty = feed_event(mut general,mut c,"agent-terminals")?
     assert empty.get("terminals")?.len()==0 && flag(empty,"canStop")
+    let e = std.bytes.Bytes.new()
+    let growing = feed_open(local,"$WORKER_FEED&append=1",mut e)?
+    defer std.sys.IoChild.abort(move growing)
+    let opened = feed_event(mut growing,mut e,"thread-history-v1")?
+    assert opened.get("page")?==reset.get("page")?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json='{"text":"worker reply, continued"}' WHERE turn_item_id='a'"#,[])?
+    let grown = feed_event(mut growing,mut e,"thread-history-v1")?
+    assert grown.get("base")?==opened.get("sequence")?
+    assert attr(grown.get("append")?,"text")==", continued" && grown.get("append")?.get("at")?.as_i64()==.Some(12)
+    let ordinary = std.json.encode(feed_event(mut worker,mut b,"thread-history-v1")?)
+    assert ordinary.contains("worker reply, continued") && !ordinary.contains("\"append\"")
     run_sql(tx,"UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id='worker'",[])?
     assert feed_block(mut worker,mut b,"\n\n")?==""
 }

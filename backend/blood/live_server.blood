@@ -5,7 +5,7 @@ priv struct Reader {
     idle_until: i64 = 0,
     viewing: str = "", view_only: bool = false,
     id: http.ConnId, token_hash: str, endpoint: str, origin: str, thread: str, project: str, env: str, view: str,
-    user_cursor: str, terminal_hash: str, host_update_hash: str, messages_only: bool, live: bool, chat: bool, fleet: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
+    user_cursor: str, terminal_hash: str, host_update_hash: str, messages_only: bool, live: bool, chat: bool, fleet: bool, last: str, observed: LiveChanges, compact: bool, append: bool, page: str, sequence: u64
 }
 
 priv struct Subscribers { pipes: Vec<DesktopPipe>, conversations: Vec<ConversationSocket>, clients: Vec<Reader>, revision: u64, intake: Vec<OrderedInput> }
@@ -42,7 +42,7 @@ priv fn send_content(tx: Tx, mut out: std.bytes.Bytes, mut reader: Reader, data:
         reader.sequence += 1
         let id = "${reader.sequence}"
         if reader.compact && data.len()<=130944 {
-            let payload = history_frame(tx,reader.page,reader.sequence,data)?
+            let payload = history_frame(tx,reader.page,reader.sequence,data,reader.append)?
             reader.page = data.clone()
             http.sse_event(mut out,"thread-history-v1",id,payload)
         } else {
@@ -121,7 +121,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     let user_cursor = if general && query_arg(req,"userMessages","")=="1" { live_message_cursor(host)? } else { "" }
     let reader = Reader { id,viewing,view_only: chat && query_arg(req,"viewOnly","")=="1",user_cursor,endpoint: endpoint.clone(),origin: req_origin.clone(),terminal_hash: "",host_update_hash: "",token_hash,thread,project,env: env.clone(),chat,fleet,live: (general && query_arg(req,"native","")!="1") || (chat && query_arg(req,"live","")=="1"),
         view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
-        messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(tx)? }
+        messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", append: scoped && query_arg(req,"append","")=="1", page: "", sequence: 0, observed: live_changes(tx)? }
     let content = if fleet { "" } else { live_content(host,tx,mut reader)? }
     if scoped && content=="" { return .Some(denied(403,"This conversation is unavailable.")) }
     let cookie = browser_session(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)?
