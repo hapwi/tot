@@ -267,3 +267,30 @@ test "a photo sent behind unsent follow-ups keeps its message and place across a
         })?
     }
 }
+
+test "a host lost while awaiting a follow-up answer keeps the reply and resends nothing" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-lost", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            commit_assistant(db,turn.plan,turn.started,"answer","The whole reply.",.Complete,"final_answer")?
+            let _ = followup_post(db,turn.bot,"follow-request-1","written")?
+            let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
+            assert claim_project_steer(tx,turn.plan,turn.started,"rpc")?.contains("written")
+            // Nothing durable says that the turn had ended, so it is reported as cut off.
+            for _ in 0..2 { recover_local_starts(db)? }
+            assert first(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",[turn.plan.run.clone()],"")?=="failed"
+            assert first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE role='assistant' AND streaming=0",[],"")?=="The whole reply."
+            assert followup_notices(tx)?=="2"
+            for (id,text) in [("follow-request-1","written"),("follow-request-2","waiting")] {
+                let retry = followup_post(db,turn.bot,id,text)?
+                assert attr(retry,"status")=="unconfirmed" && member(retry,"duplicate").as_bool()==.Some(true)
+            }
+            assert followup_queue(tx)?=="" && followup_notices(tx)?=="2"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="1"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')",[],"")?=="0"
+        })?
+    }
+}
