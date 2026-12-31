@@ -6,7 +6,7 @@ fn delegate_schema() -> str {
     r#"[{"type":"function","name":"tot_thread_start",
         "description":"Start an independent development thread for changes, builds or tests. Reuse clientRequestId on retry. Continue existing work with tot_worker_control.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId","readOnly"],
-          "properties":{"task":{"type":"string","description":"The thread sees only this assignment. Include the goal, relevant context, constraints, approvals and checks."},
+          "properties":{"task":{"type":"string","description":"Include the goal, relevant context, constraints, approvals and checks. Tot captures commands and file changes for review."},
             "title":{"type":"string","description":"Short, distinct name for this assignment in the project."},"clientRequestId":{"type":"string"},
             "outputSchema":{"type":"object","description":"Optional JSON Schema for a structured result. Retrieve output from worker control read or review."},
             "isolation":{"type":"string","enum":["shared","worktree"],"description":"Independent work defaults to an isolated worktree from the remote default branch. Omit to honor project preferences. Use shared only when the user wants the registered checkout."},

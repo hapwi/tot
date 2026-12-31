@@ -5,17 +5,17 @@ fn review_safe(text: str) -> bool {
     !regex.is_match(secrets,text)
 }
 
-priv fn review_tail(text: str) -> str {
+priv fn review_tail(text: str, limit: u64) -> str {
     let chars = std.utf16.utf8_to_utf16(text)
-    if chars.len()<=360 { return text.clone() }
-    let start = chars.len()-360
+    if chars.len()<=limit { return text.clone() }
+    let start = chars.len()-limit
     if chars[start]>=0xdc00 && chars[start]<=0xdfff { start += 1 }
     std.utf16.utf16_to_utf8_lossy(chars.view_of()[start..chars.len()])
 }
 
 // A selection hint only. The command and its actual exit status are the
 // evidence, even if a shell redirected the output to a log.
-const REVIEW_CHECK_COMMAND: str = r#"(?i)^(?:\S+ -[cl]+ ['"]?)?(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|(?:\S*/)?python[\d.]*(?: -[a-z]+)* -m (?:unittest|pytest)|git diff --check|pytest|vitest|jest)\b"#
+const REVIEW_CHECK_COMMAND: str = r#"(?i)(?:^(?:\S+ -[cl]+ ['"]?)?|(?:\n|&&|;)\s*)(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|(?:\S*/)?python[\d.]*(?: -[a-z]+)* -m (?:unittest|pytest)|git diff --check|pytest|vitest|jest)\b"#
 
 // Keep evidence transient. Inspect both complete fields before taking an
 // excerpt. A failed check supplies context only and never receives a citation.
@@ -64,9 +64,15 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
                 [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?)
         } else {
             let ok = column(rows,3)?=="1"
+            // A single shell tool call can edit, print the diff and run the
+            // checks. Keep both ends of the command and a bounded result.
+            let compound = check && (name.contains("\n") || name.contains("&&") || name.contains(";"))
+            let command = if compound && units(name)>240 {
+                "${reply_excerpt(name,100)} … ${review_tail(name,136)}"
+            } else { reply_excerpt(name,if compound { 240u64 } else { 120u64 }) }
             commands.push(first(tx,r#"SELECT json_patch(json_object('command',?1,'exitCode',json(?2),'excerpt',?3,'ordinal',CAST(?5 AS INTEGER)),
                 CASE WHEN ?4='' THEN '{"failed":true}' ELSE json_object('id',?4) END)"#,
-                [reply_excerpt(name,120),column(rows,4)?,review_tail(text),if ok { column(rows,0)? } else { "" },column(rows,5)?],"")?)
+                [command,column(rows,4)?,review_tail(text,if compound { 900u64 } else { 360u64 }),if ok { column(rows,0)? } else { "" },column(rows,5)?],"")?)
         }
     }
     for command in commands { files.push(command.clone()) }
@@ -79,11 +85,17 @@ fn worker_report(tx: Tx, result: str) -> str needs { SQLite } fails { DbError } 
     let body = scalar(tx,"SELECT ?1->>'text' WHERE ?1->>'truncated'=0",result,"")?
     let lines = body.split("\n")
     let n = lines.len()
-    if n<3 || !lines[n-3].starts_with("Files:") || !lines[n-2].starts_with("Checks:") ||
-       !lines[n-1].starts_with("Limitations:") { return result.clone() }
-    let files = (std.text.strip_prefix(lines[n-3],"Files:") ?? "").trim()
-    let checks = (std.text.strip_prefix(lines[n-2],"Checks:") ?? "").trim()
-    let limits = (std.text.strip_prefix(lines[n-1],"Limitations:") ?? "").trim()
+    if n<3 { return result.clone() }
+    // A compact report can also precede the requested logs. Reject ambiguous
+    // headers and never promote the logs themselves to report fields.
+    let start = if lines[0].starts_with("Files:") && (n==3 || lines[3].trim()=="") { 0u64 } else { n-3 }
+    for i in 0..n {
+        if i>=start && i<start+3 { continue }
+        if lines[i].starts_with("Files:") || lines[i].starts_with("Checks:") || lines[i].starts_with("Limitations:") { return result.clone() }
+    }
+    let files = (std.text.strip_prefix(lines[start],"Files:") ?? "").trim()
+    let checks = (std.text.strip_prefix(lines[start+1],"Checks:") ?? "").trim()
+    let limits = (std.text.strip_prefix(lines[start+2],"Limitations:") ?? "").trim()
     if files=="" || checks=="" || limits=="" { return result.clone() }
     first(tx,"SELECT json_set(?1,'$.files',?2,'$.checks',?3,'$.limitations',?4)",
         [result.clone(),files,checks,limits],result)?

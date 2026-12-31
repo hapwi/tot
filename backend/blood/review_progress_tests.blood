@@ -20,12 +20,17 @@ test "quick review binds one inspected item while detailed review still requires
           (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
           ('edit','worker','run',1,'file_change','completed','now','{"fileName":"title.css","diffStr":"Title"}')"#,[])?
         run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json=
-            '{"text":"Files: title.css\nChecks: inspected\nLimitations: local only"}' WHERE turn_item_id='answer'"#,[])?
+            '{"text":"Files: title.css\nChecks: inspected\nLimitations: local only\n\nExtra command output"}' WHERE turn_item_id='answer'"#,[])?
         let supplied = review_inspect(tx,tx,target,"key","null","lead",true)?
         assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.workerClaims.limitations'='local only'
             AND json_array_length(?1,'$.evidence')=1 AND ?1->>'$.evidence[0].id'='edit'
             AND ?1->>'$.workerClaims.text' IS NULL"#,supplied,"")?=="1"
         assert !setting(tx,"key","null")?.contains("local only")
+        assert !supplied.contains("Extra command output")
+        let long = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_set(?,'$.findings[0]',printf('%0401d',1))",std.json.encode(accept),"")?)?
+        let receipt = setting(tx,"key","null")?
+        assert review_decide(tx,target,"key",receipt,"lead",long)?.contains("400 characters")
+        assert setting(tx,"key","null")?==receipt
         assert review_decide(tx,target,"key",setting(tx,"key","null")?,"lead",accept)?!=""
         assert scalar(tx,"SELECT ?->>'$.evidenceIds[0]'",setting(tx,"key","null")?,"")?=="edit"
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items

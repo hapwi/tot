@@ -2,7 +2,7 @@ namespace tot
 
 const REVIEW_TOOL: str = r#"{
     "name":"tot_project_review",
-    "description":"Decide on inspected work. Inspect if details are missing. Accept with runId, one finding per criterion and evidence IDs unless singleEvidence is true. Use latest-read only after a successful tot_project_files or tot_terminal read in this review. Revise in the same thread. After two corrections include progress and evidenceIds showing what improved. Stop if stuck. Revise and blocked need a reason. Decisions grant no authority.",
+    "description":"Decide on inspected work. Inspect if details are missing. Accept with runId, one brief finding per criterion (400 characters max) and evidence IDs unless singleEvidence is true. Use latest-read only after a successful tot_project_files or tot_terminal read in this review. Revise in the same thread. After two corrections include progress and evidenceIds showing what improved. Stop if stuck. Revise and blocked need a reason. Decisions grant no authority.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action","taskId"],
       "properties":{"action":{"enum":["inspect","accept","revise","blocked"]},"taskId":{"type":"string"},"runId":{"type":"string"},
         "findings":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":400,"minLength":1}},
@@ -162,7 +162,9 @@ fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: s
         if !list.is_array() || list.len()==0 || list.len()>5 { return "" }
         let it = list.elems()
         while it.next(list) is .Some(line) {
-            if !review_line(line.to_value().as_str() ?? "") { return "" }
+            let finding = line.to_value().as_str() ?? ""
+            if units(finding)>400 { return "Shorten each finding to 400 characters or fewer and retry with the same inspection." }
+            if !review_line(finding) { return "" }
         }
         next=first(host,r#"WITH cited AS (SELECT type,CASE WHEN value='latest-read'
             THEN ?1->>'$.directIds[#-1]' ELSE value END id FROM json_each(?3,'$.evidenceIds'))
