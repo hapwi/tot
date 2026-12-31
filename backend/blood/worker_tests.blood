@@ -1355,6 +1355,22 @@ test "compiled chat attachments preserve bytes and reject reuse" {
             let headers = std.sys.Fs.read_text("$dir/headers")?
             assert headers.contains("Content-Disposition: attachment; filename*=UTF-8''.._notes.dat")
             assert headers.contains("X-Content-Type-Options: nosniff") && headers.contains("default-src 'none'; sandbox")
+            let tag = "\"p-$fid-4\""
+            assert headers.contains("Accept-Ranges: bytes") && headers.contains("ETag: $tag")
+            assert range_fixture("$origin/api/photo?id=$fid",dir,"bytes=1-",tag)? == "206 bytes 1-3/4 /wEC"
+            assert range_fixture("$origin/api/photo?id=$fid",dir,"bytes=4-",tag)? == "416 bytes */4 "
+            for stale in ["","\"p-$fid-5\"","W/$tag"] {
+                assert range_fixture("$origin/api/photo?id=$fid",dir,"bytes=1-",stale)? == "200  $binary"
+            }
+            assert range_fixture("$origin$url",dir,"bytes=8-","\"p-$id-10\"")? == "206 bytes 8-9/10 AP8="
+            // An imported upload resumes under its own validator, never a live one.
+            let old = "11111111-1111-4111-8111-111111111111"
+            run_sql(local,"INSERT INTO messages(id,project_id,role,text,created_at) VALUES('archived-message','','user','old','2026-01-01T00:00:00Z')",[])?
+            run_sql(local,r#"INSERT INTO settings(key,value) VALUES('photo:'||?1,'{}'),('message-photos:archived-message',json_array(?1))"#,[old.clone()])?
+            run_sql(local,r#"INSERT INTO tot_photo_archive VALUES(?1,'archived-message','{}',
+                '{"name":"old.bin","mimeType":"application/octet-stream","type":"file"}',CAST('abcd' AS BLOB))"#,[old.clone()])?
+            assert range_fixture("$origin/api/photo?id=$old",dir,"bytes=2-","\"a-$old-4\"")? == "206 bytes 2-3/4 Y2Q="
+            assert range_fixture("$origin/api/photo?id=$old",dir,"bytes=2-","\"p-$old-4\"")? == "200  YWJjZA=="
             assert upload_bytes_fixture(origin,dir,binary,"audio/wav","bad.wav")?.contains("Invalid WAV")
             let wav = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAA/w=="
             let audio = upload_bytes_fixture(origin,dir,wav,"audio/wav","voice.wav")?
@@ -1380,6 +1396,18 @@ priv fn upload_fixture(tx: Tx, origin: str, dir: str) -> str
     let upload = upload_bytes_fixture(origin,dir,"iVBORw0KGgoA/w==","image/png","a%2Fb%20c.png")?
     assert upload.contains("a_b c.png")
     scalar(tx,"SELECT ?->>'id'",upload,"")?
+}
+
+// Status, Content-Range and the base64 body of one ranged download.
+priv fn range_fixture(url: str, dir: str, range: str, tag: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("$dir/part","")?
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","2","--noproxy","*","-H","Range: $range","-H",if tag=="" { "X-Unused: 1" } else { "If-Range: $tag" },
+        "-o","$dir/part","-w","%{http_code} %header{content-range} ",url.clone()] { std.sys.arg(mut curl,arg) }
+    let head = std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+    let body = std.sys.Fs.read("$dir/part")?
+    if head.starts_with("416") { head.clone() } else { "$head${std.enc.base64_str(body.view_of(),.Standard)}" }
 }
 
 priv fn upload_bytes_fixture(origin: str, dir: str, fixture: str, mime: str, name: str) -> str

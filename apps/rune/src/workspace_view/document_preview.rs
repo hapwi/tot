@@ -1,6 +1,7 @@
 use super::{Colors, chat_media::{Viewer, ViewerSource, close_viewer, save}};
 use crate::{ChatLink, State, attachments::DraftStatus, transcript::Attachment};
 use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, icon, row, text};
+use std::sync::Arc;
 
 const TEXT_LIMIT: usize = 16 * 1024;
 
@@ -76,11 +77,12 @@ pub(super) fn load_text(s: &mut State) {
     if !matches!(viewer.document, Some(Document::Text(TextState::Waiting))) { return; }
     let Some(file) = attachment(s, viewer) else { return; };
     let id = viewer.id.clone();
+    let open = Arc::downgrade(&viewer.open);
     let host = s.host.clone();
     s.media.viewer.as_mut().unwrap().document = Some(Document::Text(TextState::Loading));
     if let Some(wake) = &s.wake { s.media.document_text.set_waker(wake.clone()); }
     s.media.document_text.request(file, move |file| {
-        (id, host.attachment_bytes(&file).and_then(|bytes| text_preview(&bytes)))
+        (id, host.attachment_bytes_while(&file, &|| open.strong_count() > 0).and_then(|bytes| text_preview(&bytes)))
     });
 }
 

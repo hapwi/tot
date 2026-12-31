@@ -1,3 +1,4 @@
+mod attachment_download;
 mod history;
 pub(crate) mod chat_updates;
 pub(crate) mod work_window;
@@ -1190,12 +1191,15 @@ impl Host {
         Ok(url.to_string())
     }
     pub(crate) fn attachment_bytes(&self, item: &Attachment) -> Result<Vec<u8>, String> {
-        use std::io::Read;
+        self.attachment_bytes_while(item, &|| true)
+    }
+    /// Like [`Host::attachment_bytes`], but stops once `wanted` turns false.
+    pub(crate) fn attachment_bytes_while(&self, item: &Attachment, wanted: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
         let limit = if item.is_image() { 10 * 1024 * 1024 } else { 50 * 1024 * 1024 };
         if item.size_bytes > limit { return Err("This attachment exceeds the download limit.".into()); }
         let url = self.attachment_url(item)?;
         let published_image = url.path() == "/api/media" && item.is_image();
-        let response = self.response(self.client.get(url))?;
+        let response = self.response(self.client.get(url.clone()))?;
         if published_image {
             let mime = response.headers().get("content-type").and_then(|value| value.to_str().ok())
                 .and_then(|value| value.split(';').next());
@@ -1204,8 +1208,7 @@ impl Host {
                 return Err("The host returned an unexpected image format.".into());
             }
         }
-        let mut bytes = Vec::new();
-        response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "The attachment download was interrupted.")?;
+        let bytes = self.download_body(url, response, item, limit, wanted)?;
         if bytes.is_empty() || bytes.len() as u64 > limit || (item.size_bytes != 0 && bytes.len() as u64 != item.size_bytes) {
             return Err("The attachment download is incomplete.".into());
         }
