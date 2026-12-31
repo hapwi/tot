@@ -4,7 +4,7 @@ priv fn masked_client(text: str) -> std.bytes.Bytes {
     http.ws_encode_frame(true,1,std.bytes.of_str(text),.Some([1u8,2u8,3u8,4u8]))
 }
 
-priv fn socket_text(data: std.bytes.Bytes) -> str {
+fn socket_text(data: std.bytes.Bytes) -> str {
     let .Frame { frame, .. } = http.ws_decode_frame(data.view_of(),1000000) else { return "" }
     if frame.masked || frame.opcode!=1 { return "" }
     std.text.from_utf8(frame.payload) ?? ""

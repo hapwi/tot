@@ -23,7 +23,7 @@ fn provider_slug(part: str) -> bool {
     true
 }
 
-fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str, driver: str, now: str) -> i64
+fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str, driver: str, now: str, compact: str="") -> i64
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let record = std.json.decode<std.json.Value>(data)?
     let metadata = std.json.object()
@@ -42,7 +42,13 @@ fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str,
         occurred: now.clone(), actor: "server", command: command.clone(), correlation: command,
         payload: move record, metadata: std.json.ObjectBuilder.finish(move metadata)
     }
-    let sequence = append_event(tx,event)?
+    // Projections always receive the whole record, even when the log refers
+    // to earlier text.
+    let sequence = if compact == "" { append_event(tx,event)? } else {
+        let stored = event.clone()
+        stored.payload = std.json.decode<std.json.Value>(compact)?
+        append_event(tx,stored,EVENT_COMPACT)?
+    }
     apply_thread(tx,event)?
     sequence
 }

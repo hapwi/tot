@@ -1,0 +1,159 @@
+namespace tot
+
+priv struct ReplyFixture { plan: CodexStart, started: CodexStarted }
+
+priv fn reply_fixture(db: u64) -> ReplyFixture needs { SQLite, std.sys.Random, std.sys.Host }
+    fails { DbError, CodexError, std.json.Bad, std.os.Errno, std.Malformed, http.Rejected } {
+    initialize(db)?
+    init_execution(db)?
+    let tx = Tx { db }
+    let _ = bg_test_setup(tx,tx)?
+    let post = updates_test_post("/api/message",35u32,r#"{"id":"initial-message-01","text":"start","orderedDelivery":true}"#,"")?
+    assert submit_chat(db,post,"http://127.0.0.1:4317","instance",true)?.status==202
+    let .Some(job) = claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { fail DbError { code: 19 } }
+    let plan = load_codex_start(tx,job)?
+    commit_codex_running(db,job,plan,"native")?
+    commit_codex_turn(db,job,plan,"native-turn")?
+    ReplyFixture { plan, started: CodexStarted { native_thread: "native", native_turn: "native-turn" } }
+}
+
+priv fn reply_records(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object('messages',(SELECT json_group_array(json(payload_json) ORDER BY message_id) FROM orchestration_v2_projection_messages),
+        'items',(SELECT json_group_array(json(payload_json) ORDER BY turn_item_id) FROM orchestration_v2_projection_turn_items))"#,[],"")?
+}
+
+priv fn stored_bytes(tx: Tx, version: str) -> i64 needs { SQLite } fails { DbError } {
+    std.text.parse_i64(scalar(tx,r#"SELECT coalesce(sum(length(cast(payload_json AS blob))),0) FROM orchestration_events
+        WHERE application_event_version=cast(? AS integer) AND event_type IN ('message.updated','turn-item.updated')"#,version,"0")?) ?? 0i64
+}
+
+test "compact reply events read back whole across unicode, edits, restarts and interleaved work" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let f = reply_fixture(db)?
+        let batch = AssistantDeltas {}
+        // What the projection held when each event committed, by sequence.
+        let expected: Vec<Vec<str>> = []
+        for i in 0u64..120 {
+            let native = if i>=90 && i%2==1 { "second" } else { "first" }
+            // A new pipe owner knows nothing about the previous one's base.
+            if i==45 { batch = AssistantDeltas {} }
+            if i==60 { commit_assistant(db,f.plan,f.started,"first","replaced 🩸 ${std.text.repeat("same size? ",90)}",.Replace)? }
+            if i==75 { commit_assistant(db,f.plan,f.started,"note","aside",.Complete,"commentary")? }
+            append_assistant(db,f.plan,f.started,mut batch,native,"$i étape 🩸 \"q\"\\ \n\t\u{1}\u{7f}漢 ")?
+            flush_assistant(db,f.plan,f.started,mut batch)?
+            for (kind,table,key) in [("message.updated","messages","message_id"),("turn-item.updated","turn_items","turn_item_id")] {
+                let row = first(tx,"SELECT json_array(e.sequence,json(p.payload_json)) FROM orchestration_events e
+                    JOIN orchestration_v2_projection_$table p ON p.$key=e.payload_json->>'id'
+                    WHERE e.event_type=? ORDER BY e.sequence DESC LIMIT 1",[kind.clone()],"")?
+                expected.push([scalar(tx,"SELECT ?->>0",row,"")?,scalar(tx,"SELECT ?->1",row,"")?])
+            }
+        }
+        let before = reply_records(tx)?
+        for pair in expected {
+            let at = std.text.parse_i64(pair[0])?
+            let rows = read_events(tx,EventFilter { after: at-1, through: at, threads_only: true })?
+            assert rows.len()==1
+            assert std.json.encode(rows[0].event.payload)==std.json.encode(std.json.decode<std.json.Value>(pair[1])?)
+        }
+        // logBytes is what the replay limits would have measured.
+        assert first(tx,r#"SELECT count(*) FROM orchestration_events e JOIN json_each(?1) x ON x.value->>0=e.sequence
+            WHERE e.application_event_version=3 AND e.payload_json->>'logBytes'!=length(cast(x.value->>1 AS blob))"#,
+            [std.json.encode(expected)],"")?=="0"
+        let whole = 0u64
+        for pair in expected { whole += pair[1].len }
+        assert stored_bytes(tx,"3")?>0
+        assert (stored_bytes(tx,"2")?+stored_bytes(tx,"3")?).to_u64()*3<whole*2
+        replay_thread(db,f.plan.thread)?
+        assert reply_records(tx)?==before
+        // An older host skips version 3. Settling the run gives it the text.
+        transaction(db,true,|mut t: Tx| -> () {
+            let cmd = std.json.decode<std.json.Value>(scalar(t,"SELECT json_object('threadId',?)",f.plan.thread,"")?)?
+            close_partial_replies(t,cmd,f.plan.run,"codex","codex","failed",worker_now(t)?)?
+        })?
+        let settled = reply_records(tx)?
+        run_sql(tx,"DELETE FROM orchestration_events WHERE application_event_version=3",[])?
+        replay_thread(db,f.plan.thread)?
+        assert reply_records(tx)?==settled
+    }
+}
+
+test "short replies and final answers stay whole and a missing base is never shortened" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let f = reply_fixture(db)?
+        let batch = AssistantDeltas {}
+        for _ in 0u64..10 {
+            append_assistant(db,f.plan,f.started,mut batch,"short","a short reply ")?
+            flush_assistant(db,f.plan,f.started,mut batch)?
+        }
+        assert stored_bytes(tx,"3")?==0
+        for _ in 0u64..60 {
+            append_assistant(db,f.plan,f.started,mut batch,"long","a much longer reply ")?
+            flush_assistant(db,f.plan,f.started,mut batch)?
+        }
+        let last = "SELECT application_event_version FROM orchestration_events WHERE event_type='turn-item.updated' ORDER BY sequence DESC LIMIT 1"
+        assert first(tx,last,[],"")?=="3"
+        commit_assistant(db,f.plan,f.started,"long",std.text.repeat("a much longer reply ",60),.Complete)?
+        assert first(tx,last,[],"")?=="2"
+        run_sql(tx,r#"DELETE FROM orchestration_events WHERE sequence IN (SELECT payload_json->>'logBase' FROM orchestration_events
+            WHERE application_event_version=3)"#,[])?
+        let missing = try { let _ = read_events(tx,EventFilter { threads_only: true, limit: 1000 })?; false } catch {
+            DbError { code } => code==11,
+            other => fail other
+        }
+        assert missing
+    }
+}
+
+test "socket replay of a compact log matches a whole log from every cursor and at the size limits" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let f = reply_fixture(db)?
+        let batch = AssistantDeltas {}
+        for i in 0u64..70 {
+            append_assistant(db,f.plan,f.started,mut batch,"answer","$i ${std.text.repeat("étape 🩸 ",70)}")?
+            flush_assistant(db,f.plan,f.started,mut batch)?
+        }
+        let thread = f.plan.thread.clone()
+        let tail = std.text.parse_i64(first(tx,"SELECT max(sequence) FROM orchestration_events WHERE stream_id=?",[thread.clone()],"0")?)?
+        let head = std.text.parse_i64(first(tx,"SELECT min(sequence) FROM orchestration_events WHERE application_event_version=3",[],"0")?)?
+        let outputs: Vec<Vec<str>> = []
+        for whole in [false,true] {
+            if whole {
+                for row in read_events(tx,EventFilter { threads_only: true, limit: 1000 })? {
+                    run_sql(tx,"UPDATE orchestration_events SET payload_json=?2,application_event_version=2 WHERE sequence=cast(?1 AS integer)",
+                        ["${row.sequence}",std.json.encode(row.event.payload)])?
+                }
+                assert stored_bytes(tx,"3")?==0
+            }
+            let seen: Vec<str> = []
+            for catching in [false,true] {
+                for step in 0i64..10 {
+                    let after = head+step*(tail-head)/10
+                    let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"","",0)
+                    c.subscription="1"
+                    c.after=after
+                    if catching { c.through=tail }
+                    let sent = conversation_replay(tx,thread,mut c,tail)?
+                    let text = socket_text(c.output)
+                    assert sent && text.contains("étape 🩸")
+                    seen.push("${c.after} ${c.through} ${digest(text)}")
+                }
+            }
+            for step in 0i64..10 {
+                let after = head+step*(tail-head)/10
+                seen.push(first(tx,"SELECT coalesce(sum(bytes),0) FROM (SELECT $EVENT_BYTES bytes FROM orchestration_events WHERE stream_id=? AND sequence>?)",
+                    [thread.clone(),"$after"],"")?)
+            }
+            outputs.push(seen)
+        }
+        assert outputs[0]==outputs[1]
+    }
+}

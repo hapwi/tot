@@ -1,0 +1,79 @@
+namespace tot
+
+// Version 2 events carry the whole record. Version 3 is the same record from a
+// streaming reply with its repeated text left out. Hosts that predate version 3
+// skip it, or send a snapshot, and every reply still ends with version 2.
+//   logBase: text continues the version 2 message at this sequence.
+//   logFrom: text equals the message at this sequence.
+//   logBytes: size of the whole record, for the replay limits.
+const EVENT_FULL: i64 = 2
+const EVENT_COMPACT: i64 = 3
+const REPLY_COMPACT_MIN: u64 = 512
+const EVENT_BYTES: str = "CASE WHEN application_event_version=3 THEN payload_json->>'logBytes' ELSE length(cast(payload_json AS blob)) END"
+
+// The whole message at base has length bytes of text, and tail follows it.
+// base is 0 when the next message must carry its whole text.
+struct ReplyLog { message: str = "", base: i64 = 0, length: u64 = 0, tail: str = "", spent: u64 = 0 }
+
+// Every message refers straight to a whole one, never through a chain. Start a
+// new base once the text written since the last one matches the reply's size.
+fn extend_reply(log: ReplyLog, message: str, before: str, added: str) -> ReplyLog {
+    let fresh = ReplyLog { message: message.clone() }
+    if log.base == 0 || log.message != message { return fresh }
+    // Another writer may have replaced the text since this log's last append.
+    if log.length + log.tail.len != before.len || !before.ends_with(log.tail) { return fresh }
+    let tail = "${log.tail}$added"
+    let spent = log.spent + tail.len
+    if spent > before.len + added.len { return fresh }
+    ReplyLog { message: message.clone(), base: log.base, length: log.length, tail, spent }
+}
+
+fn compact_reply(tx: Tx, record: str, field: str, sequence: i64, text: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT json_set(?1,'$.text',?2,'$.$field',cast(?3 AS integer),'$.logBytes',cast(?4 AS integer))",
+        [record.clone(),text.clone(),"$sequence","${record.len}"],"")?
+}
+
+// The last base and message read by one replay. Consecutive updates share both.
+struct ReplyTexts { base: i64 = 0, base_text: str = "", message: i64 = 0, text: str = "" }
+
+priv fn reply_text(tx: Tx, sequence: i64, version: i64) -> Option<str> needs { SQLite } fails { DbError } {
+    let row = statement(tx,r#"SELECT payload_json->>'text' FROM orchestration_events WHERE sequence=cast(?1 AS integer)
+        AND aggregate_kind='thread' AND event_type='message.updated' AND application_event_version=cast(?2 AS integer)"#,
+        ["$sequence","$version"])?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? { return .None }
+    .Some(column(row,0)?)
+}
+
+priv fn join_reply(tx: Tx, mut texts: ReplyTexts, base: i64, tail: str) -> bool needs { SQLite } fails { DbError } {
+    if texts.base != base {
+        let .Some(text) = reply_text(tx,base,EVENT_FULL)? else { return false }
+        texts.base = base
+        texts.base_text = text
+    }
+    texts.text = "${texts.base_text}$tail"
+    true
+}
+
+// Returns the original record, or "" when the event it refers to is missing.
+fn expand_reply(tx: Tx, mut texts: ReplyTexts, sequence: i64, raw: str) -> str needs { SQLite } fails { DbError } {
+    let base = std.text.parse_i64(scalar(tx,"SELECT coalesce(?->>'logBase',0)",raw,"0")?) ?? 0i64
+    let from = std.text.parse_i64(scalar(tx,"SELECT coalesce(?->>'logFrom',0)",raw,"0")?) ?? 0i64
+    if base > 0 {
+        texts.message = 0
+        if !join_reply(tx,mut texts,base,scalar(tx,"SELECT ?->>'text'",raw,"")?)? { return "" }
+        texts.message = sequence
+    } else if from > 0 {
+        if texts.message != from {
+            texts.message = 0
+            if reply_text(tx,from,EVENT_FULL)? is .Some(text) { texts.text = text } else {
+                let link = first(tx,r#"SELECT payload_json->>'logBase' FROM orchestration_events
+                    WHERE sequence=cast(? AS integer) AND event_type='message.updated' AND application_event_version=3"#,["$from"],"")?
+                let .Some(tail) = reply_text(tx,from,EVENT_COMPACT)? else { return "" }
+                if !join_reply(tx,mut texts,std.text.parse_i64(link) ?? 0i64,tail)? { return "" }
+            }
+            texts.message = from
+        }
+    } else { return "" }
+    first(tx,"SELECT json_set(json_remove(?1,'$.logBase','$.logFrom','$.logBytes'),'$.text',?2)",[raw.clone(),texts.text.clone()],"")?
+}

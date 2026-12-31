@@ -64,7 +64,7 @@ fn write_receipt(tx: Tx, receipt: Receipt, replace: bool) -> bool needs { SQLite
     scalar(tx, "$insert$conflict RETURNING command_id", std.json.encode(receipt), "")? == receipt.command
 }
 
-fn append_event(tx: Tx, event: Event) -> i64 needs { SQLite } fails { DbError } {
+fn append_event(tx: Tx, event: Event, version: i64=EVENT_FULL) -> i64 needs { SQLite } fails { DbError } {
     if (event.kind != "thread" && event.kind != "project") || event.stream == "" || event.id == "" ||
        event.event_type == "" || !event.payload.is_object() || !event.metadata.is_object() { fail DbError { code: 20 } }
     let seq = first(tx, r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
@@ -73,8 +73,8 @@ fn append_event(tx: Tx, event: Event) -> i64 needs { SQLite } fails { DbError } 
           coalesce((SELECT max(stream_version)+1 FROM orchestration_events WHERE aggregate_kind=?2 AND stream_id=?3),0),
           json_extract(?1,'$.event_type'),json_extract(?1,'$.occurred'),json_extract(?1,'$.command'),
           json_extract(?1,'$.cause'),json_extract(?1,'$.correlation'),json_extract(?1,'$.actor'),
-          json_extract(?1,'$.payload'),json_extract(?1,'$.metadata'),2 RETURNING sequence"#,
-          [std.json.encode(event), event.kind.clone(), event.stream.clone()], "")?
+          json_extract(?1,'$.payload'),json_extract(?1,'$.metadata'),cast(?4 AS integer) RETURNING sequence"#,
+          [std.json.encode(event), event.kind.clone(), event.stream.clone(), "$version"], "")?
     try { std.text.parse_i64(seq)? } catch { _ => fail DbError { code: 20 } }
 }
 
@@ -97,13 +97,13 @@ priv fn read_events(tx: Tx, filter: EventFilter) -> Vec<StoredEvent> needs { SQL
           AND json_type(payload_json,'$.promptSequence')='integer'
           THEN json_set(json_remove(payload_json,'$.promptSequence'),'$.prompt',
             (SELECT json_extract(a.payload_json,'$.prompt') FROM orchestration_events a WHERE a.sequence=json_extract(e.payload_json,'$.promptSequence')))
-          ELSE payload_json END)) FROM orchestration_events e "#
+          ELSE payload_json END)),application_event_version FROM orchestration_events e "#
     let query = projection
     if filter.command != "" { query.push("INDEXED BY idx_orch_events_command_id ") }
     query.push("WHERE sequence>?1 AND sequence<=?2 AND ")
     if filter.projects_only { query.push("aggregate_kind='project'") }
-    else if filter.threads_only { query.push("aggregate_kind='thread' AND application_event_version=2") }
-    else { query.push("(aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2))") }
+    else if filter.threads_only { query.push("aggregate_kind='thread' AND application_event_version IN (2,3)") }
+    else { query.push("(aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version IN (2,3)))") }
     let args: Vec<str> = Vec.new()
     args.push("${filter.after}")
     args.push("${filter.through}")
@@ -115,6 +115,16 @@ priv fn read_events(tx: Tx, filter: EventFilter) -> Vec<StoredEvent> needs { SQL
     let stmt = statement(tx, query, args)?
     defer { let _ = SQLite.finish(stmt) }
     let result: Vec<StoredEvent> = Vec.new()
-    while next_row(stmt)? { result.push(std.json.decode<StoredEvent>(column(stmt, 0)?)?) }
+    let texts = ReplyTexts {}
+    while next_row(stmt)? {
+        let row = std.json.decode<StoredEvent>(column(stmt, 0)?)?
+        if column(stmt, 1)? == "$EVENT_COMPACT" {
+            let full = expand_reply(tx,mut texts,row.sequence,std.json.encode(row.event.payload))?
+            // A missing base must never turn into shortened reply text.
+            if full == "" { fail DbError { code: 11 } }
+            row.event.payload = std.json.decode<std.json.Value>(full)?
+        }
+        result.push(row)
+    }
     result
 }

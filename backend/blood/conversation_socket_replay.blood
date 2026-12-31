@@ -72,14 +72,15 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
     if c.after<0 || c.after>tail { return false }
     let anchor = if c.after==0 { -1i64 } else {
         std.text.parse_i64(first(tx,r#"SELECT stream_version FROM orchestration_events WHERE aggregate_kind='thread'
-            AND stream_id=? AND sequence=? AND application_event_version=2"#,[thread.clone(),"${c.after}"],"")?) ?? -2i64
+            AND stream_id=? AND sequence=? AND application_event_version IN (2,3)"#,[thread.clone(),"${c.after}"],"")?) ?? -2i64
     }
     if anchor < -1 { return false }
     let catching = c.through>=0
     let end = if catching { c.through } else { tail }
     if end>tail || end<c.after { return false }
     let rows = statement(tx,r#"SELECT sequence,stream_version,event_type,occurred_at,event_id,
-        CASE WHEN application_event_version=2 AND length(cast(payload_json AS blob))<=900000 THEN payload_json ELSE '' END
+        CASE WHEN application_event_version IN (2,3) AND CASE application_event_version WHEN 3 THEN payload_json->>'logBytes'
+            ELSE length(cast(payload_json AS blob)) END<=900000 THEN payload_json ELSE '' END,application_event_version
         FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=? AND sequence>? AND sequence<=?
         ORDER BY sequence LIMIT ?"#,[thread.clone(),"${c.after}","$end",
             // The subscription admits at most 512 catch-up events. Reading them
@@ -90,6 +91,7 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
     let version = anchor
     let last = c.after
     let size = 0u64
+    let texts = ReplyTexts {}
     let message = LiveReplySlot {}
     let item = LiveReplySlot {}
     while next_row(rows)? {
@@ -97,7 +99,11 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
         if column(rows,1)?!="$version" { return false }
         let seq = column(rows,0)?
         let kind = column(rows,2)?
-        let payload = conversation_event(tx,thread,kind,column(rows,5)?)?
+        let raw = column(rows,5)?
+        if raw!="" && column(rows,6)?=="$EVENT_COMPACT" {
+            raw=expand_reply(tx,mut texts,std.text.parse_i64(seq) ?? 0i64,raw)?
+        }
+        let payload = conversation_event(tx,thread,kind,raw)?
         if payload=="" { return false }
         let row = statement(tx,r#"SELECT json_object('kind','event','sequence',cast(?1 AS integer),
             'event',json_object('threadId',?2,'type',?3,'occurredAt',?4,'eventId',?5,'payload',json(?6))),

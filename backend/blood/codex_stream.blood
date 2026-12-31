@@ -234,6 +234,14 @@ fn native_item_node(tx: Tx, plan: CodexStart, run: str, suffix: str, turn: str, 
 
 fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, change: AssistantChange, phase: str, attachments: str="[]")
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let _ = assistant_item_after(tx,plan,started,native,text,change,phase,attachments,ReplyLog {})?
+}
+
+// Returns what the next append may refer to. Only the owner of the live pipe
+// keeps it, so a restart or any other writer starts again from whole text.
+fn assistant_item_after(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, change: AssistantChange,
+    phase: str, attachments: str, log: ReplyLog) -> ReplyLog
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if native == "" { fail DbError { code: 20 } }
     let run = active_provider_run(tx,plan,started)?
     let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
@@ -249,7 +257,7 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     let old = std.json.decode<std.json.Value>(previous)?
     if previous != "{}" {
         if attr(old,"threadId") != plan.thread || attr(old,"runId") != plan.run || attr(old,"providerTurnId") != turn || attr(old,"type") != "assistant_message" { fail DbError { code: 19 } }
-        if attr(old,"status") == "completed" || attr(old,"status") == "interrupted" || change == .Start { return }
+        if attr(old,"status") == "completed" || attr(old,"status") == "interrupted" || change == .Start { return ReplyLog {} }
     }
     let full = if change == .Append { "${attr(old,"text")}$text" } else { text.clone() }
     let done = change == .Complete
@@ -271,7 +279,7 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     let body = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'runId',
         'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json(?5),
         'text',?3,'streaming',json(CASE WHEN ?2->>'status'='completed' THEN 'false' ELSE 'true' END),
-        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message,record.clone(),full,now.clone(),attachments.clone()],"")?
+        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message.clone(),record.clone(),full.clone(),now.clone(),attachments.clone()],"")?
     let item = first(tx,r#"SELECT json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun','$.kind',
         '$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type','assistant_message',
         '$.parentItemId',NULL,'$.ordinal',ordinal,'$.title',NULL,'$.text',?3->>'text','$.messageId',?3->>'id',
@@ -285,8 +293,20 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     if node_changed {
         let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,plan.driver,now)?
     }
-    let _ = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now)?
-    let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now)?
+    if change != .Append || full.len < REPLY_COMPACT_MIN || full.contains("\0") {
+        let _ = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now)?
+        let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now)?
+        return ReplyLog {}
+    }
+    let next = extend_reply(log,message,attr(old,"text"),text)
+    let stored = if next.base == 0 { "" } else {
+        compact_reply(tx,body,"logBase",next.base,next.tail)?
+    }
+    let sequence = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now,stored)?
+    if next.base == 0 { next.base = sequence; next.length = full.len }
+    let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now,
+        compact_reply(tx,item,"logFrom",sequence,"")?)?
+    next
 }
 
 fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str, updating: bool=false)
