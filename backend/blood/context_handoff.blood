@@ -8,7 +8,7 @@ namespace tot
 // returning to an earlier provider, and allocates a fresh native thread when
 // switching to a new provider or recovering from an uncertain pending delivery.
 
-const HANDOFF_TOKEN_CAP: i64 = 16000
+const HANDOFF_MAX_BYTES: i64 = 16000
 const HANDOFF_MAX_ITEM_BYTES: i64 = 12000
 
 struct HandoffPrep {
@@ -143,7 +143,7 @@ priv fn load_delivered_item_ids(tx: Tx, thread: str, pt_id: str, native_id: str)
     seen
 }
 
-priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordinal: i64, excluded: Set<str>) -> Vec<HandoffItem>
+priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordinal: i64, excluded: Set<str>, recent: bool) -> Vec<HandoffItem>
     needs { SQLite } fails { DbError } {
     let out: Vec<HandoffItem> = Vec.new()
     // Restrict both sides before joining. Rebuilding a provider session
@@ -156,7 +156,7 @@ priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordina
                 WHEN 'command_execution' THEN
                     'Command: '||coalesce(i.payload_json->>'input','')||char(10)||
                     'Exit code: '||coalesce(CAST(i.payload_json->>'exitCode' AS TEXT),'unknown')||char(10)||
-                    coalesce(i.payload_json->>'output','')
+                    substr(coalesce(i.payload_json->>'output',''),-2000)
                 WHEN 'file_change' THEN 'File change: '||coalesce(i.payload_json->>'fileName','')
                 WHEN 'error' THEN coalesce(i.payload_json->>'$.failure.message','')
                 WHEN 'run_interrupt_result' THEN coalesce(i.payload_json->>'message','')
@@ -170,8 +170,12 @@ priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordina
               AND status IN ('completed','interrupted','failed')) r ON r.run_id=i.run_id AND r.thread_id=i.thread_id
         -- Do not replay a past review wake as a fresh instruction from the user.
         WHERE (i.type!='user_message' OR i.payload_json->>'delegatedCompletion' IS NULL)
+          AND (?4='false' OR (i.type IN ('user_message','assistant_message') AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages m WHERE m.thread_id=i.thread_id AND m.run_id=i.run_id
+              AND m.role='user' AND m.payload_json->>'createdBy'='user' AND m.payload_json->>'notification' IS NULL
+              AND m.payload_json->>'scheduledTaskId' IS NULL)))
         ORDER BY i.ordinal ASC, i.turn_item_id ASC"#,
-        [thread.clone(), "$base_ordinal", "$max_ordinal"])?
+        [thread.clone(), "$base_ordinal", "$max_ordinal","$recent"])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let item_id = column(rows, 0)?
@@ -194,7 +198,7 @@ priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordina
 priv fn try_select_index(items: [HandoffItem], rendered: [str], mut selected: Vec<bool>, idx_opt: Option<u64>, mut remaining: i64) {
     let .Some(idx) = idx_opt else { return }
     if idx >= items.len() || selected[idx] { return }
-    let cost = rendered[idx].len().to_i64() + 4
+    let cost = std.json.encode(rendered[idx]).len().to_i64() + 4
     if cost > remaining { return }
     selected[idx] = true
     remaining -= cost
@@ -202,8 +206,9 @@ priv fn try_select_index(items: [HandoffItem], rendered: [str], mut selected: Ve
 
 // Prepare a cross-provider (or undelivered-handoff recovery) context handoff
 // inside the dispatch transaction for the upcoming run.
-fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal: i64, adapter: AdapterTarget, cwd: str, now: str, catalog: str="") -> HandoffPrep
-    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal: i64, adapter: AdapterTarget, cwd: str, now: str, catalog: str="",
+    input: HandoffInput=HandoffInput {}, refresh: bool=false) -> HandoffPrep
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno, std.json.Bad } {
     // Determine the latest settled/terminal source run to cover.
     let latest_source_raw = first(tx, r#"SELECT json_object('runId',run_id,'ordinal',ordinal,
             'providerInstanceId',provider_instance_id,'providerThreadId',coalesce(provider_thread_id,''))
@@ -218,17 +223,26 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
     } else { "" }
 
     // Check if target provider already owns a reusable strong native thread on this app thread.
-    let reusable = reusable_target_provider_thread(tx, ReusableThreadQuery {
+    let reusable = if refresh { "" } else { reusable_target_provider_thread(tx, ReusableThreadQuery {
         thread: thread.clone(), instance: adapter.instance.clone(), driver: adapter.driver.clone(), cwd: cwd.clone()
-    },catalog)?
+    },catalog)? }
     let reuse_id = if reusable != "" { scalar(tx, "SELECT coalesce(?->>'id','')", reusable, "")? } else { "" }
     let reuse_native = if reusable != "" { scalar(tx, "SELECT coalesce(?->>'nativeId','')", reusable, "")? } else { "" }
-    let reuse_last_ord = if reusable != "" {
+    let window = native_window(tx,thread,reuse_id,reuse_native,input)?
+    if reuse_id!="" && handoff_budget(window,input.current)==0 {
+        reuse_id = ""
+        reuse_native = ""
+    }
+    let fresh = refresh || (reusable!="" && reuse_id=="")
+    let recent = fresh && (thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:"))
+    if fresh { window.used=0; window.measured=false }
+    let budget = handoff_budget(window,input.current)
+    let reuse_last_ord = if reuse_id != "" {
         std.text.parse_i64(scalar(tx, "SELECT coalesce(?->>'lastOrdinal','0')", reusable, "0")?) ?? 0i64
     } else { 0i64 }
 
     let strategy = if reuse_id != "" && reuse_last_ord > 0 { "delta_since_target_last_seen" } else { "full_thread_summary" }
-    let base_ordinal = if strategy == "delta_since_target_last_seen" { reuse_last_ord } else { 0i64 }
+    let base_ordinal = if recent { std.num.max(0i64,latest_ordinal-6) } else { reuse_last_ord }
 
     let encoded_thread = provider_component(thread)
     let suffix = if adapter.shared_session { "shared" } else { "thread:$encoded_thread:${std.Uuid.v4()?.text()}" }
@@ -278,13 +292,13 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
     }
 
     let excluded = load_delivered_item_ids(tx, thread, target_pt_id, reuse_native)?
-    let items = collect_handoff_items(tx, thread, base_ordinal, to_ord, excluded)?
+    let items = collect_handoff_items(tx, thread, base_ordinal, to_ord, excluded, recent)?
     let first_item_id = if items.len() > 0 { items[0].item_id.clone() } else { "none" }
     let last_item_id = if items.len() > 0 { items[items.len() - 1].item_id.clone() } else { "none" }
 
     let coverage = "Provider context handoff. Thread: $thread. Covered app runs: $from_ord-$to_ord.\nSource item range: $first_item_id through $last_item_id.\nRun/item IDs identify historical activity; no foreign tool calls are replayed."
 
-    // Render all items and select within HANDOFF_TOKEN_CAP (matching selectHistory priority).
+    // Select by priority, then deliver in transcript order.
     let rendered: Vec<str> = Vec.new()
     let selected: Vec<bool> = Vec.new()
     let last_user: Option<u64> = .None
@@ -297,14 +311,14 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
         if items[i].role == "user" {
             if first_user.is_none() { first_user = .Some(i) }
             last_user = .Some(i)
-        } else {
+        } else if items[i].kind=="assistant_message" {
             last_assistant = .Some(i)
         }
         i += 1
     }
 
-    let header_reserve = coverage.len().to_i64() + 320
-    let remaining: i64 = if HANDOFF_TOKEN_CAP > header_reserve { HANDOFF_TOKEN_CAP - header_reserve } else { 0 }
+    let header_reserve = std.json.encode(coverage).len().to_i64() + 320
+    let remaining = std.num.max(0i64,budget-header_reserve)
     try_select_index(items.view_of(), rendered.view_of(), mut selected, last_user, mut remaining)
     try_select_index(items.view_of(), rendered.view_of(), mut selected, last_assistant, mut remaining)
     try_select_index(items.view_of(), rendered.view_of(), mut selected, first_user, mut remaining)
@@ -341,7 +355,7 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
     let summary_parts: Vec<str> = Vec.new()
     summary_parts.push(full_context.clone())
     for p in parts { summary_parts.push(p.clone()) }
-    let summary_text = std.text.join(summary_parts, "\n\n")
+    let summary_text = if budget<header_reserve { "" } else { std.text.join(summary_parts, "\n\n") }
 
     let handoff_id = "context-handoff:thread:$encoded_thread:run:${provider_component(next_run_id)}"
     let transfer_id = "context-transfer:thread:$encoded_thread:run:${provider_component(next_run_id)}"

@@ -179,6 +179,11 @@ priv fn run() needs { std.sys.Host }
                         break
                     }
                 }
+                if std.sys.Fs.exists("$root/report-window")? {
+                    let used: i64 = if ask.starts_with("Use NEXT-MARKER") { 95000 } else { 8000 }
+                    let tokens = "{\"totalTokens\":$used,\"inputTokens\":${used-100},\"cachedInputTokens\":100,\"outputTokens\":100,\"reasoningOutputTokens\":0}"
+                    send("{\"method\":\"thread/tokenUsage/updated\",\"params\":{$base,\"tokenUsage\":{\"modelContextWindow\":100000,\"total\":$tokens,\"last\":$tokens}}}")?
+                }
                 if status == "completed" {
                     send("{\"method\":\"item/completed\",\"params\":{$base,\"item\":{\"id\":\"m-$turn\",\"type\":\"agentMessage\",\"text\":$reply,\"phase\":\"final_answer\"}}}")?
                 }

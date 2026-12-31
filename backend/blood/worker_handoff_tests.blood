@@ -221,6 +221,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     else if name == "workspace_output" { workspace_output_case(mut h)? }
     else if name == "tool_loop" { loop_scenario(h)? }
     else if name == "skills" { skills_scenario(mut h,initial,mut child)? }
+    else if name == "bot_refresh" { bot_refresh_case(h)? }
     else if name == "working_context" { working_context_case(mut h)? }
     else if name == "bot_context" { bot_context_case(mut h)? }
     else if name == "project_catalog" { project_catalog_case(mut h)? }

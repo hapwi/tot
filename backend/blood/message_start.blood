@@ -103,10 +103,20 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
         // one, or start fresh, and carry over what it missed.
         let failed = direct && scalar(tx,r#"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued'
             AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1"#,thread,"")? == "failed"
-        let is_handoff = stale_tools || failed || (direct || source != "") &&
+        let bot_turn = (thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:")) &&
+            attr(cmd,"createdBy")=="user" && cmd.get_view("scheduledTaskId").is_none() &&
+            !attr(cmd,"text").trim_start().starts_with("/") &&
+            scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")?==""
+        let switching = stale_tools || failed || (direct || source != "") &&
             (active == "" || active_inst != adapter.instance || active_native == "" || uncertain_handoff ||
               (source != "" && scalar(tx,"SELECT ?->>'fresh'",source,"")? == "yes"))
-        if is_handoff {
+        let input = if switching || bot_turn { handoff_demand(tx,cmd,snapshot)? } else { HandoffInput {} }
+        let refresh = if bot_turn && !switching {
+            let window = native_window(tx,thread,active,active_native,input)?
+            input.window = window.limit
+            window.used>0 && (window.used*5>=window.limit*4 || handoff_budget(window,input.current)==0)
+        } else { false }
+        if switching || refresh {
             let prior_status = scalar(tx,r#"SELECT status FROM orchestration_v2_projection_runs
                 WHERE thread_id=?1 AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
                 ORDER BY ordinal DESC LIMIT 1"#,thread,"")?
@@ -122,7 +132,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
             let next_ord_str = scalar(tx,"SELECT coalesce(max(ordinal),0)+1 FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"1")?
             let next_ord = std.text.parse_i64(next_ord_str) ?? 1i64
             let next_run = "run:thread:${provider_component(thread)}:ordinal:$next_ord"
-            let prep = prepare_provider_handoff(tx,thread,next_run,next_ord,adapter,cwd,now,catalog)?
+            let prep = prepare_provider_handoff(tx,thread,next_run,next_ord,adapter,cwd,now,catalog,input,refresh)?
             let _ = emit_thread(tx,cmd,"provider-thread.updated",prep.provider_thread_json,adapter.instance,adapter.driver,now)?
             if prep.handoff_id != "" {
                 let _ = emit_thread(tx,cmd,"context-transfer.created",prep.transfer_json,adapter.instance,"",now)?

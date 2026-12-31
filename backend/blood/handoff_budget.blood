@@ -1,0 +1,103 @@
+namespace tot
+
+// Adapted from T3 provider-core/server/handoffBudget.ts (vendor/t3/LICENSE).
+// Charge one byte per available token for transferred text. Leave room for
+// the current input and the model's next actions before selecting history.
+struct HandoffInput {
+    selection: str = "{}",
+    window: i64 = 0,
+    current: i64 = 0,
+}
+
+@derive(Copy)
+struct NativeWindow {
+    limit: i64 = 128000,
+    used: i64 = 0,
+    measured: bool = false,
+}
+
+fn handoff_budget(window: NativeWindow, current: i64) -> i64 {
+    let reserve = std.num.min((window.limit+1)/2,
+        std.num.max(16000i64,if window.measured { 0i64 } else { (window.limit+3)/4 }))
+    std.num.max(0i64,std.num.min(HANDOFF_MAX_BYTES,window.limit-window.used-current-reserve))
+}
+
+fn handoff_demand(tx: Tx, cmd: std.json.Value, snapshot: std.json.Value) -> HandoffInput
+    needs { SQLite } fails { DbError } {
+    let selection = std.json.encode(cmd.get("modelSelection") ?? member(snapshot,"modelSelection"))
+    let settings = first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")?=="1"
+    let known = if !settings { "" } else {
+        scalar(tx,r#"SELECT CAST(m.value->>'contextWindowTokens' AS TEXT)
+            FROM settings s,json_each(s.value,'$.providers') p,json_each(p.value,'$.models') m
+            WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1->>'instanceId' AND m.value->>'slug'=?1->>'model'
+              AND json_type(m.value,'$.contextWindowTokens')='integer' LIMIT 1"#,selection,"")?
+    }
+    let limit = std.text.parse_i64(known) ?? 0i64
+    let text = first(tx,"SELECT prompt FROM tot_composer_inputs WHERE thread_id=? AND message_id=?",
+        [attr(cmd,"threadId"),attr(cmd,"messageId")],attr(cmd,"text"))?
+    let current = std.json.encode(text).len().to_i64()
+    let project = attr(member(cmd,"context"),"totProjectContext")
+    if project!="" { current += std.json.encode(project).len().to_i64() }
+    if settings && attr(cmd,"threadId").starts_with("tot-chat:") {
+        let prefs = setting(tx,"preferences","{}")?
+        current += scalar(tx,"SELECT coalesce(?->'customInstructions','')",prefs,"")?.len().to_i64()
+    }
+    let files = member(cmd,"attachments")
+    for i in 0..files.len() {
+        let .Ok(file) = try files.at(i) else { continue }
+        current += if attr(file,"type")=="image" { 8192 } else { 4096 }
+    }
+    HandoffInput { selection, window: if limit>0 && limit<=MAX_SAFE_TOKENS { limit } else { 0 }, current }
+}
+
+fn native_window(tx: Tx, thread: str, binding: str, native: str, input: HandoffInput) -> NativeWindow
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let window = NativeWindow { limit: if input.window>0 { input.window } else { 128000 } }
+    if binding=="" || native=="" { return window }
+    // A binding may have served another native session. Trust only a root
+    // turn accepted on this native ID and its matching active attempt.
+    let raw = first(tx,r#"SELECT json_object('usage',v.payload_json->'tokenUsage',
+            'same',r.payload_json->'modelSelection'=?4,
+            'compacted',EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+                WHERE i.run_id=r.run_id AND i.type='compaction' AND i.status='completed'
+                  AND i.updated_at>(v.payload_json->>'$.tokenUsage.updatedAt')))
+        FROM orchestration_v2_projection_provider_turns v
+        JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=v.run_attempt_id AND a.thread_id=v.thread_id
+            AND a.provider_thread_id=v.provider_thread_id AND a.payload_json->>'nativeThreadId'=?3
+            AND a.root_node_id=v.node_id AND a.provider_turn_id=v.provider_turn_id
+        JOIN orchestration_v2_projection_runs r ON r.run_id=a.run_id AND r.thread_id=a.thread_id
+            AND r.payload_json->>'activeAttemptId'=a.attempt_id AND r.status IN ('completed','interrupted')
+        WHERE v.thread_id=?1 AND v.provider_thread_id=?2
+        ORDER BY v.ordinal DESC LIMIT 1"#,[thread.clone(),binding.clone(),native.clone(),input.selection.clone()],"{}")?
+    let record = std.json.decode<std.json.Value>(raw)?
+    let usage = member(record,"usage")
+    if (member(record,"compacted").as_i64() ?? 0)==0 && safe_token_count(usage,"usedTokens") is .Some(used) {
+        let same = (member(record,"same").as_i64() ?? 0)==1
+        let max = safe_token_count(usage,"maxTokens") ?? 0i64
+        let threshold = safe_token_count(usage,"autoCompactThreshold") ?? 0i64
+        if max>0 && (same || input.window==0) {
+            window.limit = if input.window==0 { max } else { std.num.min(input.window,max) }
+        }
+        if same && threshold>0 { window.limit = std.num.min(window.limit,threshold) }
+        window.used = used
+        window.measured = true
+    } else {
+        // Count accepted text since compaction, excluding foreign native sessions.
+        let size = first(tx,r#"SELECT coalesce(sum(length(CAST(CASE i.type
+              WHEN 'user_message' THEN coalesce(i.payload_json->>'text','')||coalesce(i.payload_json->>'$.context.totProjectContext','')
+              WHEN 'assistant_message' THEN i.payload_json->>'text'
+              WHEN 'handoff' THEN i.payload_json->>'summary'
+              ELSE i.payload_json END AS BLOB))),0)
+            FROM orchestration_v2_projection_turn_items i
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=r.payload_json->>'activeAttemptId'
+              AND a.provider_thread_id=i.provider_thread_id AND a.payload_json->>'nativeThreadId'=?3
+              AND a.provider_turn_id IS NOT NULL
+            WHERE i.thread_id=?1 AND i.provider_thread_id=?2 AND r.status IN ('completed','interrupted')
+              AND i.ordinal>coalesce((SELECT max(ordinal) FROM orchestration_v2_projection_turn_items
+                WHERE thread_id=?1 AND provider_thread_id=?2 AND type='compaction' AND status='completed'),0)"#,
+            [thread.clone(),binding.clone(),native.clone()],"0")?
+        window.used = ((std.text.parse_i64(size) ?? 0i64)+3)/4
+    }
+    window
+}

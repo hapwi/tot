@@ -384,7 +384,7 @@ test "context handoff bounded budget preserves earliest user, latest user, and l
             let p_last_a = (try prep.summary_text.find("LAST-ASST-MARKER")).ok() ?? 999999u64
             assert p_first < p_last_u && p_last_u < p_last_a
             // Budget kept bounded and omissions tracked
-            assert prep.summary_text.len().to_i64() <= HANDOFF_TOKEN_CAP + 512
+            assert prep.summary_text.len().to_i64() <= HANDOFF_MAX_BYTES + 512
             let omitted = std.text.parse_i64(scalar(tx, "SELECT CAST(?->>'$.history.omittedItems' AS TEXT)", prep.handoff_json, "0")?) ?? 0i64
             assert omitted > 0
         })?

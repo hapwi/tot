@@ -48,7 +48,7 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
         'interaction',t.interaction_mode,'text',CASE WHEN e.payload_json->>'updateFrom' IS NOT NULL THEN
           'Tot restarted for an update. Continue the interrupted task in this session. Check current state before retrying anything and do not repeat completed actions.'
           WHEN wake.run_id IS NOT NULL THEN m.payload_json->>'text'
-          ELSE coalesce(CASE WHEN h.context_handoff_id IS NOT NULL THEN 'Context handoff ('||h.strategy||'):'||char(10)||(h.payload_json->>'summaryText')||char(10,10)||'User message:'||char(10) END,'')||
+          ELSE coalesce(CASE WHEN h.context_handoff_id IS NOT NULL AND h.payload_json->>'summaryText'!='' THEN 'Context handoff ('||h.strategy||'):'||char(10)||(h.payload_json->>'summaryText')||char(10,10)||'User message:'||char(10) END,'')||
             input.prompt||coalesce((SELECT char(10,10)||'First-run setup in this checkout: '||b.setup
               FROM tot_worktree_bases b JOIN tot_delegations d USING(thread_id)
               WHERE d.thread_id=t.thread_id AND d.run_id=r.run_id AND b.setup!=''),'')||

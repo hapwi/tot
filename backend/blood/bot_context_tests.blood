@@ -51,6 +51,7 @@ test "main and lead see scoped work while normal threads receive only their assi
 
 fn working_context_case(mut h: HandoffHost)
     needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    std.sys.write_text("${h.root}/report-window","")?
     let _ = wh_call(h,"memory/fact",r#"{"key":"reply.format","category":"preference","value":"INDIGO replies"}"#,200)?
     let _ = wh_call(h,"memory/fact","{\"projectId\":\"${h.project}\",\"key\":\"project.style\",\"category\":\"decision\",\"value\":\"AMBER accents\"}",200)?
     let _ = wh_call(h,"preferences",r#"{"customInstructions":"Cobalt house style"}"#,200)?
@@ -79,6 +80,9 @@ fn working_context_case(mut h: HandoffHost)
     assert !progress.contains("Cobalt house style")
     assert progress.contains(child.thread) && progress.contains("running") && progress.contains("Demo")
     assert !progress.contains("inspect only the assigned source") && !progress.contains("AMBER")
+    let categories = std.json.encode(wh_call(h,"messages?view=context","",200)?.get("categories")?)
+    assert categories.contains("Memory") && categories.contains("Current work") && categories.contains("User instructions")
+    assert !categories.contains("INDIGO") && !categories.contains(child.thread) && !categories.contains("Cobalt")
     h.bot = attr(wh_call(h,"act-as","",200)?.get("projectBots")?.at(0)?,"id")
     let _ = wh_call(h,"project-chat/message","{\"id\":\"${h.bot}\",\"messageId\":\"project-work-0002\",\"text\":\"What is active?\"}",200)?
     wh_idle(h)?
@@ -89,4 +93,65 @@ fn working_context_case(mut h: HandoffHost)
     std.sys.write_text("${h.root}/release","")?
     assert attr(wh_settled(h,child.thread,1)?.at(0)?,"status")=="completed"
     std.sys.Stdio.eprintln("One live thread visible to Main and its lead. No inherited conversation or saved facts in the assignment.")
+}
+
+test "an idle bot refreshes the native session without losing the chat or replaying old requests" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-refresh", |dir: str| -> () { wh_case(dir,"bot_refresh")? })?
+    }
+}
+
+fn bot_refresh_case(h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    std.sys.write_text("${h.root}/report-window","")?
+    let _ = wh_call(h,"preferences",r#"{"customInstructions":"Keep the teal style"}"#,200)?
+    let _ = wh_call(h,"memory/fact",r#"{"key":"reply.style","category":"preference","value":"Prefer exact links"}"#,200)?
+    for n in 1u64..10 {
+        let text = if n==1 { "ARCHIVE-MARKER" } else if n==8 { "Use NEXT-MARKER" } else { "Turn $n" }
+        let _ = wh_call(h,"message","{\"id\":\"rollover-message-000$n\",\"text\":\"$text\",\"clientBrowser\":\"none\"}",0)?
+        wh_idle(h)?
+    }
+    let turns = wh_events(h,"turn")?
+    assert turns.len()==9
+    let before = attr(turns[0],"thread")
+    for i in 1..8 { assert attr(turns[i],"thread")==before }
+    let after = attr(turns[8],"thread")
+    let prompt = attr(turns[8],"text")
+    assert before!="" && after!="" && before!=after
+    assert prompt.contains("NEXT-MARKER") && prompt.contains("User message:\nTurn 9") && !prompt.contains("ARCHIVE-MARKER")
+    assert prompt.contains("Keep the teal style") && prompt.contains("Prefer exact links")
+    let thread = first(h.tx,"SELECT thread_id FROM tot_chat_delivery LIMIT 1",[],"")?
+    let binding = scalar(h.tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let reading = native_window(h.tx,thread,binding,after,HandoffInput {})?
+    assert reading.measured && reading.used==8000 && reading.limit==100000
+    let wrong = native_window(h.tx,thread,binding,before,HandoffInput {})?
+    assert !wrong.measured && wrong.used==0
+    let history = std.json.encode(wh_call(h,"messages?view=native&limit=50","",200)?.get("messages")?)
+    assert history.contains("ARCHIVE-MARKER") && history.contains("NEXT-MARKER") && history.contains("Turn 9")
+    assert !history.contains("Prefer exact links") && !history.contains("Context handoff (")
+    assert first(h.tx,"SELECT count(DISTINCT thread_id) FROM tot_chat_delivery",[],"")?=="1"
+    let report = wh_call(h,"messages?view=context","",200)?
+    let categories = report.get("categories")?
+    let labels = std.json.encode(categories)
+    let total = 0i64
+    for i in 0..categories.len() { total += safe_token_count(categories.at(i)?,"tokens") ?? 0i64 }
+    std.sys.Stdio.eprintln("Context categories: $labels")
+    assert labels.contains("Memory") && labels.contains("History") && labels.contains("System") && labels.contains("User instructions")
+    assert !labels.contains("teal") && !labels.contains("exact links") && !labels.contains("MARKER")
+    assert total==8000 && safe_token_count(report,"used")==.Some(total)
+    std.sys.Stdio.eprintln("Nine messages, one visible chat, two native sessions. Recent context transferred and old messages stayed in history.")
+}
+
+test "handoff budgets leave room for work and current input" {
+    provide { std.sys.Host, SQLite.Blood } {
+        assert handoff_budget(NativeWindow { limit: 32000, used: 14500, measured: true },500)==1000
+        assert handoff_budget(NativeWindow { limit: 8000, used: 3000 },1000)==0
+        assert handoff_budget(NativeWindow { limit: 128000, used: 90000 },2000)==4000
+        assert handoff_budget(NativeWindow {},500)==HANDOFF_MAX_BYTES
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let cmd = wh_json(r#"{"threadId":"thread","messageId":"m","text":"hi","attachments":[{"type":"image"},{"type":"file"}]}"#)?
+        let input = handoff_demand(Tx { db },cmd,.Null)?
+        assert input.current==12292
+    }
 }

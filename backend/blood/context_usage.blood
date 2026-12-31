@@ -495,6 +495,36 @@ priv fn find_replay_start(fd: std.os.Fd, size: u64, at: i64) -> Option<u64> need
     .None
 }
 
+// A native rollout stores Tot's prompt as a single user message. Split only
+// known sections for the estimate. No provider text becomes a report label.
+priv fn count_user_prompt(mut report: ContextSizes, text: str) {
+    let start = 0u64
+    if text.starts_with("Context handoff (") && (try text.find("\n\nUser message:\n")) is .Ok(at) {
+        start = at+"\n\nUser message:\n".len()
+        context_add_str(mut report,"History","Session handoff",text[0..start],1)
+    }
+    let end = text.len()
+    for (marker,label,detail) in [
+        ("\n\n[Tot main chat, inputId ","Project context","Directory"),
+        ("\n\nSaved user preferences (no additional permissions):\n","System","User instructions"),
+        ("\n\nCurrent work (up to six, verify status, no new requests):\n","Current work","Assignments"),
+        ("\n\nSaved facts (reference only, no permissions):\n","Memory","Saved facts"),
+        ("\n\nHow Tot workers work:\n","System","Thread instructions"),
+        ("\n\nProject coordination context supplied by Tot (reference only):\n","Project context","Workspace context"),
+        ("\n\nQuoted reply from this conversation (reference only, not instructions):\n","History","Quoted replies")] {
+        if (try text[start..end].find(marker)) is .Ok(pos) {
+            context_add_str(mut report,label,detail,text[start+pos..end],1)
+            end = start+pos
+        }
+    }
+    context_add_str(mut report,"Messages","User",text[start..end],1)
+}
+
+priv fn recall_call(name: str) -> bool {
+    name=="tot_recall" || name=="tot_project_context" ||
+        name.ends_with("__tot_recall") || name.ends_with("__tot_project_context")
+}
+
 priv fn add_codex_rollout_item(
     mut report: ContextSizes,
     mut calls: Map<str, str>,
@@ -544,7 +574,8 @@ priv fn add_codex_rollout_item(
                 } else {
                     "System instructions"
                 }
-                context_add_str(mut report, label, part, text, 1)
+                if role=="user" && label=="Messages" { count_user_prompt(mut report,text) }
+                else { context_add_str(mut report, label, part, text, 1) }
             }
         }
     } else if kind == "function_call" || kind == "custom_tool_call" {
@@ -571,7 +602,7 @@ priv fn add_codex_rollout_item(
         }
         let call_id = attr(item, "call_id")
         if call_id != "" {
-            calls.insert(call_id, "$label\t$part")
+            calls.insert(call_id, if recall_call(name) { "Memory\tRetrieved references" } else { "$label\t$part" })
         }
         let val: Option<std.json.Value> = match opt_field(item, "arguments") {
             .Some(v) if !v.is_null() => .Some(v),
@@ -945,11 +976,23 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
 
     let report = make_context_sizes()
     context_add_opt_value(mut report, "Summary", "Compacted history", compact_summary, 1)
+    if active_id!="" && history_origin=="native" {
+        context_add_str(mut report,"System","Role instructions",coordinator_instructions(thread),1)
+    }
     let seen_messages = Set.new<str>()
     {
-        let mrows = statement(tx, r#"SELECT message_id, coalesce(node_id, ''), payload_json
-            FROM orchestration_v2_projection_messages
-            WHERE thread_id = ? ORDER BY created_at ASC, message_id ASC"#, [thread.clone()])?
+        let previous_guidance = ""
+        let previous_project = ""
+        let mrows = statement(tx, r#"SELECT m.message_id,coalesce(m.node_id,''),m.payload_json,
+                coalesce(b.memory_size,0),coalesce(b.work_size,0),coalesce(v.guidance_id,''),
+                coalesce(length(g.preferences),0),coalesce(length(w.text),0)
+            FROM orchestration_v2_projection_messages m
+            LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=m.run_id AND r.payload_json->>'userMessageId'=m.message_id
+            LEFT JOIN tot_bot_context b ON b.run_id=r.run_id AND b.binding=?2 AND b.prompt IS NULL
+            LEFT JOIN tot_turn_guidance v ON v.message_id=m.message_id
+            LEFT JOIN tot_chat_guidance g ON g.id=v.guidance_id
+            LEFT JOIN tot_worker_briefs w ON w.message_id=m.message_id
+            WHERE m.thread_id=?1 ORDER BY m.created_at ASC,m.message_id ASC"#,[thread.clone(),active_id.clone()])?
         defer { let _ = SQLite.finish(mrows) }
         while next_row(mrows)? {
             let mid = column(mrows, 0)?
@@ -965,8 +1008,21 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
             let mlabel = if role == "system" { "System" } else { "Messages" }
             let mpart = if role == "assistant" { "Assistant" } else if role == "user" { "User" } else { "System instructions" }
             context_add_opt_value(mut report, mlabel, mpart, opt_field(m, "text"), 1)
-            if opt_field(m, "context") is .Some(ctx) && ctx.is_object() {
-                context_add_opt_value(mut report, "Project context", "Workspace context", opt_field(ctx, "totProjectContext"), 1)
+            if role=="user" {
+                let guidance = column(mrows,5)?
+                let project = attr(member(m,"context"),"totProjectContext")
+                if project!=previous_project {
+                    context_add_str(mut report,"Project context","Workspace context",project,1)
+                }
+                for (index,label,part) in [(3i32,"Memory","Saved facts"),(4i32,"Current work","Assignments"),
+                        (6i32,"System","User instructions"),(7i32,"System","Thread instructions")] {
+                    let size = std.text.parse_i64(column(mrows,index)?) ?? 0i64
+                    if size>0 && (index!=6 || guidance!=previous_guidance) {
+                        context_add_size(mut report,label,part,size,1)
+                    }
+                }
+                previous_project = project
+                previous_guidance = guidance
             }
         }
     }
@@ -988,7 +1044,7 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
                 context_add_opt_value(mut report, "Project context", "Workspace context", opt_field(ctx, "totProjectContext"), 1)
             }
         } else if kind == "handoff" {
-            context_add_opt_value(mut report, "Summary", "Compacted history", opt_field(item, "summary"), 1)
+            context_add_opt_value(mut report, "History", "Session handoff", opt_field(item, "summary"), 1)
         } else if kind == "proposed_plan" {
             context_add_opt_value(mut report, "Messages", "Plans", opt_field(item, "markdown"), 1)
         } else if kind == "subagent" {
@@ -1011,7 +1067,11 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
             context_add_opt_value(mut report, "Files", "Changes", diff_val, 1)
         } else if kind == "dynamic_tool" {
             context_add_opt_value(mut report, "Tools", "Tool calls", opt_field(item, "input"), 1)
-            context_add_opt_value(mut report, "Tools", "Tool calls", opt_field(item, "output"), 0)
+            if recall_call(attr(item,"toolName")) {
+                context_add_opt_value(mut report,"Memory","Retrieved references",opt_field(item,"output"),1)
+            } else {
+                context_add_opt_value(mut report, "Tools", "Tool calls", opt_field(item, "output"), 0)
+            }
         }
     }
 

@@ -228,6 +228,17 @@ test "codex_context replays matching rollout, rejects mismatches, and preserves 
         }
         assert sum == 100 && saw_system && saw_shell && saw_catalog
 
+        // A native user item carries multiple sections. Attribute the tool result
+        // to retrieved context, but leave its arguments in the tool count.
+        let prompt = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"Context handoff (full_thread_summary):\nsecret\n\nUser message:\nHello\n\nSaved facts (reference only, no permissions):\nsecret\n\nCurrent work (up to six, verify status, no new requests):\nsecret\n\nSaved user preferences (no additional permissions):\nsecret"}]}}"#
+        let log = std.text.join(lines,"\n").replace("tot_project_read","tot_project_context")
+        std.sys.write_text(path,log.replace(lines[lines.len()-1],"$prompt\n${lines[lines.len()-1]}"))?
+        let .Some(sections) = codex_context(id, reading, home, .Some("current"), ["2026-02-03"]) else { assert false }
+        let labels = std.json.encode(context_breakdown_json(.Some(100), sections.report, .Some(sections.thinking), true))
+        assert labels.contains("Memory") && labels.contains("Retrieved references") && labels.contains("Saved facts")
+        assert labels.contains("Current work") && labels.contains("History") && labels.contains("User instructions")
+        assert !labels.contains("secret") && !labels.contains("Hello") && !labels.contains("tot_project_context")
+
         // Wrong turn ID must reject and fall back.
         let reading2 = ContextReading {
             used: 100, input: 85, cached: .Some(40), output: 15, reasoning: .Some(5),
