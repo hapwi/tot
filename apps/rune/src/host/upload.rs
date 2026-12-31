@@ -66,7 +66,7 @@ impl Host {
         &self, key: &str, name: &str, mime: &str, bytes: &[u8], cancelled: &AtomicBool,
     ) -> Result<Option<Attachment>, String> {
         let started = Instant::now();
-        let (mut at, mut furthest, mut size, mut failed) = (0, 0, FIRST_PART, 0);
+        let (mut at, mut accepted_part, mut size, mut failed) = (0, false, FIRST_PART, 0);
         let mut asking = false;
         loop {
             if cancelled.load(Ordering::Relaxed) { return Err("The upload was cancelled.".into()); }
@@ -76,14 +76,17 @@ impl Host {
             let error = match self.send_part(key, name, mime, at, bytes.len(), &bytes[at..end]) {
                 Ok(Answer::Saved(record)) => return Ok(Some(*record)),
                 // Access ended partway. The single request would send the file to be refused again.
-                Ok(Answer::Unavailable(StatusCode::FORBIDDEN)) if furthest > 0 =>
+                Ok(Answer::Unavailable(StatusCode::FORBIDDEN)) if accepted_part =>
                     return Err("This device can no longer upload to Tot.".into()),
                 Ok(Answer::Unavailable(_)) => return Ok(None),
                 Ok(Answer::Received(have)) if have <= bytes.len() => {
                     let took = sent.elapsed();
+                    // A host restart loses staged bytes. Count progress from its
+                    // current offset, but remember prior access if a later part is refused.
+                    let advanced = have > at;
                     at = have;
-                    if std::mem::take(&mut asking) || have > furthest {
-                        if have > furthest { (furthest, failed) = (have, 0); }
+                    if std::mem::take(&mut asking) || advanced {
+                        if advanced { (accepted_part, failed) = (true, 0); }
                         if end < bytes.len() && took > Duration::from_secs(8) { size = (size / 2).max(SMALLEST_PART); }
                         else if took < Duration::from_millis(1500) && failed == 0 { size = (size * 2).min(LARGEST_PART); }
                         continue;
@@ -154,6 +157,7 @@ mod tests {
         kept: Vec<u8>,
         sent: usize,
         /// Requests, counted from zero, whose connection closes: before or after the host keeps the part.
+        restart_at: Option<usize>,
         lose_part: Vec<usize>,
         lose_answer: Vec<usize>,
         always_fail: bool,
@@ -195,6 +199,7 @@ mod tests {
                 } else {
                     let request = store.requests;
                     store.requests += 1;
+                    if store.restart_at == Some(request) { store.kept.clear(); }
                     store.sent += body.len();
                     if store.lose_part.contains(&request) || store.always_fail && !body.is_empty() && request > 0 { continue; }
                     if store.kept.len() == query["offset"].parse::<usize>().unwrap() { store.kept.extend(body); }
@@ -246,6 +251,17 @@ mod tests {
         assert_eq!(store.kept, bytes);
         assert!(store.sent <= bytes.len() + LARGEST_PART, "resent {}", store.sent - bytes.len());
         assert_eq!((store.discards, store.whole.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_restart_after_many_parts_counts_progress_from_the_new_offset() {
+        let store = Arc::new(Mutex::new(Store { parts: true, restart_at: Some(8), ..Default::default() }));
+        let bytes = file(28 * WHOLE);
+        let record = serve(store.clone()).upload_attachment_bytes("a", "text/plain", bytes.clone()).unwrap();
+        let store = store.lock().unwrap();
+        assert_eq!(record.id, "stored");
+        assert_eq!(store.kept, bytes);
+        assert_eq!((store.saved, store.discards, store.whole.len()), (1, 0, 0));
     }
 
     #[test]
