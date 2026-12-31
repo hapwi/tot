@@ -135,7 +135,7 @@ test "workbench files list directories first and serve typed text and images" {
 }
 
 priv fn search_fixture(root: str, q: str) -> http.Response
-    needs { std.sys.Fs, WorkspaceFiles, std.sys.Process } fails { std.json.Bad, http.Rejected } {
+    needs { std.sys.Fs, std.sys.Clock, WorkspaceFiles, std.sys.Process } fails { std.json.Bad, http.Rejected } {
     let rx = std.bytes.Bytes.new()
     rx.push_str("GET /api/workbench/files?view=search&q=$q HTTP/1.1\r\nHost: localhost\r\n\r\n")
     let head = http.parse_head(rx.view_of(),rx.len())?
@@ -177,6 +177,90 @@ test "project content search binds pages to Git paths, ignores unsafe files and 
             assert search_fixture(root,"other&cursor=$cursor")?.status==409
             std.sys.write_text("$root/src/field.rs","changed")?
             assert search_fixture(root,"sample&cursor=$cursor")?.status==409
+        })?
+    }
+}
+
+test "project content search checks folders once without changing which paths are allowed" {
+    let filter = regex.Matcher.compile(BENCH_DENIED,.{})?
+    let long = std.text.repeat("a",4090)
+    let names: Vec<str> = ["","a.txt","/a.txt","//a.txt","/","a/","a//b","a/./b","./a","../a","a/../b","a/..","a/.","..",".",
+        "src/a.txt","src/b.txt","src/.env","src/c.txt","src/deep/a.txt","src/deep/id_rsa","src/d.txt",
+        ".git/config",".git/hooks/x",".github/a.yml","dist/a","dist/b/c","src/dist/a","src/dist/b","src/distant/a","distant",
+        "dist","src/build","node_modules/x/y","x/node_modules/y/z","x/y","secrets/a","my-secret.d/a/b","x/secrets.txt",
+        ".aws/credentials","keys/a.pem","keys/a.pub","a.key/b","a.key/c","A.KEY","c:/x","c:x","cd:/x","src\\a","s\\rc/a",
+        "日記/a.txt","日記/.env.local","日記/b.txt","$long/a","$long/abcdefgh","$long/b"]
+    let expected: Vec<str> = []
+    for name in names { if name!="" && bench_checked_path(name,filter)==.Some(name.clone()) { expected.push(name.clone()) } }
+    assert expected.len()>10 && expected.len()<names.len()
+    assert search_allowed(names,filter)==expected
+    // Also when every folder repeats after an unrelated one.
+    let mixed: Vec<str> = []
+    let wanted: Vec<str> = []
+    for a in names { for b in names {
+        mixed.push(a.clone())
+        mixed.push(b.clone())
+    } }
+    for name in mixed { if name!="" && bench_checked_path(name,filter)==.Some(name.clone()) { wanted.push(name.clone()) } }
+    assert search_allowed(mixed,filter)==wanted
+}
+
+priv fn search_page(root: str, q: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock, WorkspaceFiles, std.sys.Process } fails { std.json.Bad, http.Rejected } {
+    let response = search_fixture(root,q)?
+    let .Text(body) = response.body else { return .Null }
+    std.json.decode<std.json.Value>(body)?
+}
+
+test "project content search covers empty windows in one response only when asked" {
+    provide { std.sys.Host, NativeWorkspaceFiles, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-find-windows", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            for i in 1000..2700 { std.sys.write_text("$root/f$i",if i==2650 { "needle\n" } else { "x\n" })? }
+            // The last window skips one file; earlier windows skip another.
+            std.sys.Fs.write("$root/f1001",[0,1])?
+            std.sys.Fs.write("$root/f2640",[0,1])?
+            let _ = fixture_git(root,["init","-qb","main"])?
+            // Without the parameter each response still covers one window.
+            let page = search_page(root,"needle")?
+            let last = ""
+            for i in 1..3u64 {
+                assert member(page,"windows").as_u64()==.Some(1) && attr(page,"position")==last
+                assert member(page,"scanned").as_u64()==.Some(i*800) && member(page,"matches").len()==0
+                last = attr(page,"cursor")
+                page = search_page(root,"needle&cursor=$last")?
+            }
+            assert member(page,"matches").len()==1 && attr(page,"cursor")==""
+            assert member(page,"skipped").as_u64()==.Some(1)
+            for asked in ["2","99"] {
+                let seen = 0u64
+                let requests = 0u64
+                let cursor = ""
+                let wide = std.json.Value.Null
+                while requests<4 {
+                    wide = search_page(root,"needle&windows=$asked&cursor=$cursor")?
+                    let used = member(wide,"windows").as_u64() ?? 0u64
+                    assert used>=1 && used<=(std.text.parse_u64(asked) ?? 0u64)
+                    seen+=used
+                    requests+=1
+                    cursor = attr(wide,"cursor")
+                    if cursor=="" { break }
+                    assert member(wide,"matches").len()==0 && member(wide,"scanned").as_u64()==.Some(seen*800)
+                }
+                assert seen==3 && attr(wide,"position")==last
+                for field in ["matches","cursor","scanned","total","skipped"] {
+                    assert std.json.encode(member(wide,field))==std.json.encode(member(page,field))
+                }
+            }
+            for odd in ["0","x"] { assert member(search_page(root,"needle&windows=$odd")?,"windows").as_u64()==.Some(1) }
+            // A window with a hit ends the response at the usual boundary.
+            std.sys.write_text("$root/f1900","needle\n")?
+            let hit = search_page(root,"needle&windows=8")?
+            if member(hit,"matches").len()==0 { hit = search_page(root,"needle&windows=8&cursor=${attr(hit,"cursor")}")? }
+            assert member(hit,"matches").len()==1 && member(hit,"scanned").as_u64()==.Some(1600) && attr(hit,"cursor")!=""
+            // Adding a file invalidates positions from a wide response too.
+            std.sys.write_text("$root/added","x")?
+            assert search_fixture(root,"needle&windows=8&cursor=${attr(hit,"cursor")}")?.status==409
         })?
     }
 }
