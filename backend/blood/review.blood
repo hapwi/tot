@@ -165,6 +165,23 @@ fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) ->
         }
     }
     let target = review_target(host,tx,plan,task)?
+    if target=="" && tool=="tot_project_review" && attr(args,"action")=="inspect" &&
+       valid_id(task) && plan.mode==chat_access_mode(host)? && !held(host,task)? &&
+       project_turn_authorized(host,tx,plan.thread,plan.run)? {
+        // Follow-ups wake the original owner, even when this turn sent the
+        // correction. Never expose another lead's pending task or evidence.
+        let source = first(tx,r#"SELECT CASE WHEN d.parent_run=?2 THEN coalesce(c.run_id,d.run_id) ELSE 'follow-up' END
+            FROM tot_review_tasks q JOIN tot_delegations d ON d.run_id=q.worker_run
+            JOIN tot_worker_results u USING(worker_run) LEFT JOIN tot_worker_continuations c USING(worker_run)
+            WHERE d.parent_thread=?1 AND q.task_id=?3 AND u.message_id IS NULL
+              AND (EXISTS(SELECT 1 FROM tot_thread_waits w WHERE w.worker_run=q.worker_run AND w.parent_run=?2)
+                OR EXISTS(SELECT 1 FROM tot_project_followups f JOIN tot_project_handoffs h USING(source_id)
+                    WHERE f.worker_run=q.worker_run AND h.lead_run=?2 AND h.report IS NULL))"#,
+            [plan.thread.clone(),plan.run.clone(),task],"")?
+        if source=="follow-up" || (source!="" && thread_wait_pending(tx,plan.run,source)?) {
+            return r#"{"status":"waiting","next":"End this turn. Review is already scheduled. Do not poll."}"#
+        }
+    }
     if target=="" { return "" }
     let path = first(tx,"SELECT json_array(?1->>'environmentId',?2,?1->>'threadId',?1->>'taskId')",
         [target.clone(),plan.thread.clone()],"")?

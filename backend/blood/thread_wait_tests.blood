@@ -24,7 +24,7 @@ priv fn wait_fixture(tx: Tx) -> CodexStart needs { SQLite, std.sys.Host } fails 
 }
 
 test "explicit all groups only this lead's workers and releases on terminal outcomes" {
-    provide { SQLite.Blood, std.sys.Host } {
+    provide { SQLite.Blood, std.sys.Host, NativeWorkspaceFiles } {
         let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
@@ -34,6 +34,9 @@ test "explicit all groups only this lead's workers and releases on terminal outc
         let receipt = thread_wait(tx,tx,plan,args)?
         assert receipt.contains("waiting") && receipt.contains("child") && receipt.contains("other")
         assert thread_wait(tx,tx,plan,args)?==receipt
+        let inspect = r#"{"tool":"tot_project_review","arguments":{"action":"inspect","taskId":"child"}}"#
+        assert review_request(tx,tx,plan,wh_json(inspect)?)?.contains("already scheduled")
+        assert review_request(tx,tx,plan,wh_json(inspect.replace("child","foreign"))?)?==""
         assert !wait_for_workers(tx,"tot-project-bot:else","lead","env")?.starts_with("{")
         run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='child'",[])?
         assert thread_wait_pending(tx,"lead")?

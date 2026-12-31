@@ -390,7 +390,7 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
             if plan.thread.starts_with("tot-project-bot:") {
                 let task = first(tx,"SELECT json_set(?,'$.taskId',?)",[receipt,attr(entry,"messageId")],"")?
                 if scalar(tx,"SELECT 1 FROM tot_thread_waits WHERE worker_run=?",run,"")?=="1" {
-                    task = scalar(tx,"SELECT json_set(?,'$.next','Review arrives automatically. End this turn after dispatch. Use tot_thread_wait only to group or select results.')",task,"")?
+                    task = scalar(tx,"SELECT json_patch(json_object('next','End this turn after dispatch. Review will resume automatically. Do not poll.'),?)",task,"")?
                 }
                 return checkout_receipt(tx,thread,task)?
             }

@@ -86,7 +86,7 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
         }
         if assigned!="" || first(tx,r#"SELECT 1 FROM tot_project_followups f JOIN tot_project_handoffs h USING(source_id)
             WHERE f.command_id=?1->>'messageId' AND h.lead_run=?2 AND h.report IS NULL"#,[body.clone(),plan.run.clone()],"")?=="1" {
-            return scalar(tx,r#"SELECT json_set(?,'$.next','End this turn. The follow-up result arrives automatically for review. Skip tot_thread_wait and polling.')"#,body,"")?
+            return scalar(tx,r#"SELECT json_patch(json_object('next','End this turn. The follow-up result arrives automatically for review. Do not poll.'),?)"#,body,"")?
         }
     }
     if response.status == 200 { return body }
