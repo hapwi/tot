@@ -81,6 +81,15 @@ fn project_return_case(mut h: HandoffHost, recheck: bool)
     let run = scalar(h.tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
     let checkout = wh_checkout(h,thread)?
     assert checkout!="" && checkout!=h.repo
+    let launch = false
+    for event in wh_events(h,"tool")? {
+        let text = attr(event,"text")
+        if text.contains(task) && text.contains("baseCommit") {
+            assert attr(wh_json(text)?,"worktreePath")==checkout
+            launch=true
+        }
+    }
+    assert launch
     assert writable_checkout(h.repo,thread,checkout,"tot/$thread")
     assert std.sys.Fs.read_text("$checkout/.env.local")?=="API=dev\n"
     assert std.sys.Fs.read_text("$repo/.env.local")?=="API=private\n"

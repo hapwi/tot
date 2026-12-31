@@ -40,9 +40,11 @@ Keep follow-ups, corrections, model changes and verification in the same thread 
 
 For a plain follow-up, the lead can omit `message` when `evidence` quotes the complete current user input. The host forwards that input to the same thread. A partial quote requires an explicit message. The lead still supplies the thread, run and request IDs.
 
-When Main forwards a self-contained follow-up to an existing lead, Tot omits the standard routing note unless the project has additional context. Custom instructions, documents, workflow requirements and project updates still travel with the request. The lead can call `tot_project_context` with `{}` to list document names and IDs. Reading a document or searching earlier messages takes a separate, scoped request.
+When Main forwards a self-contained follow-up to an existing lead, Tot omits the standard routing note unless the project has additional context. Custom instructions, documents, workflow requirements and project updates still travel with the request. The lead can call `tot_project_context` with `{}` for the project name and a list of document names and IDs. Reading a document or searching earlier messages takes a separate, scoped request.
 
 ### Where a thread works
+
+For a verified isolated checkout, the launch receipt includes `worktreePath` with the branch and base commit. The path identifies the checkout. The lead still needs evidence of the changes and checks before accepting the result.
 
 For an independent edit, the lead starts a native project thread. By default, Tot creates a sibling Git worktree on a dedicated branch. It uses the default branch advertised by `origin`, even if the main folder contains edits or has another branch checked out. When offline, Tot reports whether it used a cached remote ref or local commit. The lead can set `baseRef` to a local branch or full commit for dependent work.
 

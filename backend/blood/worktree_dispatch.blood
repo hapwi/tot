@@ -81,7 +81,9 @@ priv fn prepare_checkout(tx: Tx, root: str, thread: str, refresh: bool, requeste
 
 priv fn checkout_receipt(tx: Tx, thread: str, receipt: str) -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_patch(?2,json_object('isolation',CASE WHEN t.payload_json->>'worktreePath' IS NULL THEN 'shared' ELSE 'worktree' END,
+        'worktreePath',CASE WHEN w.verified=1 AND b.retired_at IS NULL THEN t.payload_json->>'worktreePath' END,
         'branch',t.payload_json->>'branch','baseCommit',b.commit_id,'baseRef',b.branch,'baseSource',b.source))
         FROM orchestration_v2_projection_threads t LEFT JOIN tot_worktree_bases b USING(thread_id)
+        LEFT JOIN tot_worker_checkouts w USING(thread_id)
         WHERE t.thread_id=?1"#,[thread.clone(),receipt.clone()],receipt)?
 }
