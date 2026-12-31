@@ -205,9 +205,11 @@ priv fn phone_reconnect(peer: PhonePeer) -> str
         assert scalar(tx,"SELECT ?->>'$.values[0].snapshotSequence'",phone_subscribe(peer,fd,"")?,"")?==start
     }
     let expected: Vec<str> = []
+    // One catch-up chunk holds up to 450 KB. Make this replay need two.
+    let padding = "x".repeat(20000)
     for i in 1u64..38 {
         let _ = phone_append(tx,"other",i,"unrelated")?
-        expected.push(phone_append(tx,thread,i,"delta-$i <tot-facts>secret</tot-facts>")?)
+        expected.push(phone_append(tx,thread,i,"delta-$i $padding <tot-facts>secret</tot-facts>")?)
     }
     // A disconnect before the synchronization marker leaves the published
     // cursor unchanged. Retry from that same anchor on a fresh connection.
@@ -216,7 +218,8 @@ priv fn phone_reconnect(peer: PhonePeer) -> str
         let fd = phone_open(peer)?
         defer std.sys.Net.close_quiet(move fd)
         partial=phone_subscribe(peer,fd,start)?
-        assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.values') WHERE value->>'kind'='event'",partial,"")?=="32"
+        let sent = std.text.parse_i64(scalar(tx,"SELECT count(*) FROM json_each(?,'$.values') WHERE value->>'kind'='event'",partial,"")?) ?? 0i64
+        assert sent>0 && sent<37 && !partial.contains("synchronized")
     }
     let tail = ""
     {
@@ -240,7 +243,7 @@ priv fn phone_reconnect(peer: PhonePeer) -> str
             while next_row(rows)? {
                 assert offset<expected.len() && column(rows,0)?==expected[offset]
                 offset+=1
-                assert column(rows,1)?=="delta-$offset"
+                assert column(rows,1)?=="delta-$offset $padding"
             }
         }
         assert offset==expected.len()
