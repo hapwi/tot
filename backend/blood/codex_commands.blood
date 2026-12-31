@@ -16,6 +16,44 @@ fn command_delta(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, d
         [item,plan.thread.clone(),plan.run.clone(),delta.clone(),turn])?
 }
 
+// Fragments share a write, grouped by command because parallel commands can
+// alternate. The first fragment after a quiet spell is written at once. Later
+// ones wait at most 50 ms or 32 KiB across all commands.
+struct CommandText { native: str, text: str }
+
+struct CommandDeltas {
+    parts: Vec<CommandText> = Vec.new(),
+    bytes: u64 = 0,
+    next_flush: u64 = 0
+}
+
+fn flush_commands(db: u64, plan: CodexStart, started: CodexStarted, mut batch: CommandDeltas)
+    needs { SQLite, std.sys.Clock } fails { DbError } {
+    if batch.bytes == 0 { return }
+    let parts = batch.parts.clone()
+    // Wait for the host's writer instead of failing the turn on a busy store.
+    transaction(db,true,|mut t: Tx| -> () {
+        for part in parts { command_delta(t,plan,started,part.native,part.text)? }
+    })?
+    batch.parts.clear()
+    batch.bytes = 0
+    batch.next_flush = std.sys.Clock.now() + 50_000_000
+}
+
+fn append_command(db: u64, plan: CodexStart, started: CodexStarted, mut batch: CommandDeltas, native: str, delta: str)
+    needs { SQLite, std.sys.Clock } fails { DbError } {
+    if native == "" || delta == "" { return }
+    if batch.bytes + delta.len() > 32_768 { flush_commands(db,plan,started,mut batch)? }
+    let at = 0u64
+    while at < batch.parts.len() && batch.parts[at].native != native { at += 1 }
+    if at == batch.parts.len() { batch.parts.push(CommandText { native: native.clone(), text: "" }) }
+    batch.parts[at].text.push(delta)
+    batch.bytes += delta.len()
+    if batch.bytes >= 32_768 || std.sys.Clock.now() >= batch.next_flush {
+        flush_commands(db,plan,started,mut batch)?
+    }
+}
+
 fn codex_tool_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.Value, method: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let native = attr(item,"id")
