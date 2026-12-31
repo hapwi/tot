@@ -74,7 +74,8 @@ struct TotWorkStatusIntent: AppIntent {
 struct TotChatDestination: AppEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Tot conversation"
     static let defaultQuery = TotChatQuery()
-    let id, title: String
+    let id: String
+    let title: String
     let recipient: String?
     var displayRepresentation: DisplayRepresentation { .init(title: "\(title)") }
 }
@@ -127,7 +128,10 @@ struct MessageTotIntent: AppIntent {
 struct TotSavedRoutine: AppEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Saved routine"
     static let defaultQuery = TotRoutineQuery()
-    let id, title, routineID, version: String
+    let id: String
+    let title: String
+    let routineID: String
+    let version: String
     var displayRepresentation: DisplayRepresentation { .init(title: "\(title)") }
 }
 
