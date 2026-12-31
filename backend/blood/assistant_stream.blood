@@ -6,7 +6,8 @@ struct AssistantDeltas {
     native: str = "",
     text: str = "",
     fragments: u64 = 0,
-    next_flush: u64 = 0
+    next_flush: u64 = 0,
+    log: ReplyLog = ReplyLog {}
 }
 
 @derive(Copy)
@@ -26,7 +27,11 @@ fn commit_assistant(db: u64, plan: CodexStart, started: CodexStarted, native: st
 fn flush_assistant(db: u64, plan: CodexStart, started: CodexStarted, mut batch: AssistantDeltas)
     needs { SQLite, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if batch.fragments == 0 { return }
-    commit_assistant(db,plan,started,batch.native,batch.text,.Append)?
+    // A failed commit leaves no reference to an event that rolled back.
+    let log = std.mem.replace<ReplyLog>(mut batch.log,ReplyLog {})
+    batch.log = transaction(db,true,|mut t: Tx| -> ReplyLog {
+        assistant_item_after(t,plan,started,batch.native,batch.text,.Append,"","[]",log)?
+    })?
     batch.text = ""
     batch.fragments = 0
     batch.next_flush = std.sys.Clock.now() + 50_000_000

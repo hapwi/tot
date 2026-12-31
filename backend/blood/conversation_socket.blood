@@ -170,9 +170,9 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
     if c.revision=="" && c.after>=0 {
         // Swift holds all replay until synchronized. Bound its pending batch
         // too, even when an old cursor still exists in the log.
-        let fits = first(tx,r#"SELECT 1 FROM (SELECT length(cast(payload_json AS blob)) bytes
+        let fits = first(tx,"SELECT 1 FROM (SELECT $EVENT_BYTES bytes
             FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=? AND sequence>?
-            ORDER BY sequence LIMIT 513) GROUP BY 1 HAVING count(*)<=512 AND sum(bytes)<=4194304"#,
+            ORDER BY sequence LIMIT 513) GROUP BY 1 HAVING count(*)<=512 AND sum(bytes)<=4194304",
             [thread.clone(),"${c.after}"],"")?
         if c.after<tail && fits=="" { c.after=-1 }
         c.through=tail

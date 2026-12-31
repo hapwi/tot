@@ -136,7 +136,7 @@ fn dispatch_project_tx(tx: Tx, cmd: std.json.Value, event_id: str, now: str) -> 
         sequence = append_event(tx,event)?
         apply_project(tx,event)?
     } else {
-        let latest = first(tx, "SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2)", [], "")?
+        let latest = first(tx, "SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version IN (2,3))", [], "")?
         sequence = try { std.text.parse_i64(latest)? } catch { _ => fail DbError { code: 20 } }
     }
     let receipt = Receipt { command: key.clone(), kind: "project", target: id.clone(), command_type: op.clone(),

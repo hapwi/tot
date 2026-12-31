@@ -17,6 +17,7 @@
 - Personas in desktop Settings loads faster and recovers sooner on slow connections when the connected host supports smaller persona reads. Older hosts continue to work.
 - Project chats show a centered “Message from Tot” marker without repeating your message. Tot can finish the current turn and report back when the project replies.
 - A temporary database lock no longer stops chat. After a restart, Tot can receive a finished project report even if the original chat turn failed.
+- Long replies take much less disk space. Their saved history no longer repeats the whole reply for every live update.
 - Fixed follow-up messages failing with database error 18 during active turns in long conversations.
 - In Blood mode, the desktop Send button turns red when a message is ready to send, including in mini chat.
 - The name pill in desktop chat now sits slightly behind the orb.

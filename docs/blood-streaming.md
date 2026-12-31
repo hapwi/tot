@@ -100,7 +100,37 @@ the provider's replacement after replay, and the two node transitions.
 
 A normal interrupt or pipe failure flushes pending text before settlement.
 A hard process kill can lose the uncommitted fragment batch. Already
-committed updates still contain full text. [PR 66173](https://github.com/pingdotgg/t3code/pull/66173)
+committed updates still read back with full text. [PR 66173](https://github.com/pingdotgg/t3code/pull/66173)
 explores storing only suffixes and reports slower ingestion and replay in its
-sample. Tot keeps independent snapshots so a reader can project each event
-without rebuilding a chain of earlier fragments.
+sample. Tot refers each update to one whole message, never to a chain of
+earlier fragments.
+
+## Repeated reply text in the event log
+
+A streaming reply used to store its whole text twice per update. Once a reply
+passes 512 bytes, [the log](../backend/blood/reply_log.blood) stores most
+updates as event version 3: the same record with the repeated text left out.
+
+| Field | Meaning |
+| --- | --- |
+| `logBase` | The stored text continues the whole message at this sequence. |
+| `logFrom` | The text equals the message at this sequence. |
+| `logLength` | Bytes of the whole text. |
+| `logBytes` | Size of the whole record, used by the replay limits. |
+
+* **Reading.** `read_events` and socket replay restore the original record.
+  The reference must be an earlier update of the same message in the same
+  thread, and the restored text must have the recorded length. Otherwise
+  `read_events` fails and the socket sends a snapshot. Neither publishes
+  shortened text. Code that needs streaming text must use these readers.
+* **Writing.** A new whole message is stored once the text written since the
+  last one matches the reply's size. Replacements, final answers, short
+  replies and text containing NUL are always whole. The reference lives only
+  with the open provider pipe, so a restart starts again from whole text.
+  Before reusing a reference, the writer checks that the current reply still
+  matches both the saved prefix and every byte appended since. A replacement
+  of the same length starts a new reference if any of that text changed.
+* **Older hosts.** They accept only version 2 thread events. Their socket
+  sends a snapshot for a cursor before a version 3 event. Startup recovery
+  closes an unfinished reply with whole records. No table or existing row
+  changes.
