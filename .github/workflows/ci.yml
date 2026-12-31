@@ -81,6 +81,16 @@ jobs:
           bash scripts/ci-bun.sh
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run build
+      - name: Verify sandboxed Chrome for the isolated preview fixture
+        run: |
+          profile=$(mktemp -d)
+          trap 'rm -rf "$profile"' EXIT
+          browser=/usr/bin/google-chrome-stable
+          "$browser" --version
+          env -i PATH=/usr/bin:/bin HOME="$profile" TMPDIR="$profile" \
+            timeout 15 "$browser" --headless --disable-gpu --disable-background-networking \
+              --user-data-dir="$profile/data" --dump-dom 'data:text/html,<p>preview</p>' | grep -F '<p>preview</p>'
+          echo "TOT_TEST_CHROMIUM=$browser" >> "$GITHUB_ENV"
       - name: Package host and check startup, memory, transfer and integration
         run: bash scripts/ci-blood.sh scripts/tot check-host --suite
 

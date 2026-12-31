@@ -89,6 +89,10 @@ fn wh_tool(mut h: HandoffHost, words: str, name: str, args: str, ok: bool) -> st
         let _ = wh_call(h,"project-chat/message","{\"id\":\"${h.bot}\",\"messageId\":\"lead-message-$suffix\",\"text\":$text}",0)?
     }
     let result = wh_event(h,"tool",before)?
+    if ok && result.get("ok")? == .Bool(false) {
+        let message = attr(result,"text")
+        std.sys.Stdio.eprintln("$name failed: $message")
+    }
     assert result.get("ok")? == .Bool(ok)
     if ok { return wh_json(attr(result,"text"))? }
     result.get("text")?
@@ -154,10 +158,12 @@ fn wh_reported(h: HandoffHost, thread: str) needs { SQLite, std.sys.Clock } fail
 fn wh_checkout(h: HandoffHost, thread: str) -> str needs { SQLite } fails { DbError } {
     scalar(h.tx,"SELECT payload_json->>'worktreePath' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
 }
-fn wh_start(root: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+fn wh_start(root: str, browser: str = "") -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
     cmd.cwd = "$root/host"
-    cmd.env = .Some(["HOME=$root/home","PATH=/usr/bin:/bin","TOT_BLOOD_CODEX=$root/codex","TOT_BLOOD_CLAUDE=$root/claude","TOT_BLOOD_PORT=0"])
+    let env: Vec<str> = ["HOME=$root/home","PATH=/usr/bin:/bin","TOT_BLOOD_CODEX=$root/codex","TOT_BLOOD_CLAUDE=$root/claude","TOT_BLOOD_PORT=0"]
+    if browser!="" { env.push("TOT_CHROMIUM=$browser") }
+    cmd.env = .Some(env)
     cmd
 }
 fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
@@ -174,7 +180,8 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
         assert std.sys.run_bytes(cp,1000)?.status is .Code { code: 0 }
     }
     let initial = if name == "skills" { skills_prepare(root)? } else { "" }
-    let cmd = if name == "skills" { skills_command(root)? } else if name == "github" { gh_command(root)? } else { wh_start(root)? }
+    let browser = if name=="workspace_visual" { std.sys.Env.var("TOT_TEST_CHROMIUM") ?? "" } else { "" }
+    let cmd = if name == "skills" { skills_command(root)? } else if name == "github" { gh_command(root)? } else { wh_start(root,browser)? }
     if name=="eval_provider" { cmd = eval_command(root)? }
     if name=="project_forge" { cmd = offline_command(root,"$root/bin:/usr/bin:/bin","")? }
     let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
