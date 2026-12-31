@@ -262,15 +262,29 @@ priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.
     row
 }
 
-fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, known: str,
+// A client that reads finished workers for no project, or for one, says so in
+// X-Tot-Settled-Workers. Without it every project keeps its full history.
+priv fn sidebar_inventory(host: Tx, snapshot: Sidebar, known: str, settled: str, project: str) -> str
+    needs { SQLite } fails { DbError } {
+    if settled=="selected" && project!="" && snapshot.entries!="[]" {
+        // Both catalogs list projects in the same order. Find the project in the
+        // small one, so a large history is read once.
+        let at = first(host,"SELECT key FROM json_each(?,'$.projectBots') WHERE value->>'id'=?",[snapshot.compact.clone(),project.clone()],"")?
+        return first(host,r#"SELECT json_set(?1,'$.projectBots',CASE WHEN ?3='' THEN json('[]')
+            ELSE json_array(?2->('$.projectBots['||?3||']')) END)"#,[snapshot.compact.clone(),snapshot.inventory.clone(),at],"")?
+    }
+    // The desktop omits finished workers only when it still has this exact inventory.
+    let held = known!="" && (known==snapshot.revision || known==snapshot.history)
+    if settled=="none" || held { snapshot.compact.clone() } else { snapshot.inventory.clone() }
+}
+
+fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, known: str, settled: str, project: str,
     state: std.sync.Shared<std.sync.Mutex<HostChanges>>) -> http.Response
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
     let env = channel_environment(host,tx)?
     let snapshot=sidebar_snapshot(host,tx,env,state)?
-    // Only omit finished workers when the desktop still has these exact
-    // rows, named by either revision. Everything else is sent afresh.
-    let held = known!="" && (known==snapshot.revision || known==snapshot.history)
-    let inventory=if !startup && held { snapshot.compact.clone() } else { snapshot.inventory.clone() }
+    // Startup always sends the full inventory. Personas and server time are read afresh.
+    let inventory=if startup { snapshot.inventory.clone() } else { sidebar_inventory(host,snapshot,known,settled,project)? }
     let personas_json = if env=="" { "[]" } else { persona_entries_json(host,tx,env)? }
     if env=="" && !flight && inventory=="{\"activityWorkers\":[],\"projectBots\":[]}" {
         let w = std.json.Writer.with_capacity(384)

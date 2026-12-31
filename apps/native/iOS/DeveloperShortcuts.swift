@@ -65,7 +65,7 @@ struct TotWorkStatusIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let api = try shortcutClient()
-        let catalog: ShortcutCatalog = try await api.get("/api/act-as?inFlight=1")
+        let catalog: ShortcutCatalog = try await api.projectCatalog("inFlight=1", settledWorkers: .none)
         let summary = catalog.summary
         return .result(value: summary, dialog: "\(summary)")
     }
@@ -84,7 +84,7 @@ struct TotChatQuery: EntityQuery {
         let api = try shortcutClient()
         guard api.record.canChat else { return [] }
         let instance = api.record.instanceId
-        let catalog: ShortcutCatalog = try await api.get("/api/act-as?inFlight=1")
+        let catalog: ShortcutCatalog = try await api.projectCatalog("inFlight=1", settledWorkers: .none)
         let main = TotChatDestination(id: instance + "/main", title: "Tot", recipient: nil)
         return [main] + (catalog.projectBots ?? []).map {
             TotChatDestination(id: instance + "/project/" + $0.id, title: $0.name, recipient: $0.id)

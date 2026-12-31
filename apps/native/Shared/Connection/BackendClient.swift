@@ -102,6 +102,18 @@ final class BackendClient {
         return try await Self.decode(T.self, from: data)
     }
 
+    enum SettledWorkers: String { case none, selected }
+
+    /// Reads the project catalog without finished workers, or with only the selected project's.
+    /// Older hosts ignore the header and send every project's.
+    func projectCatalog<T: Decodable & Sendable>(_ query: String, settledWorkers: SettledWorkers) async throws -> T {
+        var req = try request("/api/act-as?" + query)
+        req.setValue(settledWorkers.rawValue, forHTTPHeaderField: "X-Tot-Settled-Workers")
+        let (data, response) = try await session.data(for: req)
+        try validate(response, data: data)
+        return try await Self.decode(T.self, from: data)
+    }
+
     /// Only Settings uses these session-local snapshots. Every explicit refresh still reads the host.
     func cachedSetting<T: Decodable & Sendable>(_ path: String) async -> T? {
         guard let bytes = settingsData.object(forKey: path as NSString) else { return nil }
