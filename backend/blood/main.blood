@@ -704,6 +704,7 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
             if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 || req.route_id() == 49 || req.route_id() == 50 || req.route_id() == 56 || req.route_id() == 57 {
                 let history = transaction(db,req.route_id()==43 || req.route_id()==44 || req.route_id()==57,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.route_id()==42 && personas_only(req) { return persona_list(host,execution)? }
                     transaction(execution,false,|mut tx: Tx| -> http.Response {
                         if req.route_id() == 42 { return channel_catalog(host,tx,now,query_arg(req,"inFlight","")=="1",req.header("X-Tot-Startup")==.Some("1"),req.header("X-Tot-Worker-Revision") ?? "",changes)? }
                         if req.route_id() == 56 || req.route_id() == 57 { return flight_http(host,tx,req,changes)? }

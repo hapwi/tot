@@ -189,8 +189,8 @@ struct NativePersonas: View {
     private func load() async {
         guard let api = store.api else { return }
         do {
-            if personas == nil, let cached: PersonasPayload = await api.cachedSetting("/api/act-as") { personas = cached.personas }
-            let result: PersonasPayload = try await api.setting("/api/act-as")
+            if personas == nil, let cached: PersonasPayload = await api.cachedSetting(BackendClient.personasPath) { personas = cached.personas }
+            let result: PersonasPayload = try await api.setting(BackendClient.personasPath)
             personas = result.personas; loadError = nil
         } catch is CancellationError {
         } catch {

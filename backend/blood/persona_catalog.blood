@@ -43,6 +43,22 @@ fn persona_entries_json(host: Tx, tx: Tx, env: str) -> str
     "[${std.text.join(out,",")}]"
 }
 
+// Settings reads only personas, so `?view=personas` leaves out the project
+// catalog. A request that also asks for startup, In flight or finished workers
+// still gets the full catalog.
+fn personas_only(req: http.Request) -> bool {
+    query_arg(req,"view","")=="personas" && query_arg(req,"inFlight","")!="1" &&
+        query_arg(req,"settledProject","")=="" && req.header("X-Tot-Startup")!=.Some("1")
+}
+
+fn persona_list(host: Tx, execution: u64) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
+    transaction(execution,false,|mut tx: Tx| -> http.Response {
+        let personas = persona_entries_json(host,tx,channel_environment(host,tx)?)?
+        json_text_response(200,"{\"personas\":$personas}")
+    })?
+}
+
 fn persona_entries(host: Tx, tx: Tx, env: str) -> std.json.Value
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
     std.json.decode<std.json.Value>(persona_entries_json(host,tx,env)?)?

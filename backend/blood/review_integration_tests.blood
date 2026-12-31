@@ -90,6 +90,7 @@ fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Are
     run_sql(h.host,"UPDATE tot_review_projects SET at=at+86400000",[])?
     let _ = offline_review_list(h,false)?
     assert review_log(h,"reads")?.len()==3
+    offline_persona_view(h)?
     let env = channel_environment(h.host,h.tx)?
     let unrelated = r#"{"events":[{"key":"unrelated","state":"open"}]}"#
     save_setting(h.host,pull_events_key(h.host,"other",h.project)?,unrelated)?
