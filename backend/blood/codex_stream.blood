@@ -300,12 +300,12 @@ fn assistant_item_after(tx: Tx, plan: CodexStart, started: CodexStarted, native:
     }
     let next = extend_reply(log,message,attr(old,"text"),text)
     let stored = if next.base == 0 { "" } else {
-        compact_reply(tx,body,"logBase",next.base,next.tail)?
+        compact_reply(tx,body,"logBase",next.base,next.tail,full.len)?
     }
     let sequence = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now,stored)?
     if next.base == 0 { next.base = sequence; next.length = full.len }
     let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now,
-        compact_reply(tx,item,"logFrom",sequence,"")?)?
+        compact_reply(tx,item,"logFrom",sequence,"",full.len)?)?
     next
 }
 

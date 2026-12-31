@@ -101,7 +101,7 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
         let kind = column(rows,2)?
         let raw = column(rows,5)?
         if raw!="" && column(rows,6)?=="$EVENT_COMPACT" {
-            raw=expand_reply(tx,mut texts,std.text.parse_i64(seq) ?? 0i64,raw)?
+            raw=expand_reply(tx,mut texts,thread,kind,std.text.parse_i64(seq) ?? 0i64,raw) ?? ""
         }
         let payload = conversation_event(tx,thread,kind,raw)?
         if payload=="" { return false }

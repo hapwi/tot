@@ -5,6 +5,7 @@ namespace tot
 // skip it, or send a snapshot, and every reply still ends with version 2.
 //   logBase: text continues the version 2 message at this sequence.
 //   logFrom: text equals the message at this sequence.
+//   logLength: bytes of the whole text. A reader must restore exactly this many.
 //   logBytes: size of the whole record, for the replay limits.
 const EVENT_FULL: i64 = 2
 const EVENT_COMPACT: i64 = 3
@@ -28,52 +29,69 @@ fn extend_reply(log: ReplyLog, message: str, before: str, added: str) -> ReplyLo
     ReplyLog { message: message.clone(), base: log.base, length: log.length, tail, spent }
 }
 
-fn compact_reply(tx: Tx, record: str, field: str, sequence: i64, text: str) -> str needs { SQLite } fails { DbError } {
-    first(tx,"SELECT json_set(?1,'$.text',?2,'$.$field',cast(?3 AS integer),'$.logBytes',cast(?4 AS integer))",
-        [record.clone(),text.clone(),"$sequence","${record.len}"],"")?
+fn compact_reply(tx: Tx, record: str, field: str, sequence: i64, text: str, length: u64) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT json_set(?1,'$.text',?2,'$.$field',cast(?3 AS integer),'$.logLength',cast(?4 AS integer),'$.logBytes',cast(?5 AS integer))",
+        [record.clone(),text.clone(),"$sequence","$length","${record.len}"],"")?
 }
 
-// The last base and message read by one replay. Consecutive updates share both.
-struct ReplyTexts { base: i64 = 0, base_text: str = "", message: i64 = 0, text: str = "" }
+// The last base and message read by one replay. Consecutive updates share
+// both. Sequences are unique to one thread, and owner names the message.
+struct ReplyTexts { owner: str = "", base: i64 = 0, base_text: str = "", message: i64 = 0, text: str = "" }
 
-priv fn reply_text(tx: Tx, sequence: i64, version: i64) -> Option<str> needs { SQLite } fails { DbError } {
-    let row = statement(tx,r#"SELECT payload_json->>'text' FROM orchestration_events WHERE sequence=cast(?1 AS integer)
-        AND aggregate_kind='thread' AND event_type='message.updated' AND application_event_version=cast(?2 AS integer)"#,
-        ["$sequence","$version"])?
-    defer { let _ = SQLite.finish(row) }
-    if !next_row(row)? { return .None }
-    .Some(column(row,0)?)
+// The referenced event must be an earlier update of the same message in the
+// same thread. Anything else reads as missing.
+priv fn reply_event(tx: Tx, stream: str, id: str, before: i64, sequence: i64) -> Option<std.json.Value>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if sequence <= 0 || sequence >= before { return .None }
+    let row = first(tx,r#"SELECT json_object('version',application_event_version,'text',payload_json->>'text',
+        'base',coalesce(payload_json->>'logBase',0),'length',payload_json->>'logLength') FROM orchestration_events
+        WHERE sequence=cast(?1 AS integer) AND aggregate_kind='thread' AND stream_id=?2 AND event_type='message.updated'
+          AND payload_json->>'id'=?3 AND payload_json->>'role'='assistant' AND json_type(payload_json,'$.text')='text'"#,
+        ["$sequence",stream.clone(),id.clone()],"")?
+    if row == "" { return .None }
+    .Some(std.json.decode<std.json.Value>(row)?)
 }
 
-priv fn join_reply(tx: Tx, mut texts: ReplyTexts, base: i64, tail: str) -> bool needs { SQLite } fails { DbError } {
+priv fn reply_number(value: std.json.Value, key: str) -> i64 {
+    std.text.parse_i64(std.json.encode(value.get(key) ?? std.json.Value.Null)) ?? 0i64
+}
+
+priv fn join_reply(tx: Tx, mut texts: ReplyTexts, stream: str, id: str, before: i64, base: i64, tail: str, length: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
     if texts.base != base {
-        let .Some(text) = reply_text(tx,base,EVENT_FULL)? else { return false }
+        let .Some(whole) = reply_event(tx,stream,id,before,base)? else { return false }
+        if reply_number(whole,"version") != EVENT_FULL { return false }
         texts.base = base
-        texts.base_text = text
+        texts.base_text = attr(whole,"text")
     }
     texts.text = "${texts.base_text}$tail"
-    true
+    texts.text.len.to_i64() == length
 }
 
-// Returns the original record, or "" when the event it refers to is missing.
-fn expand_reply(tx: Tx, mut texts: ReplyTexts, sequence: i64, raw: str) -> str needs { SQLite } fails { DbError } {
-    let base = std.text.parse_i64(scalar(tx,"SELECT coalesce(?->>'logBase',0)",raw,"0")?) ?? 0i64
-    let from = std.text.parse_i64(scalar(tx,"SELECT coalesce(?->>'logFrom',0)",raw,"0")?) ?? 0i64
+// Returns the original record. Returns "" when the event it refers to is
+// missing, belongs to anything else, or does not restore the recorded length.
+fn expand_reply(tx: Tx, mut texts: ReplyTexts, stream: str, kind: str, sequence: i64, raw: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let record = std.json.decode<std.json.Value>(raw)?
+    let id = attr(record,if kind == "message.updated" { "id" } else { "messageId" })
+    let length = reply_number(record,"logLength")
+    let base = reply_number(record,"logBase")
+    let from = reply_number(record,"logFrom")
+    if id == "" || length <= 0 || (kind == "message.updated") != (base > 0) || (base > 0) == (from > 0) { return "" }
+    let owner = "$stream\n$id"
+    if texts.owner != owner { texts = ReplyTexts { owner } }
     if base > 0 {
         texts.message = 0
-        if !join_reply(tx,mut texts,base,scalar(tx,"SELECT ?->>'text'",raw,"")?)? { return "" }
+        if !join_reply(tx,mut texts,stream,id,sequence,base,attr(record,"text"),length)? { return "" }
         texts.message = sequence
-    } else if from > 0 {
-        if texts.message != from {
-            texts.message = 0
-            if reply_text(tx,from,EVENT_FULL)? is .Some(text) { texts.text = text } else {
-                let link = first(tx,r#"SELECT payload_json->>'logBase' FROM orchestration_events
-                    WHERE sequence=cast(? AS integer) AND event_type='message.updated' AND application_event_version=3"#,["$from"],"")?
-                let .Some(tail) = reply_text(tx,from,EVENT_COMPACT)? else { return "" }
-                if !join_reply(tx,mut texts,std.text.parse_i64(link) ?? 0i64,tail)? { return "" }
-            }
-            texts.message = from
-        }
-    } else { return "" }
-    first(tx,"SELECT json_set(json_remove(?1,'$.logBase','$.logFrom','$.logBytes'),'$.text',?2)",[raw.clone(),texts.text.clone()],"")?
+    } else if texts.message != from {
+        texts.message = 0
+        let .Some(source) = reply_event(tx,stream,id,sequence,from)? else { return "" }
+        if reply_number(source,"version") == EVENT_FULL { texts.text = attr(source,"text") }
+        else if reply_number(source,"version") != EVENT_COMPACT ||
+            !join_reply(tx,mut texts,stream,id,from,reply_number(source,"base"),attr(source,"text"),reply_number(source,"length"))? { return "" }
+        texts.message = from
+    }
+    if texts.text.len.to_i64() != length { return "" }
+    first(tx,"SELECT json_set(json_remove(?1,'$.logBase','$.logFrom','$.logLength','$.logBytes'),'$.text',?2)",[raw.clone(),texts.text.clone()],"")?
 }

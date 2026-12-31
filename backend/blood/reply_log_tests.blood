@@ -157,3 +157,121 @@ test "socket replay of a compact log matches a whole log from every cursor and a
         assert outputs[0]==outputs[1]
     }
 }
+
+test "a damaged reference never publishes partial text or another reply's text" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let f = reply_fixture(db)?
+        let batch = AssistantDeltas {}
+        for native in ["one","two"] {
+            for i in 0u64..40 {
+                append_assistant(db,f.plan,f.started,mut batch,native,"$native $i shared words 🩸 ")?
+                flush_assistant(db,f.plan,f.started,mut batch)?
+            }
+        }
+        let thread = f.plan.thread.clone()
+        let tail = first(tx,"SELECT max(sequence) FROM orchestration_events WHERE event_type='message.updated'",[],"")?
+        let item = first(tx,"SELECT max(sequence) FROM orchestration_events WHERE event_type='turn-item.updated'",[],"")?
+        let base = first(tx,"SELECT payload_json->>'logBase' FROM orchestration_events WHERE sequence=cast(? AS integer)",[tail.clone()],"")?
+        assert base != ""
+        let other = first(tx,"SELECT max(sequence) FROM orchestration_events WHERE event_type='message.updated' AND application_event_version=2 AND payload_json->>'id' LIKE '%one'",[],"")?
+        assert other != ""
+        let set = "UPDATE orchestration_events SET payload_json=json_set(payload_json,"
+        let faults = [
+            "DELETE FROM orchestration_events WHERE sequence=$base",
+            "UPDATE orchestration_events SET stream_id='elsewhere' WHERE sequence=$base",
+            "UPDATE orchestration_events SET application_event_version=3 WHERE sequence=$base",
+            "$set'$.text','short') WHERE sequence=$base",
+            "$set'$.id','message:else') WHERE sequence=$base",
+            "$set'$.role','user') WHERE sequence=$base",
+            "$set'$.logBase',$other) WHERE sequence=$tail",
+            "$set'$.logBase',$tail) WHERE sequence=$tail",
+            "$set'$.logBase',99999999) WHERE sequence=$tail",
+            "$set'$.logBase','x') WHERE sequence=$tail",
+            "$set'$.text','lost') WHERE sequence=$tail",
+            "$set'$.logFrom',$other) WHERE sequence=$item",
+            "$set'$.logFrom',$item) WHERE sequence=$item",
+            "UPDATE orchestration_events SET payload_json=json_remove(payload_json,'$.logFrom') WHERE sequence=$item",
+            "UPDATE orchestration_events SET payload_json=json_remove(payload_json,'$.logLength') WHERE sequence=$item"
+        ]
+        let last = std.text.parse_i64(item)?
+        for fault in faults {
+            run_sql(tx,"SAVEPOINT fault",[])?
+            // Two cursors: one warms the replay's cache with the first reply.
+            for after in [last-2,last-30] {
+                let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"","",0)
+                c.subscription="1"
+                c.after=after
+                assert conversation_replay(tx,thread,mut c,last)?
+            }
+            run_sql(tx,fault,[])?
+            for after in [last-2,last-30] {
+                let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"","",0)
+                c.subscription="1"
+                c.after=after
+                assert !conversation_replay(tx,thread,mut c,last)?
+                assert c.output.len()==0 && c.after==after
+            }
+            let refused = try { let _ = read_events(tx,EventFilter { threads_only: true, limit: 1000 })?; false } catch {
+                DbError { code } => code==11,
+                other => fail other
+            }
+            assert refused
+            run_sql(tx,"ROLLBACK TO fault",[])?
+            run_sql(tx,"RELEASE fault",[])?
+        }
+        assert read_events(tx,EventFilter { threads_only: true, limit: 1000 })?.len()>160
+    }
+}
+
+priv fn replay_chunks(tx: Tx, thread: str, start: i64, tail: i64) -> Vec<str> needs { SQLite } fails { DbError } {
+    let chunks: Vec<str> = []
+    let after = start
+    // Every chunk goes to a fresh socket, as after a disconnect mid catch-up.
+    while after < tail {
+        let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"","",0)
+        c.subscription="1"
+        c.after=after
+        c.through=tail
+        assert conversation_replay(tx,thread,mut c,tail)?
+        let text = socket_text(c.output)
+        assert text != "" && c.after > after
+        chunks.push("${c.after} ${digest(text)}")
+        after = c.after
+    }
+    chunks
+}
+
+test "replay interrupted at every event of a mixed log resumes with whole records" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let f = reply_fixture(db)?
+        let batch = AssistantDeltas {}
+        for i in 0u64..45 {
+            append_assistant(db,f.plan,f.started,mut batch,if i%4==3 { "second" } else { "first" },"$i ${std.text.repeat("étape 🩸 ",12)}")?
+            flush_assistant(db,f.plan,f.started,mut batch)?
+            if i%15==14 { commit_assistant(db,f.plan,f.started,"note-$i","aside $i",.Complete,"commentary")? }
+        }
+        transaction(db,true,|mut t: Tx| -> () {
+            let cmd = std.json.decode<std.json.Value>(scalar(t,"SELECT json_object('threadId',?)",f.plan.thread,"")?)?
+            close_partial_replies(t,cmd,f.plan.run,"codex","codex","interrupted",worker_now(t)?)?
+        })?
+        let head = std.text.parse_i64(first(tx,"SELECT min(sequence) FROM orchestration_events WHERE application_event_version=3",[],"0")?)?
+        let tail = std.text.parse_i64(first(tx,"SELECT max(sequence) FROM orchestration_events",[],"0")?)?
+        let compact: Vec<Vec<str>> = []
+        for after in head-1..tail { compact.push(replay_chunks(tx,f.plan.thread,after,tail)?) }
+        for row in read_events(tx,EventFilter { threads_only: true, limit: 1000 })? {
+            run_sql(tx,"UPDATE orchestration_events SET payload_json=?2,application_event_version=2 WHERE sequence=cast(?1 AS integer)",
+                ["${row.sequence}",std.json.encode(row.event.payload)])?
+        }
+        let index = 0u64
+        for after in head-1..tail {
+            assert compact[index]==replay_chunks(tx,f.plan.thread,after,tail)?
+            index += 1
+        }
+    }
+}

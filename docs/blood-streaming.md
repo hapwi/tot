@@ -115,11 +115,14 @@ updates as event version 3: the same record with the repeated text left out.
 | --- | --- |
 | `logBase` | The stored text continues the whole message at this sequence. |
 | `logFrom` | The text equals the message at this sequence. |
+| `logLength` | Bytes of the whole text. |
 | `logBytes` | Size of the whole record, used by the replay limits. |
 
-* **Reading.** `read_events` and socket replay restore the original record. If
-  a referenced event is missing, they fail or send a snapshot. They never
-  publish shortened text.
+* **Reading.** `read_events` and socket replay restore the original record.
+  The reference must be an earlier update of the same message in the same
+  thread, and the restored text must have the recorded length. Otherwise
+  `read_events` fails and the socket sends a snapshot. Neither publishes
+  shortened text. Code that needs streaming text must use these readers.
 * **Writing.** A new whole message is stored once the text written since the
   last one matches the reply's size. Replacements, final answers, short
   replies and text containing NUL are always whole. The reference lives only

@@ -119,7 +119,7 @@ priv fn read_events(tx: Tx, filter: EventFilter) -> Vec<StoredEvent> needs { SQL
     while next_row(stmt)? {
         let row = std.json.decode<StoredEvent>(column(stmt, 0)?)?
         if column(stmt, 1)? == "$EVENT_COMPACT" {
-            let full = expand_reply(tx,mut texts,row.sequence,std.json.encode(row.event.payload))?
+            let full = expand_reply(tx,mut texts,row.event.stream,row.event.event_type,row.sequence,std.json.encode(row.event.payload))?
             // A missing base must never turn into shortened reply text.
             if full == "" { fail DbError { code: 11 } }
             row.event.payload = std.json.decode<std.json.Value>(full)?
