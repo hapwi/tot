@@ -454,6 +454,9 @@ pub struct Catalog {
     // The startup cache omits finished workers, so it cannot resume this revision.
     #[serde(default, skip_serializing)]
     pub(crate) worker_revision: Option<String>,
+    /// Names only the finished workers, so it survives pins, replies and run changes.
+    #[serde(default, skip_serializing)]
+    pub(crate) worker_history_revision: Option<String>,
     #[serde(default, skip_serializing)]
     pub(crate) pull_events: Vec<crate::workspace_view::review::PullEvent>,
     pub environment_id: Option<String>,
@@ -487,11 +490,13 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// The revision to ask the host to resume from, preferring the finished-worker one.
+    /// Neither is usable unless every project's finished workers are held in memory.
     pub(crate) fn resumable_worker_revision(&self) -> Option<&str> {
-        let revision = self.worker_revision.as_deref()?;
-        (self.environment_id.is_some() && self.activity_workers_current == Some(true)
-            && revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit())
-            && self.project_bots.iter().all(|p| p.settled_workers.is_some())).then_some(revision)
+        if self.environment_id.is_none() || self.activity_workers_current != Some(true)
+            || self.project_bots.iter().any(|p| p.settled_workers.is_none()) { return None; }
+        [&self.worker_history_revision, &self.worker_revision].into_iter().flatten().map(String::as_str)
+            .find(|revision| revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
     /// Shares the finished workers the host left out from the previous catalog of the
@@ -506,10 +511,19 @@ impl Catalog {
         for old in &previous.project_bots {
             held.entry(identity(old)).or_insert(&old.settled_workers);
         }
+        let mut kept = false;
         for project in &mut self.project_bots {
             if project.settled_workers.is_none() && let Some(rows) = held.get(&identity(project)).copied() {
                 project.settled_workers.clone_from(rows);
+                kept = true;
             }
+        }
+        // Kept rows belong to the previous revision. Do not let a different one vouch for them.
+        let same = |new: &Option<String>, old: &Option<String>| new.is_some() && new == old;
+        if kept && !same(&self.worker_history_revision, &previous.worker_history_revision)
+            && !same(&self.worker_revision, &previous.worker_revision)
+        {
+            self.worker_history_revision = None;
         }
     }
 }
@@ -1812,6 +1826,45 @@ mod tests {
         catalog.project_bots[0].settled_workers = Some(Default::default());
         catalog.activity_workers_current = Some(false);
         assert_eq!(catalog.resumable_worker_revision(), None);
+    }
+
+    #[test]
+    fn finished_worker_revision_vouches_only_for_the_rows_it_came_with() {
+        let (inventory, history) = ("a".repeat(64), "b".repeat(64));
+        let read = |inventory: &str, history: &str, settled: Value| -> Catalog { serde_json::from_value(json!({
+            "environmentId":"env", "activityWorkersCurrent":true, "workerRevision":inventory, "workerHistoryRevision":history,
+            "projectBots":[{"name":"Notes","id":"notes","projectId":"repo","threadId":"lead","settledWorkers":settled}]
+        })).unwrap() };
+        let held = read(&inventory, &history, json!([{"threadId":"done","title":"Done"}]));
+        assert_eq!(held.resumable_worker_revision(), Some(history.as_str()));
+        assert!(serde_json::to_value(&held).unwrap().get("workerHistoryRevision").is_none());
+        for bad in ["", "short", &"z".repeat(64)] {
+            assert_eq!(read(&inventory, bad, json!([])).resumable_worker_revision(), Some(inventory.as_str()));
+        }
+
+        let next = "c".repeat(64);
+        let mut same = read(&next, &history, Value::Null);
+        assert_eq!(same.resumable_worker_revision(), None, "rows are not in memory yet");
+        same.keep_settled_workers(&held);
+        assert_eq!(same.project_bots[0].settled_workers()[0].thread_id, "done");
+        assert_eq!(same.resumable_worker_revision(), Some(history.as_str()));
+
+        // Rows kept under another revision stay visible but cannot be resumed as exact.
+        let mut other = read(&next, &"d".repeat(64), Value::Null);
+        other.keep_settled_workers(&held);
+        assert_eq!(other.project_bots[0].settled_workers().len(), 1);
+        assert_eq!(other.worker_history_revision, None);
+
+        for field in ["environment", "project", "thread"] {
+            let mut moved = read(&next, &history, Value::Null);
+            match field {
+                "environment" => moved.environment_id = Some("other".into()),
+                "project" => moved.project_bots[0].project_id = Some("other".into()),
+                _ => moved.project_bots[0].thread_id = Some("other".into()),
+            }
+            moved.keep_settled_workers(&held);
+            assert_eq!(moved.resumable_worker_revision(), None, "{field}");
+        }
     }
 
     #[test]

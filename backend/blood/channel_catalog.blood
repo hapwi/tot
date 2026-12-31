@@ -102,10 +102,47 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
 }
 
 struct Sidebar {
-    version: Option<SidebarVersion>, env: str, entries: str, inventory: str, compact: str, revision: str, latest_reply: str
+    version: Option<SidebarVersion>, env: str, entries: str, inventory: str, compact: str, revision: str,
+    history: str, latest_reply: str
 }
 
-priv struct SidebarRows { entries: str, inventory: str, compact: str }
+priv fn compact_inventory(host: Tx, inventory: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT json_set(?1,'$.projectBots',json((SELECT
+        json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?1,'$.projectBots'))))"#,inventory,"")?
+}
+
+// Identifies only the finished workers, so a pin, reply or run change does not
+// make the desktop download them again. Rows are bound to the environment and the
+// identity Rune merges them by, whatever order the sidebar shows them in. An
+// inventory that cannot be bound exactly has no revision and is always sent whole.
+priv fn history_revision(host: Tx, env: str, inventory: str, compact: str) -> str needs { SQLite } fails { DbError } {
+    // The compact catalog has the same projects in the same order, so identities
+    // are read from it and each large list is read only once.
+    let bots: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    let small = statement(host,r#"SELECT coalesce(value->>'id',''),json_type(value,'$.id'),
+        json_array(value->>'id',value->>'projectId',value->>'threadId') FROM json_each(?,'$.projectBots')"#,[compact.clone()])?
+    defer { let _ = SQLite.finish(small) }
+    while next_row(small)? {
+        let id = column(small,0)?
+        if id=="" || column(small,1)?!="text" || !seen.insert(id) { return "" }
+        bots.push(column(small,2)?)
+    }
+    let count = 0
+    let lists = statement(host,"SELECT value->'settledWorkers' FROM json_each(?,'$.projectBots')",[inventory.clone()])?
+    defer { let _ = SQLite.finish(lists) }
+    while next_row(lists)? {
+        let settled = column(lists,0)?
+        if count>=bots.len() || !settled.starts_with("[") { return "" }
+        bots[count] = "${bots[count]}${digest(settled)}"
+        count += 1
+    }
+    if count==0 || count!=bots.len() { return "" }
+    bots.sort()
+    digest(std.json.encode(["settled-workers-v1",env.clone(),std.json.encode(bots)].to_vec()))
+}
+
+priv struct SidebarRows { entries: str, inventory: str, compact: str, history: str }
 
 priv const BY_PIN: str = "pin DESC,p.value->>'lastActivityAtMs' DESC,p.value->>'name' COLLATE NOCASE,p.value->>'id'"
 
@@ -164,7 +201,7 @@ priv fn repinned(host: Tx, saved: Sidebar) -> Option<SidebarRows> needs { SQLite
         let inventory = repinned_list(host,json_member(full.root(),"projectBots")?,order)?
         let compact = repinned_list(host,bots,order)?
         .Some(SidebarRows { entries, inventory: "{\"activityWorkers\":$active,\"projectBots\":$inventory}",
-            compact: "{\"activityWorkers\":$active,\"projectBots\":$compact}" })
+            compact: "{\"activityWorkers\":$active,\"projectBots\":$compact}", history: saved.history.clone() })
     } catch { DbError { .. } => .None, std.json.Bad { .. } => .None }
 }
 
@@ -180,10 +217,13 @@ priv fn sidebar_rows(host: Tx, tx: Tx, env: str) -> SidebarRows needs { SQLite }
     let compact = if entries=="[]" {
         inventory.clone()
     } else {
-        scalar(host,r#"SELECT json_set(?1,'$.projectBots',json((SELECT
-            json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?1,'$.projectBots'))))"#,inventory,"")?
+        compact_inventory(host,inventory)?
     }
-    SidebarRows { entries, inventory, compact }
+    // Optional: without it the desktop falls back to the full inventory revision.
+    let history = if env=="" || entries=="[]" { "" } else {
+        history_revision(host,env,inventory,compact) catch { DbError { .. } => "" }
+    }
+    SidebarRows { entries, inventory, compact, history }
 }
 
 priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
@@ -204,7 +244,7 @@ priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.
     }
     let rows = if moved is .Some(kept) { kept.clone() } else { sidebar_rows(host,tx,env)? }
     let row=Sidebar { version, env: env.clone(), entries: rows.entries.clone(), revision: digest("$env\n${rows.inventory}"),
-        inventory: rows.inventory.clone(), compact: rows.compact.clone(),
+        inventory: rows.inventory.clone(), compact: rows.compact.clone(), history: rows.history.clone(),
         latest_reply: latest_reply_id(host)? }
     if version.is_some() {
         std.sync.Shared.with_mutex(state,|mut shared: HostChanges| { shared.sidebar=.Some(row.clone()) })
@@ -217,9 +257,10 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
     let env = channel_environment(host,tx)?
     let snapshot=sidebar_snapshot(host,tx,env,state)?
-    // Only omit finished workers when the desktop still has this exact
-    // inventory. Personas and server time are read afresh.
-    let inventory=if !startup && known==snapshot.revision { snapshot.compact.clone() } else { snapshot.inventory.clone() }
+    // Only omit finished workers when the desktop still has these exact
+    // rows, named by either revision. Everything else is sent afresh.
+    let held = known!="" && (known==snapshot.revision || known==snapshot.history)
+    let inventory=if !startup && held { snapshot.compact.clone() } else { snapshot.inventory.clone() }
     let personas_json = if env=="" { "[]" } else { persona_entries_json(host,tx,env)? }
     if env=="" && !flight && inventory=="{\"activityWorkers\":[],\"projectBots\":[]}" {
         let w = std.json.Writer.with_capacity(384)
@@ -243,9 +284,9 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
     let startup_phases = if env=="" { "{}" } else { provider_startup_phases(tx)? }
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,'$.providerStartup',json(?7),
+        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,'$.workerHistoryRevision',nullif(?8,''),'$.providerStartup',json(?7),
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4))"#,
-        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone(),startup_phases],"")?
+        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone(),startup_phases,snapshot.history.clone()],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }
@@ -369,6 +410,50 @@ fn project_overview(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, s
     let env = channel_environment(host,tx)?
     if env=="" { return main_projects(host,tx)? }
     channel_workers(host,tx,env,channel_entries(host,tx,env)?,"",true)?
+}
+
+priv fn test_history_revision(tx: Tx, env: str, inventory: str) -> str needs { SQLite } fails { DbError } {
+    history_revision(tx,env,scalar(tx,"SELECT json(?)",inventory,"")?,compact_inventory(tx,inventory)?)?
+}
+
+priv fn edited_inventory(tx: Tx, inventory: str, path: str, value: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT json_set(?,?,json(?))",[inventory.clone(),path.clone(),value.clone()],"")?
+}
+
+test "finished workers keep one revision until their own rows change" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let inventory = r#"{"projectBots":[
+            {"id":"a","projectId":"p","threadId":"lead","pinned":true,"workers":[{"threadId":"live"}],"settledWorkers":[{"threadId":"x"},{"threadId":"y"}]},
+            {"id":"b","projectId":"q","threadId":null,"settledWorkers":[]}]}"#
+        let revision = test_history_revision(tx,"env",inventory)?
+        assert revision.len()==64
+        // Order, pins, activity and current workers are sent every time.
+        let moved = scalar(tx,"SELECT json_object('projectBots',json_array(?1->'$.projectBots[1]',?1->'$.projectBots[0]'))",inventory,"")?
+        assert test_history_revision(tx,"env",moved)?==revision
+        for (path,value) in [("$.projectBots[0].pinned","false"),("$.projectBots[0].workers","[]"),("$.projectBots[1].lastActivityAtMs","9")] {
+            assert test_history_revision(tx,"env",edited_inventory(tx,inventory,path,value)?)?==revision
+        }
+        // Each part of the identity, and the exact rows and their order, count.
+        assert test_history_revision(tx,"other",inventory)?!=revision
+        for (path,value) in [("$.projectBots[0].id","\"c\""),("$.projectBots[0].projectId","\"q\""),("$.projectBots[0].threadId","\"next\""),
+            ("$.projectBots[1].threadId","\"\""),("$.projectBots[0].settledWorkers[0].status","\"failed\""),
+            ("$.projectBots[0].settledWorkers","[{\"threadId\":\"y\"},{\"threadId\":\"x\"}]"),
+            ("$.projectBots[1].settledWorkers","[{\"threadId\":\"z\"}]")] {
+            let next = test_history_revision(tx,"env",edited_inventory(tx,inventory,path,value)?)?
+            assert next.len()==64 && next!=revision
+        }
+        let fewer = scalar(tx,"SELECT json_remove(?,'$.projectBots[1]')",inventory,"")?
+        assert test_history_revision(tx,"env",fewer)?!=revision
+        // Ambiguous or incomplete inventories are never resumable.
+        for (path,value) in [("$.projectBots[1].id","\"a\""),("$.projectBots[1].id","\"\""),("$.projectBots[1].id","null"),("$.projectBots[1].id","7"),
+            ("$.projectBots[1].settledWorkers","null"),("$.projectBots[1].settledWorkers","{}"),("$.projectBots","[]")] {
+            assert test_history_revision(tx,"env",edited_inventory(tx,inventory,path,value)?)?==""
+        }
+    }
 }
 
 test "channel workers follow registered roots and exclude unrelated activity" {

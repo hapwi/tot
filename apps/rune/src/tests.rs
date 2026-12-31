@@ -3777,6 +3777,7 @@ struct AttachmentHost {
     hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     native_media_delay: Duration,
     catalog: Option<Value>,
+    catalog_reads: Vec<(String, Option<String>)>,
     interrupted_history: usize,
     stall_history: Option<std::sync::mpsc::Receiver<()>>,
     hold_project_send: Option<std::sync::mpsc::Receiver<()>>,
@@ -3949,7 +3950,17 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     "/api/messages" if path.contains("before=") && !h.earlier_pages.is_empty() =>
                         ("200 OK", h.earlier_pages.pop_front().unwrap()),
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
-                    "/api/act-as" | "/api/act-as?settledProject=project" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
+                    "/api/act-as" | "/api/act-as?settledProject=project" if h.catalog.is_some() => {
+                        let held = headers.get("x-tot-worker-revision").cloned();
+                        let mut catalog = h.catalog.clone().unwrap();
+                        if held.is_some() && catalog["workerHistoryRevision"].as_str() == held.as_deref() {
+                            for bot in catalog["projectBots"].as_array_mut().unwrap() {
+                                bot.as_object_mut().unwrap().remove("settledWorkers");
+                            }
+                        }
+                        h.catalog_reads.push((path.clone(), held));
+                        ("200 OK", catalog)
+                    }
                     "/api/agent" if h.history_access_denied => ("403 Forbidden", json!({"error":"Access was revoked."})),
                     "/api/agent" if h.interrupted_history > 0 => {
                         h.interrupted_history -= 1;
@@ -4472,6 +4483,79 @@ fn project_team_refreshes_settled_history_from_events_and_reconnects() {
     pump(&mut rt, "settled worker transcript", |s| {
         s.messages.iter().any(|message| message.text == "Verified the change.")
     });
+}
+
+#[test]
+fn desktop_downloads_finished_workers_again_only_when_they_change() {
+    use std::sync::{Arc, Mutex};
+    let (first, second) = ("a".repeat(64), "b".repeat(64));
+    let mut payload = json!({
+        "environmentId":"env","activityWorkersCurrent":true,"workerRevision":"1".repeat(64),"workerHistoryRevision":first,
+        "projectBots":[
+            {"id":"project","projectId":"repo","name":"Field Notes","threadId":"bot-thread","lastActivityAtMs":2,
+                "workers":[{"threadId":"child","title":"Review change","status":"running","activeRunId":"run"}],
+                "settledWorkers":[{"threadId":"earlier","title":"Earlier work"}]},
+            {"id":"other","projectId":"other-repo","name":"Calendar","threadId":"other-thread","lastActivityAtMs":1,
+                "settledWorkers":[{"threadId":"old","title":"Old work"}]}
+        ]
+    });
+    let fixture = Arc::new(Mutex::new(AttachmentHost { catalog: Some(payload.clone()), ..Default::default() }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.refresh_catalog();
+    pump(&mut rt, "first catalog", |s| s.catalog_loaded);
+    let settled = |s: &State, id: &str| -> Vec<String> {
+        s.catalog.project_bots.iter().find(|p| p.id == id).unwrap().settled_workers().iter().map(|w| w.thread_id.clone()).collect()
+    };
+    let refresh = |rt: &mut Runtime<State>, payload: &Value, what: &str| {
+        let revision = payload["workerRevision"].as_str().unwrap().to_owned();
+        fixture.lock().unwrap().catalog = Some(payload.clone());
+        fixture.lock().unwrap().catalog_reads.clear();
+        rt.state.refresh_catalog();
+        pump(rt, what, |s| s.catalog.worker_revision.as_deref() == Some(revision.as_str()));
+        std::mem::take(&mut fixture.lock().unwrap().catalog_reads)
+    };
+
+    // Activity, current workers and the order all change. The rows in memory still apply.
+    payload["workerRevision"] = json!("2".repeat(64));
+    payload["projectBots"][0]["workers"] = json!([]);
+    payload["projectBots"][1]["lastActivityAtMs"] = json!(9);
+    payload["projectBots"].as_array_mut().unwrap().reverse();
+    let reads = refresh(&mut rt, &payload, "activity without new finished work");
+    assert_eq!(reads, [("/api/act-as".to_owned(), Some(first.clone()))]);
+    assert_eq!((settled(&rt.state, "project"), settled(&rt.state, "other")), (vec!["earlier".into()], vec!["old".into()]));
+    assert!(rt.state.catalog.project_bots.iter().all(|p| p.workers.is_empty()));
+
+    // A finished worker changes the revision, so the host sends everything once.
+    payload["workerRevision"] = json!("3".repeat(64));
+    payload["workerHistoryRevision"] = json!(second);
+    payload["projectBots"][1]["settledWorkers"] = json!([{"threadId":"child","title":"Review change"},{"threadId":"earlier","title":"Earlier work"}]);
+    let reads = refresh(&mut rt, &payload, "new finished work");
+    assert_eq!(reads, [("/api/act-as".to_owned(), Some(first))]);
+    assert_eq!(settled(&rt.state, "project"), ["child", "earlier"]);
+    assert_eq!(rt.state.catalog.resumable_worker_revision(), Some(second.as_str()));
+
+    // An older host omits the revision. Rune resumes the full inventory and rereads a changed project.
+    payload.as_object_mut().unwrap().remove("workerHistoryRevision");
+    payload["workerRevision"] = json!("4".repeat(64));
+    refresh(&mut rt, &payload, "older host");
+    assert_eq!(rt.state.catalog.resumable_worker_revision(), Some("4".repeat(64).as_str()));
+    payload["workerRevision"] = json!("5".repeat(64));
+    payload["projectBots"][1]["lastActivityAtMs"] = json!(12);
+    payload["projectBots"][1].as_object_mut().unwrap().remove("settledWorkers");
+    let reads = refresh(&mut rt, &payload, "older host activity");
+    assert_eq!(reads, [("/api/act-as".to_owned(), Some("4".repeat(64))), ("/api/act-as?settledProject=project".to_owned(), None)]);
+
+    // Rows never cross environments, and an incomplete catalog is not resumed.
+    payload["environmentId"] = json!("replacement");
+    payload["workerRevision"] = json!("6".repeat(64));
+    payload["workerHistoryRevision"] = json!(second);
+    for bot in payload["projectBots"].as_array_mut().unwrap() { bot.as_object_mut().unwrap().remove("settledWorkers"); }
+    refresh(&mut rt, &payload, "another environment");
+    assert!(settled(&rt.state, "project").is_empty() && settled(&rt.state, "other").is_empty());
+    assert_eq!(rt.state.catalog.resumable_worker_revision(), None);
 }
 
 #[test]
