@@ -69,6 +69,7 @@
 - Link several pull requests at once, see their stack order and get updates about new reviews, comments, checks, conflicts and closure. Stop watching without losing the link.
 - Authorized workers can edit pull requests, reply to review threads and submit line comments. Tot shows the exact pull requests and revisions for approval before merging or enabling auto-merge.
 - Ask a project lead to find issues, manage thread links or prepare a review guide for a pull request. Open linked issues from the thread on desktop or iPhone.
+- The list of running and paused bots loads much faster when Tot has hundreds or thousands of projects.
 - Authorized workers can file, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs on the current revision.
 - Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
