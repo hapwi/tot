@@ -57,29 +57,44 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
     if sid != "" {
         let chat = stored_json(host,"chat-session:$sid")?
         if attr(chat,"environmentId")==env && remote_notification(host,chat,now_ms)?!="" && main_chat_idle(host,tx,chat)? { return true }
-        // A blocked request only becomes actionable again on a user
-        // decision. Stopped workers cannot deliver a result by polling.
-        if first(host,r#"WITH pending AS (
-            SELECT s.value->>'workId' id,s.value->>'status' state FROM tot_active_requests r
-            JOIN settings s ON s.key=r.key
-            WHERE r.kind='retained' AND s.value->>'sessionId'=?1
-              AND s.value->>'retained'=1 AND s.value->>'status' IN ('pending','blocked'))
-            SELECT 1 FROM pending p JOIN work w ON w.id=p.id
-            LEFT JOIN settings d ON d.key='task-dismissal:'||w.id
-            LEFT JOIN settings a ON a.key='task-user-acceptance:'||w.id
-            LEFT JOIN settings k ON k.key='workers:'||w.id
-            WHERE d.key IS NOT NULL OR a.key IS NOT NULL OR (p.state='pending' AND (
-                w.status='awaiting_request_review' OR (w.status NOT IN ('interrupted','cancelled','rolled_back')
-                  AND json_array_length(k.value)>0)))
-            LIMIT 1"#,[sid],"")? != "" {
-            return true
-        }
+        if retained_work_pending(host,sid)? { return true }
     }
     if !marked(host,"ordered-work")? { return false }
     let raw = chat_owner(host,tx)?
     if raw=="" { return false }
     let session = std.json.decode<std.json.Value>(raw)?
     dispatchable_step(host,tx,session,main_chat_idle(host,tx,session)?)?!=""
+}
+
+// A pending review has its own wake above. An awaiting flag alone can
+// outlive that review and would reopen a write transaction on every poll.
+priv fn retained_work_pending(host: Tx, sid: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = statement(host,r#"WITH pending AS (
+        SELECT s.value->>'workId' id,s.value->>'status' state,s.value request FROM tot_active_requests r
+        JOIN settings s ON s.key=r.key
+        WHERE r.kind='retained' AND s.value->>'sessionId'=?1
+          AND s.value->>'retained'=1 AND s.value->>'status' IN ('pending','blocked'))
+        SELECT w.id,CASE WHEN d.key IS NOT NULL OR a.key IS NOT NULL OR json_array_length(k.value)>0
+          OR p.request->>'retention'='explicit' OR p.request->>'waitingForCheckout' IS NOT NULL
+          OR p.request->>'pendingWorkerDelivery' IS NOT NULL THEN 1 ELSE 0 END
+        FROM pending p JOIN work w ON w.id=p.id
+        LEFT JOIN settings d ON d.key='task-dismissal:'||w.id
+        LEFT JOIN settings a ON a.key='task-user-acceptance:'||w.id
+        LEFT JOIN settings k ON k.key='workers:'||w.id
+        WHERE d.key IS NOT NULL OR a.key IS NOT NULL OR (p.state='pending' AND (
+            w.status='awaiting_request_review' OR (w.status NOT IN ('interrupted','cancelled','rolled_back')
+              AND json_array_length(k.value)>0)))"#,[sid.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if column(rows,1)?=="1" { return true }
+        // A task can also receive results through an associated request.
+        let id = column(rows,0)?
+        if owner_id(host,id)?!=id || scalar(host,
+            "$TASK_CANDIDATES$TASK_WORK SELECT 1 FROM owned WHERE json_array_length(assignments)>0 LIMIT 1",id,"")?=="1" {
+            return true
+        }
+    }
+    false
 }
 
 // Reconcile local wakes left in dispatching/uncertain/accepted after a crash

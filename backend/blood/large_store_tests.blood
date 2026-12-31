@@ -139,6 +139,25 @@ test "idle polls leave blocked and cancelled requests alone until work is action
         assert !background_work_pending(tx,tx)?
         save_setting(tx,"chat-retained-request:w",r#"{"workId":"w","sessionId":"s","retained":true,"status":"pending"}"#)?
         assert background_work_pending(tx,tx)?
+        // A stale awaiting flag needs no writer until work is actionable.
+        run_sql(tx,"DELETE FROM settings WHERE key='workers:w'",[])?
+        assert !background_work_pending(tx,tx)?
+        for extra in [r#"{"retention":"explicit"}"#,r#"{"waitingForCheckout":{"briefId":"b"}}"#,r#"{"pendingWorkerDelivery":{}}"#] {
+            run_sql(tx,"SAVEPOINT pending",[])?
+            run_sql(tx,"UPDATE settings SET value=json_patch(value,?) WHERE key='chat-retained-request:w'",[extra.clone()])?
+            assert background_work_pending(tx,tx)?
+            run_sql(tx,"ROLLBACK TO pending",[])?
+            run_sql(tx,"RELEASE pending",[])?
+        }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,activity,created_at,updated_at)
+            VALUES('related','p','chat','request','','completed','[]','now','now')"#,[])?
+        save_setting(tx,"workers:related",r#"[{"runId":"r","status":"completed"}]"#)?
+        assert !background_work_pending(tx,tx)?
+        save_setting(tx,"request-association:related",r#""w""#)?
+        assert background_work_pending(tx,tx)?
+        save_setting(tx,"request-owner:related",r#"{"ownerRequestId":"other"}"#)?
+        assert !background_work_pending(tx,tx)?
+        save_setting(tx,"workers:w",r#"[{"runId":"r","status":"completed"}]"#)?
         run_sql(tx,"UPDATE work SET status='cancelled' WHERE id='w'",[])?
         assert !background_work_pending(tx,tx)?
         save_setting(tx,"task-user-acceptance:w",r#"{"scopeBasis":"receipt"}"#)?
