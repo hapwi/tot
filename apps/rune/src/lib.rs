@@ -3222,7 +3222,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.catalog_loaded,
     );
     let orb_motion = s.surfaces.motion_enabled();
+    #[cfg(feature = "blood-orb")]
+    let settled = s.orb.sidebar_settled();
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
+    // Pixel updates normally skip layout. The wet seam changes size once.
+    #[cfg(feature = "blood-orb")]
+    if settled != s.orb.sidebar_settled() {
+        changed = true;
+    }
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
     if main_visible && let Some(updates) = &s.chat_updates {
         changed |= updates.overlay(&mut s.messages, false);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages and queued follow-ups start faster on hosts with many saved attachments. A damaged attachment in another conversation no longer stops a message from starting.
+- In Blood mode, a bead rolls over the top of the Tot chat button and a thin wet edge lingers around the sides after the sidebar drips dry.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - The project sidebar refreshes much faster in large workspaces after you stash a prompt, edit your custom style or refresh pull requests.
 - Pinning or unpinning a project updates the sidebar much faster in large workspaces.
@@ -15,10 +17,12 @@
 - Fixed project updates failing to reach the project bot on hosts with long settings histories or a saved default Codex tier that the selected model no longer lists.
 - Fixed a desktop update failure that could roll back the update while restoring persona chats on hosts with a large settings history.
 - Tot starts faster, uses less memory on startup, and loads long chat history, persona catalogs, and host identity much more quickly. Desktop orb and Blood mode animations also render with less CPU work.
+- Project chats and worker conversations open faster when your account has many photos in other chats.
 - Browse personas beside your conversation on desktop, with recent messages, timestamps and unread indicators.
 - Project bots, workers and personas can ask a project lead or persona for advice or a draft. Select a bot’s name to open its conversation. In persona chats, incoming requests appear on the right and the persona’s replies on the left.
 - Removed the Chats section and group messaging on desktop and iPhone. Tot chat, personas and project conversations remain available.
 - Restore unavailable main persona chats after upgrading Tot. Personas stay independent of projects and reuse their main conversation for direct messages, slash commands and routines.
+- Tot chat stays quick during a reply, even when your account has many photos and files in other chats.
 - Choose a linked Git worktree from the branch picker, or open its local edits directly from Project changes. Clean worktrees stay out of the changes menu.
 - Project changes scans checkouts in parallel after chat loads, shows results as they arrive and refreshes cached rows when reopened. It includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
 - Chat messages move smoothly with the desktop sidebar as it opens and closes, wrapping once at the new width.

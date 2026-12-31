@@ -31,8 +31,8 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
               AND t.thread_id GLOB 'tot-p*:*'),t.payload_json->'modelSelection')
         AND coalesce(t.payload_json->>'worktreePath',p.workspace_root)=?4 AND p.deleted_at IS NULL
         AND t.runtime_mode=l.runtime_mode AND t.interaction_mode=l.interaction_mode
-        AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
-            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
+        AND m.role='user' AND m.payload_json->'attachments'=(SELECT json_group_array(json(photos.meta) ORDER BY photos.position) FROM tot_photos photos
+            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id)
         AND ((m.payload_json->>'createdBy'='user' AND m.payload_json->>'senderThreadId' IS NULL
               AND (m.context_ok OR EXISTS (
                 SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.project_id=t.project_id

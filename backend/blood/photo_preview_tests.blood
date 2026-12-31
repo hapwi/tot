@@ -1,0 +1,49 @@
+namespace tot
+
+test "project and worker pages show only their own photos in order" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+            ('a','p','Lead','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
+            ('i1','a','run',1,'user_message','completed','now','{"text":"unlinked","messageId":"typed"}'),
+            ('i2','a','run',2,'assistant_message','completed','now','{"text":"two photos","messageId":"reply"}'),
+            ('i3','a','run',3,'assistant_message','completed','now','{"text":"no photos","messageId":"plain"}'),
+            ('i4','a','run',4,'assistant_message','completed','now','{"text":"no message ID"}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('wait','a',9,'codex','codex',NULL,'queued','now',NULL,
+            '{"userMessageId":"queued"}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('queued','a','wait',NULL,'user',0,'now','now','{"text":"next"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_project_chat VALUES('source','hash','env','bot','p','a','queued','wait','now')",[])?
+        // Saved out of order. The other chat reuses a message ID and holds a
+        // damaged record. The last upload was never sent.
+        run_sql(tx,r#"INSERT INTO tot_photos VALUES
+            ('second','o',0,'{"id":"second","name":"2.png"}','x','a','reply',1),
+            ('first','o',0,'{"id":"first","name":"1.png"}','x','a','reply',0),
+            ('typed','o',0,'{"id":"typed"}','x','a','typed',0),
+            ('waiting','o',0,'{"id":"waiting"}','x','a','queued',0),
+            ('foreign','o',0,'{"id":"foreign"}','x','b','reply',0),
+            ('damaged','o',0,'{"id":','x','b','other',0),
+            ('unsent','o',0,'{"id":"unsent"}','x',NULL,NULL,NULL)"#,[])?
+        let photos = r#"SELECT json_group_array(json_array(value->>'position',(SELECT group_concat(p.value->>'$.url' ORDER BY p.key)
+            FROM json_each(i.value,'$.photos') p),json_type(i.value,'$.photos')) ORDER BY i.key) FROM json_each(?1,'$.items') i"#
+        let page = agent_message_page(tx,"a",true,"","")?
+        // A user message without a client source keeps its photo private here.
+        assert scalar(tx,photos,page,"")? ==
+            r#"[[0,null,null],[1,"/api/photo?id=first,/api/photo?id=second","array"],[2,null,null],[3,null,null],[4,"/api/photo?id=waiting","array"]]"#
+        let .Text(work) = worker_window(tx,"a",true,true,"","")?.body else { fail NotFound {} }
+        assert scalar(tx,photos,work,"")? ==
+            r#"[[0,"/api/photo?id=typed","array"],[1,"/api/photo?id=first,/api/photo?id=second","array"],[2,null,"array"],[3,null,"array"]]"#
+        for body in [page.clone(),work.clone()] {
+            assert !body.contains("foreign") && !body.contains("damaged") && !body.contains("unsent")
+        }
+        // Both readers match the saved view once the damaged record is gone.
+        run_sql(tx,"DELETE FROM tot_photos WHERE id='damaged'",[])?
+        let saved = scalar(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id='reply'","a","")?
+        for body in [page.clone(),work.clone()] { assert scalar(tx,"SELECT ?->'$.items[1].photos'",body,"")? == saved }
+    }
+}
