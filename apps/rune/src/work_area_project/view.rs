@@ -4,9 +4,9 @@
 
 use super::avatars::{PullAvatars, login_source, person_source};
 use super::models::{
-    self, Brief, Person, PullRequestAction, PullRequestDetail, PullRequestFilter, PullRequestSummary,
-    TimelineEntry, checks_status, checks_text, merge_blocked, merge_method_label, merge_rows,
-    note_label, relative_time, review_label, sorted_checks, split_path, stage_label, status_label,
+    self, Brief, Person, PullRequestAction, PullRequestDetail, PullRequestFile, PullRequestFilter,
+    PullRequestSummary, TimelineEntry, checks_status, checks_text, merge_blocked, merge_method_label,
+    merge_rows, note_label, relative_time, review_label, sorted_checks, split_path, stage_label, status_label,
 };
 use super::state::{PullRequestState, PullRequestTab};
 
@@ -14,6 +14,7 @@ use crate::{
     appearance::ThemeColors,
     work_area::{ProjectTab, WorkAreaState},
 };
+use std::rc::Rc;
 use rune::{Color, Cursor, El, Icon, Image, Key, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text, text_input};
 
 mod pull_file_diff;
@@ -1636,6 +1637,11 @@ fn file_path(path: &str, c: &ThemeColors) -> El {
         .child(txt(name, MONO, c.text).truncate_middle().min_w(0.))
 }
 
+/// Longest changed-file list built whole. Past this, only rows near the viewport are built.
+const EAGER_FILE_ROWS: usize = 100;
+/// Height of one changed-file row, so unbuilt rows take their exact space.
+const FILE_ROW_H: f32 = 34.;
+
 fn files<S: 'static>(
     tab_id: u64,
     pull: &PullRequestState,
@@ -1669,11 +1675,9 @@ fn files<S: 'static>(
     if pull.hide_viewed && count == total {
         return body.child(state_message("pull-all-viewed", "All listed files viewed", c.muted));
     }
-    let mut first = true;
-    let mut list = card(c).key("pull-files").clip_rounded(10.);
-    for (index, file) in pr.files.iter().enumerate() {
-        let viewed = pull.viewed.contains(&file.path);
-        if viewed && pull.hide_viewed { continue; }
+    let colors = *c;
+    let line = move |position: usize, index: usize, file: &PullRequestFile, viewed: bool| {
+        let c = &colors;
         let path = file.path.clone();
         let mut line = row()
             .key(format!("pull-file-{index}"))
@@ -1710,13 +1714,35 @@ fn files<S: 'static>(
             );
         }
         line = line.child(txt("›", LABEL, c.muted));
-        if !first {
+        if position > 0 {
             line = line.border_sides([1., 0., 0., 0.], c.edge_soft);
         }
-        first = false;
-        list = list.child(line);
+        line
+    };
+    let shown = pr.files.iter().enumerate()
+        .map(|(index, file)| (index, file, pull.viewed.contains(&file.path)))
+        .filter(|&(_, _, viewed)| !(viewed && pull.hide_viewed));
+    let list = card(c).key("pull-files").clip_rounded(10.);
+    if shown.clone().count() <= EAGER_FILE_ROWS {
+        return body.child(list.children(shown.enumerate()
+            .map(|(position, (index, file, viewed))| line(position, index, file, viewed))));
     }
-    body.child(list)
+    let shown: Rc<[_]> = shown.map(|(index, file, viewed)| (index, file.clone(), viewed)).collect();
+    let total = shown.len();
+    let keys = shown.clone();
+    let item = move |position: usize| {
+        let (index, file, viewed) = &shown[position];
+        col().w_full().role("listitem").position_in_set(position + 1, total)
+            .child(line(position, *index, file, *viewed))
+    };
+    // Rows outside the window aren't built, so each row reports its place and the total. The last
+    // row always is, so Shift+Tab from past the list starts there instead of skipping to the window.
+    let last = item(total - 1).key(format!("pull-file-row-{}", keys[total - 1].0));
+    let rows = col().w_full().growth(rune::GrowthSpec::default()).virtual_rows(total - 1, FILE_ROW_H,
+        move |_: &S, position| format!("pull-file-row-{}", keys[position].0).into(),
+        move |_: &S, position| item(position));
+    body.child(list.child(col().key("pull-files-rows").w_full().role("list").label("Changed files")
+        .child(rows).child(last)))
 }
 
 /// One changed file at a time, full height, like the project's Changes view.
