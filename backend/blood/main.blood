@@ -5,7 +5,7 @@ const WORK_LANES: u64 = 16
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, db: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move grok_executable: str, move pi_executable: str, move antigravity_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, uploads: std.sync.Shared<std.sync.Mutex<UploadStage>>, db: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move grok_executable: str, move pi_executable: str, move antigravity_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -40,6 +40,7 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
         b.add(.Post, "/api/projects/context", 26u32)?
         b.add(.Post, "/api/chat/interrupt", 37u32)?
         b.add(.Post, "/api/photos", 38u32)?
+        b.add(.Post, "/api/photos/part", 492u32)?
         b.add(.Post, "/api/attachments/upload/{token}", 491u32)?
         b.add(.Get, "/api/photo", 39u32)?
         b.add(.Post, "/api/photo/discard", 40u32)?
@@ -623,6 +624,10 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
                 })?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
+            if req.route_id() == 492 {
+                let result = upload_part(db,execution,req,uploads,endpoint,instance,now)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if req.route_id() == 33 || req.route_id() == 34 || req.route_id() == 201 || req.route_id() == 79 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
@@ -1054,6 +1059,8 @@ pub fn main() -> u8 {
                 let _ = SQLite.changes(db)
                 let inbox = std.sync.Shared.new_mutex(TerminalInbox { entries: [] })
                 defer std.sync.Shared.release_mutex(move inbox)
+                let uploads = std.sync.Shared.new_mutex(UploadStage { entries: [] })
+                defer std.sync.Shared.release_mutex(move uploads)
                 let changes = std.sync.Shared.new_mutex(HostChanges { recent: [] })
                 defer std.sync.Shared.release_mutex(move changes)
                 let slow_cfg = SlowConfig {
@@ -1111,22 +1118,22 @@ pub fn main() -> u8 {
                         provide { SQLite.Cached(stmt_cache) } {
                         provide { SQLite.Live(changes) } {
                             // Each slow lane opens its connection lazily on its first job.
-                            let slow0 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,slow_cfg.clone()) } }
+                            let slow0 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,uploads,slow_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move slow0)
-                            let slow1 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,slow_cfg.clone()) } }
+                            let slow1 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,uploads,slow_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move slow1)
-                            let slow2 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,slow_cfg.clone()) } }
+                            let slow2 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,uploads,slow_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move slow2)
-                            let slow3 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,slow_cfg.clone()) } }
+                            let slow3 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,uploads,slow_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move slow3)
-                            let viewer = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(viewers,replies,changes,inbox,viewer_cfg.clone()) } }
+                            let viewer = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(viewers,replies,changes,inbox,uploads,viewer_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move viewer)
                             defer viewers.close()
                             defer jobs.close()
                             // Host routes can launch parallel checkout scans, including on the
                             // listener. Use the same fixed environment as the HTTP workers.
-                            provide { std.sys.Env.Fixed(variables.clone()), Host(changes, inbox, db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
-                                serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider,provider_sessions)?
+                            provide { std.sys.Env.Fixed(variables.clone()), Host(changes, inbox, uploads, db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
+                                serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider,provider_sessions,uploads)?
                             }
                         }
                         }

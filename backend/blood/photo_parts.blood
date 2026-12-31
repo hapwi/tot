@@ -1,0 +1,138 @@
+namespace tot
+
+// A long upload arrives in parts so a dropped connection repeats one part, and
+// every request keeps the server's usual body deadline. Parts wait in memory:
+// a restart forgets them and the client starts that file again. The database
+// sees one write, after the last part.
+struct StagedUpload { key: str, owner: str, total: u64, expires: u64, data: std.bytes.Bytes, saved: str }
+struct UploadStage { entries: Vec<StagedUpload> }
+
+const STAGED_BYTES: u64 = 104857600
+const STAGED_UPLOADS: u64 = 16
+const STAGED_IDLE_NS: u64 = 300000000000
+
+// Returns whether any upload is still waiting to expire.
+fn sweep_uploads(stage: std.sync.Shared<std.sync.Mutex<UploadStage>>, now: u64) -> bool {
+    std.sync.Shared.with_mutex(stage,|mut held: UploadStage| -> bool {
+        let i = 0u64
+        while i<held.entries.len() {
+            if held.entries[i].expires<=now { let _ = try held.entries.remove(i) } else { i+=1 }
+        }
+        !held.entries.is_empty()
+    })
+}
+
+priv fn staged_index(held: UploadStage, key: str, owner: str) -> Option<u64> {
+    for i in 0u64..held.entries.len() {
+        if held.entries[i].key==key && held.entries[i].owner==owner { return .Some(i) }
+    }
+    .None
+}
+
+priv fn received(size: u64) -> http.Response { json_text_response(200,"{\"received\":$size}") }
+
+// Answers a part that does not finish its file. None means every byte is here.
+priv fn stage_part(mut held: UploadStage, key: str, owner: str, offset: u64, total: u64, bytes: [u8], now: u64) -> Option<http.Response> {
+    let at = staged_index(held,key,owner)
+    if at is .None {
+        if offset!=0 || bytes.len==0 { return .Some(received(0)) }
+        let reserved = total
+        for entry in held.entries { if entry.saved=="" { reserved+=entry.total } }
+        // A finished upload is only a remembered answer. The oldest makes room for a new file.
+        if held.entries.len()>=STAGED_UPLOADS {
+            for i in 0u64..held.entries.len() {
+                if held.entries[i].saved!="" { let _ = try held.entries.remove(i); break }
+            }
+        }
+        if reserved>STAGED_BYTES || held.entries.len()>=STAGED_UPLOADS {
+            return .Some(denied(429,"Other uploads are still in progress."))
+        }
+        held.entries.push(StagedUpload { key:key.clone(),owner:owner.clone(),total,expires:now+STAGED_IDLE_NS,
+            data:std.bytes.Bytes.with_capacity(total),saved:"" })
+        at = .Some(held.entries.len()-1)
+    }
+    let .Some(i) = at else { return .Some(received(0)) }
+    if held.entries[i].total!=total { return .Some(denied(409,"This upload changed. Attach the file again.")) }
+    held.entries[i].expires = now+STAGED_IDLE_NS
+    // The last answer was lost. Repeat it instead of storing the file twice.
+    if held.entries[i].saved!="" { return .Some(json_text_response(201,held.entries[i].saved.clone())) }
+    if held.entries[i].data.len()==offset { held.entries[i].data.push_bytes(bytes) }
+    let have = held.entries[i].data.len()
+    if have<total { .Some(received(have)) } else { .None }
+}
+
+priv fn upload_number(value: str) -> Option<u64> { let number: Option<u64> = try std.num.parse_u64(value); number }
+
+fn upload_part(db: u64, execution: u64, req: http.Request, stage: std.sync.Shared<std.sync.Mutex<UploadStage>>,
+    endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let owner = ""
+    let refused = transaction(db,false,|mut host: Tx| -> Option<http.Response> {
+        if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return .Some(rejected) }
+        owner = transaction(execution,false,|mut tx: Tx| -> str { photo_owner(host,tx,chat_device(host,req)?)? })?
+        .None
+    })?
+    if refused is .Some(rejected) { return rejected }
+    if owner=="" { return denied(409,"Reconnect to the original Tot Chat session.") }
+    let key = query_arg(req,"id","")
+    if (try std.Uuid.parse(key)) is .Err { return denied(400,"Invalid upload.") }
+    if query_arg(req,"discard","")=="1" {
+        // The client gave up without learning that its last part was stored.
+        let saved = std.sync.Shared.with_mutex(stage,|mut held: UploadStage| -> str {
+            if staged_index(held,key,owner) is .Some(i) { held.entries[i].saved.clone() } else { "" }
+        })
+        if saved!="" {
+            transaction(execution,true,|mut tx: Tx| {
+                run_sql(tx,"DELETE FROM tot_photos WHERE id=?->>'id' AND owner=? AND message_id IS NULL",[saved.clone(),owner.clone()])?
+            })?
+        }
+        std.sync.Shared.with_mutex(stage,|mut held: UploadStage| {
+            if staged_index(held,key,owner) is .Some(i) { let _ = try held.entries.remove(i) }
+        })
+        return received(0)
+    }
+    let .Some(offset) = upload_number(query_arg(req,"offset","")) else { return denied(400,"Invalid upload.") }
+    let .Some(total) = upload_number(query_arg(req,"total","")) else { return denied(400,"Invalid upload.") }
+    let name = ""
+    let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {
+        return denied(400,"Invalid file name.")
+    }
+    let bytes = req.body_bytes()
+    let mime = req.header("Content-Type") ?? "application/octet-stream"
+    if upload_refused(mime,total) is .Some(rejected) { return rejected }
+    if offset>total || bytes.len>total-offset { return denied(400,"Invalid upload.") }
+    if offset==0 && bytes.len>=12 && mime.starts_with("image/") && !image_type(bytes,mime) {
+        return denied(415,"Choose a PNG, JPEG, GIF or WebP image.")
+    }
+    let clock = std.sys.Clock.now()
+    let _ = sweep_uploads(stage,clock)
+    let partial = std.sync.Shared.with_mutex(stage,|mut held: UploadStage| -> Option<http.Response> {
+        stage_part(mut held,key,owner,offset,total,bytes,clock)
+    })
+    if partial is .Some(reply) { return reply }
+    let data = std.sync.Shared.with_mutex(stage,|mut held: UploadStage| -> std.bytes.Bytes {
+        let .Some(i) = staged_index(held,key,owner) else { return std.bytes.Bytes.new() }
+        std.mem.replace<std.bytes.Bytes>(mut held.entries[i].data,std.bytes.Bytes.new())
+    })
+    // Access can change while a file arrives. Check it again in the transaction that stores it.
+    let stored: Option<http.Response> = try transaction(db,true,|mut host: Tx| -> http.Response {
+        if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+        transaction(execution,true,|mut tx: Tx| -> http.Response {
+            if photo_owner(host,tx,chat_device(host,req)?)?!=owner { return denied(409,"Reconnect to the original Tot Chat session.") }
+            save_upload(tx,owner,name,mime,data.view_of())?
+        })?
+    })
+    std.sync.Shared.with_mutex(stage,|mut held: UploadStage| {
+        let .Some(i) = staged_index(held,key,owner) else { return }
+        if stored is .Some(reply) {
+            if reply.status==201 {
+                held.entries[i].saved = match reply.body { .Text(body) => body.clone(), .Bytes(body) => std.bytes.to_str(body) ?? "", _ => "" }
+            }
+            if held.entries[i].saved=="" { let _ = try held.entries.remove(i) }
+        } else {
+            // A busy database keeps the bytes, so the client repeats only the last request.
+            held.entries[i].data = move data
+        }
+    })
+    stored ?? denied(503,"Tot could not save this file. Retry.")
+}

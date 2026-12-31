@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     hash::Hash,
     path::PathBuf,
-    sync::{Arc, mpsc::{Receiver, TryRecvError, channel}},
+    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}},
 };
 
 /// T3's limit on attachments per message.
@@ -33,11 +33,11 @@ enum Source {
 }
 
 impl Source {
-    fn upload(self, host: &Host) -> Result<Attachment, String> {
+    fn upload(self, host: &Host, cancelled: &AtomicBool) -> Result<Attachment, String> {
         match self {
-            Self::File(path) => host.upload_attachment(&path),
-            Self::Bytes { name, mime, bytes } => host.upload_attachment_bytes(
-                &name, mime, bytes.to_vec(),
+            Self::File(path) => host.upload_attachment(&path, cancelled),
+            Self::Bytes { name, mime, bytes } => host.upload_until(
+                &name, mime, bytes.to_vec(), cancelled,
             ),
         }
     }
@@ -104,18 +104,23 @@ impl DraftAttachment {
 struct Lane {
     ids: Vec<String>,
     results: Receiver<(String, Result<Attachment, String>)>,
+    /// One flag per file, set when its draft is removed.
+    cancelled: Vec<Arc<AtomicBool>>,
 }
 
 fn upload_lane(files: Vec<(String, Source)>, host: &Host, wake: Option<&Waker>) -> Option<Lane> {
     let ids = files.iter().map(|(id, _)| id.clone()).collect();
+    let cancelled: Vec<_> = files.iter().map(|_| Arc::new(AtomicBool::new(false))).collect();
+    let flags = cancelled.clone();
     let (answer, results) = channel();
     let host = host.clone();
     let wake = wake.cloned();
     std::thread::Builder::new()
         .name("tot-upload".into())
         .spawn(move || {
-            for (id, source) in files {
-                let outcome = source.upload(&host);
+            for ((id, source), cancelled) in files.into_iter().zip(flags) {
+                if cancelled.load(Ordering::Relaxed) { continue; }
+                let outcome = source.upload(&host, &cancelled);
                 if answer.send((id, outcome)).is_err() {
                     return;
                 }
@@ -125,7 +130,7 @@ fn upload_lane(files: Vec<(String, Source)>, host: &Host, wake: Option<&Waker>) 
             }
         })
         .ok()?;
-    Some(Lane { ids, results })
+    Some(Lane { ids, results, cancelled })
 }
 
 /// Every conversation's draft attachments, independent of each other.
@@ -381,7 +386,12 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         if list.is_empty() {
             self.pages.remove(page);
         }
-        // An upload still running is released when it finishes (see `poll`).
+        for lane in &self.lanes {
+            if let Some(at) = lane.ids.iter().position(|item| item == id) {
+                lane.cancelled[at].store(true, Ordering::Relaxed);
+            }
+        }
+        // A running single request is released when it finishes (see `poll`).
         if let DraftStatus::Ready(attachment) = item.status {
             release(host, attachment.id);
         }
