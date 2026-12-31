@@ -48,16 +48,13 @@ fn serve_background_jobs(environment: str, _enabled: bool)
 }
 
 priv fn start_background_lane(environment: str, forge: bool, fixed: std.sys.EnvMap)
-    needs { SQLite, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     provide { std.sys.Env.Fixed(fixed.clone()) } { background_lane(environment,forge) }
 }
 
 priv fn background_lane(environment: str, forge: bool)
-    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
-    for _ in 0u64..6 {
-        if std.tasks.scope_cancelled() { return }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    std.tasks.sleep(std.time.millis(300)) ?? return
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
@@ -111,8 +108,7 @@ priv fn background_lane(environment: str, forge: bool)
             if push.jwt!="" { poll_push(host,tx,push,wall)? }
         } catch { _ => std.sys.Stdio.eprintln("Tot will retry notification maintenance.") }
         for _ in 0u64..20 {
-            if std.tasks.scope_cancelled() { return }
-            std.sys.Clock.sleep(std.time.millis(250))
+            std.tasks.sleep(std.time.millis(250)) ?? return
             // Use only the maintenance lane's idle time. Leave startup, push
             // delivery and reconnects alone, and back off after a slow page.
             if forge && std.sys.Clock.now()>=retention {

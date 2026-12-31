@@ -921,7 +921,7 @@ pub fn main() -> u8 {
                     clean = stopped
                     return 0u8
                 }
-                init_execution(db)?
+                init_execution(db,saved.is_some())?
                 initialize(db)?
                 try { transaction(db,true,|mut tx: Tx| -> () { recover_persona_mains(tx)? })? } catch {
                     DbError { code } => {
@@ -984,8 +984,18 @@ pub fn main() -> u8 {
                         environment = local.clone()
                     }
                 }
+                let stmt_cache = std.sync.Shared.new_mutex(StmtCache { pools: Map.new(), active: Map.new() })
+                defer {
+                    drain_stmt_cache(stmt_cache,0)
+                    std.sync.Shared.release_mutex(move stmt_cache)
+                }
                 if environment!="" {
-                    startup_reconcile(db,execution,environment,saved.is_some())?
+                    // Reuse the same prepared queries across historical usage
+                    // receipts, then release them before further schema setup.
+                    provide { SQLite.Cached(stmt_cache) } {
+                        startup_reconcile(db,execution,environment,saved.is_some())?
+                    }
+                    drain_stmt_cache(stmt_cache,0)
                 }
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
@@ -1044,11 +1054,6 @@ pub fn main() -> u8 {
                 defer std.sync.Shared.release_mutex(move inbox)
                 let changes = std.sync.Shared.new_mutex(HostChanges { recent: [] })
                 defer std.sync.Shared.release_mutex(move changes)
-                let stmt_cache = std.sync.Shared.new_mutex(StmtCache { pools: Map.new(), active: Map.new() })
-                defer {
-                    drain_stmt_cache(stmt_cache,0)
-                    std.sync.Shared.release_mutex(move stmt_cache)
-                }
                 let slow_cfg = SlowConfig {
                     usage_ready, port, is_viewer: false,
                     executable: executable.clone(), claude_executable: claude_executable.clone(),

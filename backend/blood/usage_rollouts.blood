@@ -148,7 +148,7 @@ priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs, Wor
     partial
 }
 
-priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock } fails { DbError } {
+priv fn usage_worker(root: str) needs { std.tasks.Tasks, SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock } fails { DbError } {
     let db = SQLite.open_runtime()
     if db==0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
@@ -164,11 +164,11 @@ priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, WorkspaceFiles, std.
             } else { sidebar_json(tx,false,false)? }
             run_sql(tx,"UPDATE tot_usage_report SET requested=0,snapshot=?,expires=unixepoch()+60",[snapshot])?
         }
-        std.sys.Clock.sleep(std.time.millis(200))
+        std.tasks.sleep(std.time.millis(200)) ?? return
     }
 }
 
-fn serve_usage(root: str) needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Stdio } {
+fn serve_usage(root: str) needs { std.tasks.Tasks, SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         try { usage_worker(root)? } catch { _ => {
             if std.tasks.scope_cancelled() { return }
@@ -178,7 +178,7 @@ fn serve_usage(root: str) needs { SQLite, std.sys.Fs, WorkspaceFiles, std.sys.Cl
                 let _ = SQLite.exec(db,"UPDATE tot_usage_report SET requested=0,expires=unixepoch()+5,snapshot=json_set(snapshot,'$.partial',json('true'))")
                 let _ = SQLite.close(db)
             }
-            std.sys.Clock.sleep(std.time.millis(1000))
+            std.tasks.sleep(std.time.millis(1000)) ?? return
         } }
     }
 }

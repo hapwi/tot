@@ -45,6 +45,9 @@ test "chat access changes are explicit and idle and survive execution replay" {
         apply_chat_model(host,tx)?
         assert chat_owner(host,tx)?!=""
         assert first(tx,"SELECT count(*) FROM orchestration_events WHERE event_type='thread.runtime-mode-updated'",[],"")?=="1"
+        // An explicit mode change rules out the older worker-only exception.
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='approval-required' WHERE thread_id=?",[thread.clone()])?
+        assert selected_owner(host,tx,true)?==""
         for store in [host.clone(),tx.clone()] {
             run_sql(store,"ROLLBACK TO older",[])?
             run_sql(store,"RELEASE older",[])?

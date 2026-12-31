@@ -11,7 +11,9 @@ fn native_idle(tx: Tx, instance: str, runs: str="[]") -> bool needs { SQLite } f
             AND ?1->>'activeRunId' IS NULL AND ?1->>'activeInputId' IS NULL)
             OR (?1->>'state'='running' AND ?1->>'activeRunId' IN (SELECT value FROM json_each(?2)))"#,[session,runs.clone()],"")? != "1" { return false }
     }
-    if first(tx,"SELECT 1 FROM settings WHERE key LIKE 'stop:%' AND value->>'completed'=0 LIMIT 1",[],"")? != "" { return false }
+    // Work stops use the literal "stop:" prefix. Seek directly to those
+    // keys for the idle probe and the check that commits shutdown.
+    if first(tx,"SELECT 1 FROM settings WHERE key>='stop:' AND key<'stop;' AND value->>'completed'=0 LIMIT 1",[],"")? != "" { return false }
     if first(tx,r#"SELECT 1 WHERE
         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
             WHERE run_id NOT IN (SELECT value FROM json_each(?1)) AND status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
