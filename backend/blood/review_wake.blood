@@ -124,6 +124,9 @@ priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: s
 // A terminal wake without a decision falls back to reporting once.
 fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(tx,r#"SELECT 1 FROM tot_worker_results INDEXED BY tot_worker_pending
+        WHERE chat_thread=? AND epoch=? AND message_id IS NULL LIMIT 1"#,
+        [attr(session,"threadId"),attr(session,"epoch")],"")?=="" { return "[]" }
     let rows = statement(tx,r#"SELECT q.task_id,r.run_id,b.thread_id,b.run_id,b.message_id,lead.provider_thread_id,
         p.workspace_root,d.thread_id,b.source_id,coalesce(w.run_id,''),coalesce(a.status,''),r.status
         FROM tot_worker_results u JOIN tot_review_tasks q USING(worker_run)

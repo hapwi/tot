@@ -54,4 +54,4 @@ Tot keeps your project history and conversations on your computer. You can switc
 
 ## License
 
-Tot’s code is [MIT licensed](LICENSE). Third-party code and assets retain their own terms, including the [portions adapted from T3 Code](vendor/t3/LICENSE), [Hapstack](vendor/hapstack/LICENSE) and [Linux media components](docs/linux-browser-media.md#distribution).
+Tot’s code is [MIT licensed](LICENSE). Third-party code and assets retain their own terms, including the [portions adapted from T3 Code](vendor/t3/LICENSE) and [Hapstack](vendor/hapstack/LICENSE).

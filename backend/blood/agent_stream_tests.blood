@@ -111,6 +111,51 @@ test "recent worker pages keep absolute positions across private and sparse tail
     }
 }
 
+test "tool summaries keep mixed events in order and stay inside their thread" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads
+            SELECT value,'p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex'
+            FROM json_each('["w","other"]')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            WITH RECURSIVE input(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM input WHERE n<799)
+            SELECT t.value||'-'||n,t.value,n/2,CASE n%8 WHEN 0 THEN 'assistant_message' WHEN 3 THEN 'file_change'
+                WHEN 5 THEN 'checkpoint' WHEN 6 THEN 'reasoning' ELSE 'command_execution' END,'completed','now',
+                CASE n%8 WHEN 0 THEN json_object('text','message '||n)
+                  WHEN 1 THEN json_object('input','git show '||t.value||n,'status','completed','exitCode',0)
+                  WHEN 2 THEN json_object('input','cat .env','status','completed','exitCode',2)
+                  WHEN 3 THEN json_object('fileName','src/'||t.value||n||'.rs')
+                  WHEN 4 THEN json_object('input','rg -n missing src','status','completed','exitCode',1,'output','')
+                  WHEN 7 THEN '{"status":"running"}' ELSE '{}' END
+            FROM input,json_each('["w","other"]') t"#,[])?
+        for before in ["","400","60"] {
+            let .Text(page) = worker_window(tx,"w",false,before=="",before,"")?.body else { fail NotFound {} }
+            assert !page.contains("other") && !page.contains(".env")
+            // Every tool row carries the summary of its own item, in thread order.
+            assert scalar(tx,r#"SELECT count(*) FROM json_each(?1,'$.items') e WHERE CASE substr(value->>'itemId',3)%8
+                WHEN 1 THEN value->>'title'='Git command' AND value->>'text'='Exit code 0'
+                  AND value->>'$.workerContext.preview'='git show w'||substr(value->>'itemId',3)
+                WHEN 2 THEN value->>'title'='Command' AND value->>'status'='failed' AND value->>'$.workerContext.inputHidden'=1
+                WHEN 3 THEN value->>'title'='File edit'
+                  AND value->>'$.workerContext.preview'='src/w'||substr(value->>'itemId',3)||'.rs'
+                WHEN 4 THEN value->>'$.workerContext.outcome'='no_matches'
+                WHEN 7 THEN value->>'title'='Command' AND value->>'status'='running'
+                ELSE value->>'$.workerContext.command' IS NULL END"#,page,"")? == "50"
+            assert scalar(tx,r#"SELECT count(*) FROM json_each(?1,'$.items') a JOIN json_each(?1,'$.items') b
+                ON b.key=a.key+1 WHERE b.value->>'position'>a.value->>'position'"#,page,"")? == "49"
+        }
+        // A listed item from another thread gets no summary.
+        let foreign = r#"{"items":[{"itemId":"other-1","type":"command_execution"},{"itemId":"w-1","type":"command_execution"}]}"#
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.items[0].title' IS NULL
+            AND ?1->>'$.items[1].title'='Git command'"#,tool_summaries(tx,"w",foreign)?,"")? == "1"
+    }
+}
+
 test "older worker pages load in very long threads and cross long private runs" {
     provide { std.sys.Host, SQLite.Blood } {
         let db = SQLite.open(":memory:")

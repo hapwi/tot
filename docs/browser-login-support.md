@@ -14,14 +14,10 @@ If a passkey, security key, or another method cannot run in Tot, choose **Open i
 
 | Work browser | Autofill | Passkeys and hardware keys |
 | --- | --- | --- |
-| Mac package, Chromium (default) | Compatible extensions can show suggestions inside a page. Unlock the extension separately. | A new tab you control can show Chromium’s phone, tablet or USB security key options. macOS may ask for Bluetooth access when you choose a nearby device. |
-| Linux, Chromium (default) | Compatible extensions can show suggestions inside a page. | Use another sign-in method or your default browser for passkeys. |
-| macOS, WKWebView | No general Apple Passwords or third-party vault integration in this build. | A macOS 27.3 fixture exposed the WebAuthn API. Arbitrary-site passkeys and security keys still require Apple's browser authorization for the Rune bundle. No entitled build or authenticator was tested. |
-| Linux, WebKitGTK | Save and fill one password per HTTPS origin in an embedded Work tab with an available desktop keyring. No import or vault integration. | A loopback fixture on WebKitGTK 2.54.3 returned no `PublicKeyCredential` or `navigator.credentials` in a secure context. Chromium exposed both APIs on the same fixture. No authenticator was connected or tested. |
+| Mac package, Chromium | Compatible extensions can show suggestions inside a page. Unlock the extension separately. | A new tab you control can show Chromium’s phone, tablet or USB security key options. macOS may ask for Bluetooth access when you choose a nearby device. |
+| Linux, Chromium | Compatible extensions can show suggestions inside a page. | Use another sign-in method or your default browser for passkeys. |
 
 The sign-in choices shown by a site are not capability detection. For example, a saved security-key label may refer to a password-manager credential or a physical key. Local fixtures verified standard one-time-code forms on macOS and Linux. They did not sign in to X or any other live service. Tot does not switch browsers automatically or transfer credentials.
-
-[Apple's WKWebView passkey guidance](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys) and [browser entitlement requirements](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential) describe different uses of AuthenticationServices. The [WebKitGTK WebAuthn issue](https://bugs.webkit.org/show_bug.cgi?id=205350) tracks support on Linux. [1Password's browser integration](https://support.1password.com/getting-started-browser/) relies on its extension. Tot does not provide a native bridge to the 1Password desktop app.
 
 ### Chrome Web Store extensions
 
@@ -35,26 +31,9 @@ For 1Password, click its pinned icon and sign in through the extension. In the M
 
 Tabs that have been under agent control refuse passkey requests even after you take control. To use a passkey on Mac, open the site in a new tab yourself and choose **Sign in privately**. If you cancel the native prompt, you can choose another method on the page.
 
-### Save and fill a password on Linux with WebKitGTK
-
-In an embedded Work tab, open the HTTPS sign-in page and choose **Sign in privately**. Enter your username and password, then choose **More browser controls → Save password from this form** before you submit. Saving replaces the previous password for the same origin. The form needs one visible password field and a recognized username or email field, with a same-origin POST. Iframes, split sign-in flows, and new-password forms are not supported.
-
-Next time, open that sign-in page privately and choose **Fill saved password**. Tot fills the fields without submitting. **Remove saved password** deletes the saved entry, but does not sign you out. An origin includes the scheme, hostname, and port. Subdomains and different ports do not share passwords.
-
-Tot uses the local Secret Service through `secret-tool`. If either is unavailable, Tot reports the failure and does not write a backup file. Only the page receiving a fill gets the saved password. Tot does not send it to the host or the agent, and the site cannot request a fill from Tot. Native Wayland does not support the embedded view this feature needs. Tot does not open a second window or switch browsers to fill a password.
-
-To rerun the Linux form fixture, build the Rune library tests with `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib --no-run`. Pass the test binary path printed by Cargo to `test/fixtures/rune-password-autofill.sh`. The fixture uses headless Sway, an ephemeral WebKit view, and a separate Secret Service session. It does not use the installed Tot profile.
-
-### Passkeys and security keys in WebKit compatibility builds
-
-- **macOS.** Keep WKWebView and let WebKit handle WebAuthn. Once Apple's managed browser entitlement is approved, sign a development build with a matching profile. Use Apple's browser access manager to request and check user authorization. In the existing Work tab, verify an isolated relying party against platform passkeys and a USB security key, including registration, sign-in, and cancellation. Test password-provider support separately. Tot's old Electron bridge is not necessary for WKWebView and does not establish Rune support. [Apple browser passkey guide](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers), [browser credential entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential), [native password credential scope](https://developer.apple.com/documentation/authenticationservices/credentialdatamanager/save%28password%3Afor%3Atitle%3A%29).
-- **Linux.** Retest WebKitGTK when its [WebAuthn tracking issue](https://bugs.webkit.org/show_bug.cgi?id=205350) delivers support. For an earlier route on native Wayland, prototype a Qt WebEngine view rendered into the existing Rune panel. Qt exposes browser-process account selection, PIN, and cancellation through `webAuthUxRequested`. Test whether its offscreen Qt Quick renderer can host the WebEngine view with usable input and no separate window. [Qt WebAuth UX API](https://doc.qt.io/qt-6/qwebenginewebauthuxrequest.html), [Qt offscreen rendering](https://doc.qt.io/qt-6/qquickrendercontrol.html).
-- **Linux prototype checks.** Keep a Tot-only profile. Test local registration and assertion with a virtual authenticator first, then a spare USB security key and any supported platform provider. Verify PIN and account prompts stay in the Work area and cancel on navigation or tab close. Native Wayland, virtual authenticators, physical keys, and vault integrations are separate acceptance checks.
-- **Do not emulate WebAuthn in page JavaScript.** A USB transport library does not provide browser origin, relying party, frame, or user-presence checks. Tot needs a browser implementation that can enforce those rules. The legacy Electron desktop has a different app shell and profile. Opening it or a system browser does not satisfy the Work area requirement.
-
 ## Earlier Electron desktop
 
-The remaining sections describe the Electron desktop only. Its Chromium profile, cookie importer, password store, protected Linux storage and gated Mac passkey bridge do not apply to Rune's WebKit profile. The read-only T3 Code reference at `232530d303` implements cookie import, protected Linux storage and gated Mac passkeys against Electron's session, WebContents and Chromium encryption APIs. Rune's native privacy boundary follows the same opt-in and local-session principles without porting those engine-specific APIs.
+The remaining sections describe the Electron desktop only. Its Chromium profile, cookie importer, password store, protected Linux storage and gated Mac passkey bridge do not apply to Rune's Chromium profile. The read-only T3 Code reference at `232530d303` implements cookie import, protected Linux storage and gated Mac passkeys against Electron's session, WebContents and Chromium encryption APIs. Rune's native privacy boundary follows the same opt-in and local-session principles without porting those engine-specific APIs.
 
 ### Reuse browser logins on this device
 

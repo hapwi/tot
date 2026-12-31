@@ -283,7 +283,10 @@ impl DesktopClient {
         if !self.scopes.can_write_settings {
             return Err("Changing host settings requires settings:write access.".into());
         }
-        let _: Value = self.post_json("/api/preferences", patch)?;
+        let response: Value = self.post_json("/api/preferences", patch)?;
+        if patch.clean_old_tool_calls_now == Some(true) && response["queued"] != true {
+            return Err("Update the host to run history cleanup.".into());
+        }
         Ok(())
     }
 

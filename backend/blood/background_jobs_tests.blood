@@ -62,11 +62,12 @@ test "push outbox deduplicates, retries throttling, and quarantines ambiguous de
         init_execution(db)?
         init_reviews(db)?
         let h = Tx { db }
+        let seen = ""
         init_background_jobs(db)?
         save_setting(h,"pairing:instanceId",r#""instance""#)?
         save_setting(h,"pairing:devices",r#"[{"instanceId":"instance","deviceId":"d","scopes":["read"]}]"#)?
         run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
-        collect_push(h,h,100)?
+        collect_push(h,h,mut seen,100)?
         let event = std.json.decode<std.json.Value>(r#"{"id":"event","kind":"reply","threadId":"t","environmentId":"e"}"#)?
         queue_push(h,event,100)?
         queue_push(h,event,100)?
@@ -228,6 +229,7 @@ test "background jobs gate local maintenance and collect only pending mandatory 
         let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let h = Tx { db }
+        let seen = ""
         initialize(db)?
         init_execution(db)?
         init_reviews(db)?
@@ -248,7 +250,7 @@ test "background jobs gate local maintenance and collect only pending mandatory 
         run_sql(h,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
             VALUES('q','env','worker','run','id','hash','[]','title','now','pending'),
             ('other','other','worker','run','id','hash','[]','title','now','pending')"#,[])?
-        collect_push(h,h,100)?
+        collect_push(h,h,mut seen,100)?
         assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="1"
         assert first(h,"SELECT payload->>'$.tot.requestKey' FROM native_push_deliveries",[],"")?=="q"
     }
@@ -261,6 +263,7 @@ test "native push starts at upgrade and checkpoints reply delivery with the outb
         initialize(db)?
         init_execution(db)?
         let h = Tx { db }
+        let seen = ""
         pending_owner_fixture(h)?
         let now = "2026-01-01T00:00:00.000Z"
         let cmd = std.json.decode<std.json.Value>(r#"{"threadId":"tot-chat:s"}"#)?
@@ -270,31 +273,106 @@ test "native push starts at upgrade and checkpoints reply delivery with the outb
         let old = emit_thread(h,cmd,"message.updated",answer,"codex","",now)?
         init_push(h,"null")?
         run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
-        collect_push(h,h,100)?
+        collect_push(h,h,mut seen,100)?
         assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="0"
         assert setting(h,"native-push-through","")?=="$old"
 
         run_sql(h,"INSERT INTO tot_chat_delivery VALUES('next','tot-chat:s','r2','hash','')",[])?
         let new_run = first(h,"SELECT json_set(?,'$.id','r2','$.ordinal',2)",[done],"")?
         let completed = emit_thread(h,cmd,"run.created",new_run,"codex","",now)?
-        collect_push(h,h,100)?
+        collect_push(h,h,mut seen,100)?
         assert setting(h,"native-push-through","")?=="$completed"
         assert first(h,"SELECT count(*) FROM push_events",[],"")?=="0"
         let final_reply = first(h,"SELECT json_set(?,'$.id','reply','$.runId','r2')",[answer],"")?
         let _ = emit_thread(h,cmd,"message.updated",final_reply,"codex","",now)?
         let last = emit_thread(h,cmd,"message.updated",final_reply,"codex","",now)?
         run_sql(h,"CREATE TRIGGER reject_push BEFORE INSERT ON native_push_deliveries BEGIN SELECT RAISE(ABORT,'blocked'); END",[])?
-        let blocked: Option<()> = try collect_push(h,h,100)
+        let blocked: Option<()> = try collect_push(h,h,mut seen,100)
         assert blocked.is_none()
         assert setting(h,"native-push-through","")?=="$completed"
         assert first(h,"SELECT count(*) FROM push_events",[],"")?=="0"
         run_sql(h,"DROP TRIGGER reject_push",[])?
         init_push(h,"null")?
-        collect_push(h,h,101)?
+        collect_push(h,h,mut seen,101)?
         assert setting(h,"native-push-through","")?=="$last"
         assert first(h,"SELECT payload->>'$.tot.runId' FROM native_push_deliveries WHERE payload->>'$.tot.kind'='reply'",[],"")?=="r2"
         let _ = emit_thread(h,cmd,"run.updated",new_run,"codex","",now)?
-        collect_push(h,h,102)?
+        collect_push(h,h,mut seen,102)?
         assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="1"
+    }
+}
+
+priv fn save_test_run(db: Tx, id: str, status: str, at: str) needs { SQLite } fails { DbError } {
+    run_sql(db,r#"INSERT INTO tot_routine_runs VALUES(?1,'r','now',
+        json_set(json_object('id',?1,'status',?2),'$.finishedAt',CAST(nullif(?3,'') AS INTEGER)))"#,[id.clone(),status.clone(),at.clone()])?
+}
+priv fn sent_alerts(db: Tx) -> str needs { SQLite } fails { DbError } {
+    first(db,r#"SELECT coalesce(group_concat(event_id||'>'||device_id),'')
+        FROM (SELECT event_id,device_id FROM native_push_deliveries ORDER BY rowid)"#,[],"")?
+}
+
+test "routine alerts survive skipped scans, late finishes, failed inserts and a restart" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-routine-push", |dir: str| -> () {
+            let db = SQLite.open("$dir/tot.db")
+            let other = SQLite.open("$dir/tot.db")
+            assert db!=0 && other!=0
+            defer { let _ = SQLite.close(other); let _ = SQLite.close(db) }
+            init_execution(db)?
+            initialize(db)?
+            let h = Tx { db }
+            let writer = Tx { db: other }
+            init_push(h,"null")?
+            let seen = ""
+            save_test_run(writer,"early","succeeded","99")?
+            collect_push(h,h,mut seen,100)?
+            assert seen==""
+            run_sql(writer,"INSERT INTO native_push_subscriptions VALUES('a','token',100,0),('b','token',300,0)",[])?
+            save_test_run(writer,"cancelled","cancelled","150")?
+            save_test_run(writer,"open","running","")?
+            collect_push(h,h,mut seen,400)?
+            let idle = seen.clone()
+            assert idle!="" && sent_alerts(h)?==""
+            collect_push(h,h,mut seen,400)?
+            assert seen==idle
+
+            // A later row can finish first. Each device keeps its own boundary.
+            save_test_run(writer,"late","failed","300")?
+            collect_push(h,h,mut seen,400)?
+            assert sent_alerts(h)?=="routine:late>a,routine:late>b"
+            run_sql(writer,"UPDATE tot_routine_runs SET value=json_set(value,'$.status','succeeded','$.finishedAt',100) WHERE id='open'",[])?
+            collect_push(h,h,mut seen,400)?
+            let done = "routine:late>a,routine:late>b,routine:open>a"
+            assert sent_alerts(h)?==done
+            collect_push(h,h,mut seen,400)?
+            collect_push(h,h,mut seen,400)?
+            assert sent_alerts(h)?==done
+
+            // A locked database fails before any write. The alert must wait, not vanish.
+            save_test_run(writer,"locked","succeeded","200")?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=1"))?
+            check_db(SQLite.exec(other,"BEGIN IMMEDIATE"))?
+            let busy: Option<()> = try collect_push(h,h,mut seen,400)
+            assert busy.is_none()
+            check_db(SQLite.exec(other,"COMMIT"))?
+            collect_push(h,h,mut seen,400)?
+            done = "$done,routine:locked>a"
+            assert sent_alerts(h)?==done
+
+            // A write on this connection also ends the quiet period.
+            run_sql(h,"INSERT INTO tot_routine_runs SELECT 'own','r','now',json_set(value,'$.id','own') FROM tot_routine_runs WHERE id='open'",[])?
+            run_sql(h,"CREATE TRIGGER reject_push BEFORE INSERT ON native_push_deliveries BEGIN SELECT RAISE(ABORT,'blocked'); END",[])?
+            for _ in 0u64..2 {
+                let blocked: Option<()> = try collect_push(h,h,mut seen,400)
+                assert blocked.is_none()
+            }
+            run_sql(h,"DROP TRIGGER reject_push",[])?
+            collect_push(h,h,mut seen,400)?
+            done = "$done,routine:own>a"
+            assert sent_alerts(h)?==done
+            let restarted = ""
+            collect_push(h,h,mut restarted,500)?
+            assert sent_alerts(h)?==done && restarted!=""
+        })?
     }
 }

@@ -2,9 +2,17 @@
 
 ## Unreleased
 
+- Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
+- Tot does less background work while idle and no longer stalls updates while checking a finished project report. After a verified shutdown, it reuses database checks, skips completed migrations and catches up on changed turns. Crashes and unexpected database changes still trigger a full check.
+- Desktop updates can reuse more of the previous download, take faster recovery snapshots on supported filesystems, and reconnect sooner. On Linux, Tot can keep the updated host running while the desktop reopens.
+- Messages and queued follow-ups start faster on hosts with many saved attachments. A damaged attachment in another conversation no longer stops a message from starting.
+- In Blood mode, a bead rolls over the top of the Tot chat button and a thin wet edge lingers around the sides after the sidebar drips dry.
+- The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
+- The project sidebar refreshes much faster in large workspaces after you stash a prompt, edit your custom style or refresh pull requests.
+- Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
-- Older activity in very long project worker threads loads instead of failing with database error 18, and opens faster in long threads.
+- iPhone Settings loads personas with much less data when your projects have many finished workers, so Personas opens sooner on slow connections.
 - Project chats show a centered “Message from Tot” marker without repeating your message. Tot can finish the current turn and report back when the project replies.
 - A temporary database lock no longer stops chat. After a restart, Tot can receive a finished project report even if the original chat turn failed.
 - Fixed follow-up messages failing with database error 18 during active turns in long conversations.
@@ -12,13 +20,17 @@
 - The name pill in desktop chat now sits slightly behind the orb.
 - Fixed project updates failing to reach the project bot on hosts with long settings histories or a saved default Codex tier that the selected model no longer lists.
 - Fixed a desktop update failure that could roll back the update while restoring persona chats on hosts with a large settings history.
+- The project list opens much faster on upgraded hosts with hundreds of projects and saved message activity.
 - Tot starts faster, uses less memory on startup, and loads long chat history, persona catalogs, and host identity much more quickly. Desktop orb and Blood mode animations also render with less CPU work.
+- Project chats and worker conversations open faster when your account has many photos in other chats.
 - Browse personas beside your conversation on desktop, with recent messages, timestamps and unread indicators.
 - Project bots, workers and personas can ask a project lead or persona for advice or a draft. Select a bot’s name to open its conversation. In persona chats, incoming requests appear on the right and the persona’s replies on the left.
 - Removed the Chats section and group messaging on desktop and iPhone. Tot chat, personas and project conversations remain available.
 - Restore unavailable main persona chats after upgrading Tot. Personas stay independent of projects and reuse their main conversation for direct messages, slash commands and routines.
+- Tot chat stays quick during a reply, even when your account has many photos and files in other chats.
 - Choose a linked Git worktree from the branch picker, or open its local edits directly from Project changes. Clean worktrees stay out of the changes menu.
 - Project changes scans checkouts in parallel after chat loads, shows results as they arrive and refreshes cached rows when reopened. It includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
+- The desktop sidebar applies project updates with less work when you have many finished workers.
 - Chat messages move smoothly with the desktop sidebar as it opens and closes, wrapping once at the new width.
 
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
@@ -34,6 +46,7 @@
 - Recognize sites by their icons, drag Work tabs into order, middle-click to close, and switch with Ctrl+1 through Ctrl+9 (⌘ on Mac). Use mouse back and forward buttons, pinch to zoom, and reopen searches even after closing the last tab.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
+- In flight refreshes faster in long conversations with few project tasks.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
 - Edit and resend a copy of your instructions on desktop or iPhone without losing a draft.
 - Removed the code checkpoint picker from project and worker conversations on desktop and iPhone. You can ask Tot to review or undo changes in chat.
@@ -58,11 +71,13 @@
 - Authorized workers can file, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs on the current revision.
 - Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
+- Activity in long project worker threads opens much faster. The newest activity now loads in very long threads where it could fail with database error 18.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.
 - Review keeps same-named projects separate, opens the first pull request directly and fetches current results when you refresh. Narrow worker views lead with the current activity.
 - Disconnecting an iPhone or losing access clears that host’s conversation and worker history, including delayed saves. A revoked connection keeps its unsent draft for re-pairing.
 - Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
+- iPhone alerts keep working on hosts with very long routine histories, and Tot no longer rechecks every finished routine run every few seconds when nothing has changed.
 - Correcting a host clock backward no longer strands accepted work. Delayed retries keep their wait, and active work keeps its original owner.
 - Reopen a closed Work area tab from the launcher or with Ctrl+Shift+T (⇧⌘T on Mac). Project files reopen from their original checkout. The project picker reuses unchanged lists and loads visible rows as you scroll. Home and End jump across long lists.
 - Tool timeouts now cover input, output and exit. Commands that stop reading or close their output early no longer hold up project checks past their deadline.
@@ -87,6 +102,7 @@
 - When Codex starts a follow-up mid-answer, Tot keeps the unfinished text marked as interrupted and keeps late fragments out of the next reply.
 - Tot keeps listening for Claude’s answer after an empty background notification. Aborted replies, overloads and failed requests no longer count as successful work.
 - The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
+- Older activity in very long project worker threads loads instead of failing with database error 18, and opens faster in long threads.
 - Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
 - Large libraries open faster and stay responsive while Tot starts a reply, refreshes activity, or checks whether it can restart. Existing questions and worker results are preserved.
 
@@ -368,8 +384,10 @@
 - Eligible project routines can read several exact pull request snapshots in one tool call. Retries for cancelled GitHub deliveries report the cancelled run, and a failed CI event can be retried if its routine was not saved.
 
 - Recurring time-based Main Tot routines can continue from a verified previous result finished within 15 minutes when their saved configuration and provider context haven’t changed.
+- Tot uses much less CPU in the background on hosts with a long routine history. Checking for due routines no longer slows down as past runs add up.
 
 - Routines in desktop Settings show the trigger, next eligibility, last outcome, and whether a run continued. The status list no longer downloads full run histories. Eligible GitHub and webhook routines offer setup with explicit key replacement confirmation.
+- Routines load quickly on iPhone even with a long run history, and hold up other requests to Tot far less.
 
 - GitHub pull request links in chat show verified open, draft, closed, and merged states. Failed checks are called out separately, and multiple merge receipts keep the PR numbers visible.
 

@@ -16,7 +16,6 @@ import {
   open,
   readFile,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,47 +26,6 @@ export const APP_RUN_SCRIPT = [
   "#!/bin/sh",
   "set -eu",
   'APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"',
-  'media="$APPDIR/browser-media"',
-  'if [ "${1:-}" = --check-browser-media ]; then',
-  '  if [ "$#" -ne 1 ]; then',
-  '    printf "%s\n" "Usage: Tot.AppImage --check-browser-media" >&2',
-  '    exit 2',
-  '  fi',
-  '  if [ ! -x "$media/probe" ] && ! command -v gst-inspect-1.0 >/dev/null 2>&1; then',
-  '    printf "%s\n" "Cannot check browser media: gst-inspect-1.0 is unavailable." >&2',
-  '    exit 2',
-  '  fi',
-  '  probe=$(mktemp -d "${TMPDIR:-/tmp}/tot-media-check.XXXXXX")',
-  '  trap \'rm -rf -- "$probe"\' EXIT',
-  '  export GST_REGISTRY="$probe/registry.bin"',
-  'fi',
-  'if [ -x "$media/probe" ]; then',
-  '  fallback=$("$media/probe" --fallback "$media") || fallback=',
-  '  if [ -n "$fallback" ]; then',
-  '    extra=${GST_PLUGIN_PATH_1_0-${GST_PLUGIN_PATH-}}',
-  '    export GST_PLUGIN_PATH_1_0="${extra:+$extra:}$fallback"',
-  '    if [ -z "${GST_REGISTRY:-}" ]; then',
-  '      registry="${XDG_CACHE_HOME:-$HOME/.cache}/tot-desktop/gstreamer-1.0"',
-  '      if mkdir -p "$registry"; then export GST_REGISTRY="$registry/registry-x86_64.bin"; fi',
-  '    fi',
-  '  fi',
-  'fi',
-  'if [ "${1:-}" = --check-browser-media ]; then',
-  '  if [ -x "$media/probe" ]; then "$media/probe"; exit; fi',
-  '  missing=0',
-  '  for element in qtdemux avdec_h264 avdec_aac autoaudiosink; do',
-  '    if ! gst-inspect-1.0 --exists "$element"; then',
-  '      printf "Missing GStreamer element: %s\n" "$element"',
-  '      missing=1',
-  '    fi',
-  '  done',
-  '  if [ "$missing" -ne 0 ]; then',
-  '    printf "%s\n" "For these media elements, see gst-plugins-good and gst-libav on Arch, or gstreamer1.0-plugins-good and gstreamer1.0-libav on Debian/Ubuntu."',
-  '    exit 1',
-  '  fi',
-  '  printf "%s\n" "Found the reference GStreamer elements for H.264/AAC MP4. This is not a playback test."',
-  '  exit 0',
-  'fi',
   'exec "$APPDIR/tot" "$@"',
   "",
 ].join("\n");
@@ -91,43 +49,16 @@ export async function packNativeAppImage({
   output,
   version,
   tools,
-  mediaDir,
 }: {
   appDir: string;
   output: string;
   version: string;
-  mediaDir?: string;
   tools?: { runtime: string; mksquashfs: string };
 }) {
   const { runtime, mksquashfs } = tools ?? (await getAppImageTools("0.0.0", Arch.x64));
   const stageDir = await mkdtemp(join(tmpdir(), "tot-appimage-stage-"));
   try {
     await cp(appDir, stageDir, { recursive: true, verbatimSymlinks: true });
-    if (mediaDir !== undefined) {
-      const required = [
-        "probe",
-        "NOTICE.txt",
-        "FFmpeg-LGPL-2.1.txt",
-        "GStreamer-good-copyright.txt",
-        "GStreamer-libav-LGPL-2.1.txt",
-        "source/linux-browser-media.sh",
-        "source/linux-browser-media-probe.c",
-        "mp4/libgstisomp4.so",
-        "mp4/libgstaudioparsers.so",
-        "decoders/libgstlibav.so",
-        "output/libgstautodetect.so",
-        "output/libgstpulseaudio.so",
-      ];
-      for (const name of required) {
-        const file = await stat(join(mediaDir, name)).catch(() => null);
-        if (!file?.isFile() || (name === "probe" && !(file.mode & 0o111)))
-          throw new Error(`Incomplete Linux browser media payload: ${name}`);
-      }
-      await cp(mediaDir, join(stageDir, "browser-media"), {
-        recursive: true,
-        verbatimSymlinks: true,
-      });
-    }
     await writeFile(join(stageDir, "AppRun"), APP_RUN_SCRIPT, { mode: 0o755 });
     await chmod(join(stageDir, "AppRun"), 0o755);
     await writeFile(join(stageDir, `${LINUX_DESKTOP_ID}.desktop`), linuxDesktopEntry(version), {
@@ -176,12 +107,10 @@ export async function buildLinuxReleaseAppImage({
   outputDir,
   artifactPath,
   tools,
-  mediaDir,
 }: {
   root?: string;
   outputDir?: string;
   artifactPath?: string;
-  mediaDir?: string;
   tools?: { runtime: string; mksquashfs: string };
 } = {}) {
   const metadataPath = artifactPath ?? join(root, "out/desktop-artifact-linux-x64.json");
@@ -203,7 +132,6 @@ export async function buildLinuxReleaseAppImage({
     output: appImage,
     version: artifact.version,
     tools,
-    mediaDir,
   });
 
   const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -242,6 +170,5 @@ export async function buildLinuxReleaseAppImage({
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const mediaDir = process.env.TOT_LINUX_BROWSER_MEDIA_DIR;
-  console.log(JSON.stringify(await buildLinuxReleaseAppImage({ mediaDir })));
+  console.log(JSON.stringify(await buildLinuxReleaseAppImage()));
 }

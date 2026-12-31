@@ -2559,8 +2559,11 @@ impl DesktopSurfacesState {
                     self.fleet.host_read_error = None;
                 }
                 Err(e) => {
-                    if disconnected(&e) {
-                        self.fleet.disconnected_since.get_or_insert(now);
+                    if disconnected(&e) && self.fleet.disconnected_since.is_none() {
+                        self.fleet.disconnected_since = Some(now);
+                        // A restart can race an idle status read. Don't inherit
+                        // its 30-second deadline while waiting for the host.
+                        self.fleet.next = self.fleet.next.min(now + ACTIVE_POLL_SECS);
                     }
                     self.apply_host_error_to_run(&e, now_ms);
                     self.fleet.host_read_error = Some(e);
@@ -2803,6 +2806,7 @@ impl DesktopSurfacesState {
             }
             self.fleet.next = now
                 + if host_updating || peers_updating || run_wants_peers || preparing_host || preparing_peers
+                    || self.fleet.disconnected_since.is_some_and(|since| now - since < 90.)
                     || self.preparation_request_pending()
                 {
                     ACTIVE_POLL_SECS

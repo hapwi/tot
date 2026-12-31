@@ -28,6 +28,18 @@ fn view_version(tx: Tx) -> Option<ViewVersion> needs { SQLite } {
     .Some(ViewVersion { gaps, changes: counts.views })
 }
 
+// The sidebar reads fewer tables than other derived views. Its count skips
+// writes it never reads. Pins have their own count, so a change to nothing else
+// can reuse the finished workers. A gap still changes the version.
+@derive(Copy, Eq)
+struct SidebarVersion { rows: ViewVersion, pins: u64 }
+
+fn sidebar_version(tx: Tx) -> Option<SidebarVersion> needs { SQLite } {
+    let .Some(counts)=SQLite.changes(tx.db) else { return .None }
+    let .Some(gaps)=counts.revision else { return .None }
+    .Some(SidebarVersion { rows: ViewVersion { gaps, changes: counts.sidebar }, pins: counts.pins })
+}
+
 // The reader can pin a snapshot just before a burst of newer commits.
 // Return the counts for that snapshot without moving the writer back.
 priv fn remember(mut shared: HostChanges, token: bsqlite.Published) {
@@ -52,6 +64,8 @@ priv fn publish_changes(state: std.sync.Shared<std.sync.Mutex<HostChanges>>, db:
             shared.counts.terminals+=write.counts.terminals
             shared.counts.updates+=write.counts.updates
             shared.counts.views+=write.counts.views
+            shared.counts.sidebar+=write.counts.sidebar
+            shared.counts.pins+=write.counts.pins
         } else { shared.gaps+=1 }
         remember(mut shared,write.after)
     })

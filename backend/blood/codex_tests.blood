@@ -266,6 +266,10 @@ test "update continues a running turn once on its original native session" {
         assert runs != "[]"
         assert !native_idle(tx,"instance")?
         assert native_idle(tx,"instance",runs)?
+        save_setting(tx,"stop:work:pending",r#"{"completed":false}"#)?
+        assert !native_idle(tx,"instance",runs)?
+        save_setting(tx,"stop:work:pending",r#"{"completed":true}"#)?
+        assert native_idle(tx,"instance",runs)?
         run_sql(tx,"INSERT INTO tot_terminal_leases VALUES('term','gen')",[])?
         assert !native_idle(tx,"instance",runs)?
         run_sql(tx,"DELETE FROM tot_terminal_leases",[])?

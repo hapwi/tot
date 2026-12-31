@@ -24,7 +24,7 @@ migrates or deletes the previous publisher's profile.
 Linux and unpackaged Cargo builds fetch the engine pinned in
 `vendor/browser-pane/src/release.json` on first use. This requires network
 access. These binaries do not include the Mac package adaptations. Tot Dev
-uses a separate data root. For a WebKit build use `--no-default-features`.
+uses a separate data root. Building with `--no-default-features` disables the embedded browser.
 
 ## Desktop integration checks
 

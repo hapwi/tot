@@ -6,7 +6,7 @@ priv fn alpha_sum(pixels: [u8], width: u64, first: u64, end: u64) -> u64 {
     total
 }
 
-test "seep starts behind the button, reaches the rows, dries and stays gone" {
+test "seep starts behind the button, reaches the rows, leaves only a wet seam" {
     let f = Frame { layer:1,width:272,height:187,scale:1.0,time:0.0,
         spin:0.0,swirl:0.0,rise:0.0,floor:530.0,icon:29.0,personas:31.0,projects:64.0 }
     let depth = Vec.filled<f32>(274*189,0.0)
@@ -32,7 +32,8 @@ test "seep starts behind the button, reaches the rows, dries and stays gone" {
     assert drying>0 && drying<wet
     for t in [24.0f32,36.0,240.0] {
         f.time=t
-        assert render(f,mut depth,mut pixels)==3
+        assert render(f,mut depth,mut pixels)==1
+        assert alpha_sum(pixels,272,14,20)>0 && alpha_sum(pixels,272,21,187)==0
     }
 }
 

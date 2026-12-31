@@ -23,14 +23,14 @@ fn host_targets(group: str) -> Vec<str> fails { Failure } {
     }
     if group=="harness" || all {
         for name in ["eval","relay","tool_loop","worker_handoff","thread_wait","wait_batch","review_progress","pull_watch","private_requests","worker_permissions","worker_access","worker_checkout",
-            "background_work","worker_results_coordination","background_jobs","background_runtime","task_activity","conversation_socket",
+            "background_work","worker_results_coordination","background_jobs","history_retention","background_runtime","task_activity","conversation_socket",
             "conversation_loopback","codex_usage","project_review","project_review_gate",
             "project_review_accept","review_integration","preview_pages_integration","github_integration",
             "forge","forge_followup","forge_integration","tool_process","tool_schema",
             "workspace_controls","workspace_git","agent_attachments","workspace_html",
             "desktop_browser","device_session","workbench_simulator","mcp_settings",
-            "provider_host","provider_handoff","codex","skills_integration","skills_tool","chat_access",
-            "ordered_work","ordered_delivery","in_flight","bench_files","terminal_loopback","project_terminal_loopback",
+            "provider_host","provider_handoff","codex","turn_photos","skills_integration","skills_tool","chat_access",
+            "ordered_work","ordered_delivery","routine_runs","in_flight","bench_files","terminal_loopback","project_terminal_loopback",
             "agent_stream","runtime_mode","context_usage","state_cache","main_tool_request"] {
             let file = "${name}_tests.blood"
             if !tests.contains(file) { tests.push(file.clone()) }

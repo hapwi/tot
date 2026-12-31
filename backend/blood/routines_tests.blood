@@ -1,0 +1,33 @@
+namespace tot
+
+test "routine history keeps the newest twenty runs and the saved order of ties" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let h = Tx { db: SQLite.open(":memory:") }
+        defer { let _ = SQLite.close(h.db) }
+        initialize(h.db)?
+        init_execution(h.db)?
+        for r in [("busy",""),("quiet",""),("empty",""),("gone","2026-01-01")] {
+            run_sql(h,"INSERT INTO tot_routines VALUES(?1,json_object('id',?1,'title',?1,'enabled',json('true'),'deletedAt',nullif(?2,'')))",[r.0.clone(),r.1.clone()])?
+        }
+        // Saved out of time order, three runs to each minute.
+        for i in 0u64..30 {
+            for id in ["busy","gone"] {
+                run_sql(h,"INSERT INTO tot_routine_runs VALUES(?1,?2,?3,json_object('id',?1,'status','succeeded'))",["$id-$i",id.clone(),"2026-01-01T00:${10+i%10}"])?
+            }
+        }
+        run_sql(h,"INSERT INTO tot_routine_runs VALUES('quiet-0','quiet','2026-01-02',json_object('id','quiet-0','status','failed','error','No'))",[])?
+        let ids = "SELECT coalesce(group_concat(value->>'id',' '),'') FROM json_each(?)"
+        let newest = "busy-9 busy-19 busy-29 busy-8 busy-18 busy-28 busy-7 busy-17 busy-27 busy-6 busy-16 busy-26 busy-5 busy-15 busy-25 busy-4 busy-14 busy-24 busy-3 busy-13"
+        let view = routine_views(h,h,true,0)?
+        let past = member(view,"histories")
+        assert scalar(h,ids,std.json.encode(member(past,"busy")),"")?==newest
+        assert scalar(h,ids,std.json.encode(member(past,"quiet")),"")?=="quiet-0"
+        assert std.json.encode(member(past,"empty"))=="[]" && past.get_view("gone").is_none()
+        assert scalar(h,"SELECT group_concat(value->>'id'||'='||coalesce(value->>'lastRunStatus',''),' ') FROM (SELECT value FROM json_each(?,'$.routines') ORDER BY value->>'id')",
+            std.json.encode(view),"")?=="busy=succeeded empty= quiet=failed"
+        assert scalar(h,ids,std.json.encode(routine_history(h,h,"gone",false)?),"")?==newest.replace("busy","gone")
+        assert scalar(h,ids,std.json.encode(routine_history(h,h,"",false)?),"")?.starts_with("quiet-0 busy-9 gone-9 busy-19 gone-19")
+        run_sql(h,"DROP INDEX tot_routine_runs_owner",[])?
+        assert std.json.encode(routine_views(h,h,true,0)?)==std.json.encode(view)
+    }
+}

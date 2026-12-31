@@ -10,14 +10,28 @@ fn summary_tasks(host: Tx, pending: str, history: bool) -> str needs { SQLite } 
     let reports = flight_reports(host)?
     let queued = flight_queue(host)?
     let changes = first(host,"SELECT 1 FROM settings WHERE key>='task-change:' AND key<'task-change;' LIMIT 1",[],"")?=="1"
-    let rows = statement(host,r#"WITH grouped AS (
+    // A group can qualify through a member or its owner. Include both ends
+    // of every link so unmarked owners and siblings still contribute evidence.
+    // HAVING below checks eligibility after ownership and control filtering.
+    let rows = statement(host,r#"WITH links(id,owner) AS (
+        SELECT substr(key,11),value->>'$' FROM settings WHERE key>='work-goal:' AND key<'work-goal;'
+        UNION ALL SELECT substr(key,15),value->>'ownerRequestId' FROM settings WHERE key>='request-owner:' AND key<'request-owner;'
+        UNION ALL SELECT substr(key,21),value->>'$' FROM settings WHERE key>='request-association:' AND key<'request-association;'
+    ), candidates(id) AS (
+        SELECT id FROM links UNION SELECT owner FROM links
+        UNION SELECT substr(key,9) FROM settings WHERE key>='workers:' AND key<'workers;'
+        UNION SELECT substr(key,23) FROM settings WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
+        UNION SELECT substr(key,15) FROM settings WHERE key>='task-identity:' AND key<'task-identity;'
+        UNION SELECT substr(key,18) FROM settings WHERE key>='request-progress:' AND key<'request-progress;'
+        UNION SELECT substr(key,6) FROM settings WHERE key>='goal:' AND key<'goal;'
+    ), grouped AS (
         SELECT w.id,w.project_id,w.request,w.created_at,w.updated_at,w.rowid pos,
           coalesce(g.value->>'$',o.value->>'ownerRequestId',a.value->>'$',w.id) owner
-        FROM work w
-        LEFT JOIN (SELECT substr(key,11) id,value FROM settings WHERE key>='work-goal:' AND key<'work-goal;') g ON g.id=w.id
-        LEFT JOIN (SELECT substr(key,15) id,value FROM settings WHERE key>='request-owner:' AND key<'request-owner;') o ON o.id=w.id
-        LEFT JOIN (SELECT substr(key,21) id,value FROM settings WHERE key>='request-association:' AND key<'request-association;') a ON a.id=w.id
-        LEFT JOIN (SELECT substr(key,11) id,value FROM settings WHERE key>='work-kind:' AND key<'work-kind;') k ON k.id=w.id
+        FROM candidates c CROSS JOIN work w ON w.id=c.id
+        LEFT JOIN settings g ON g.key='work-goal:'||w.id
+        LEFT JOIN settings o ON o.key='request-owner:'||w.id
+        LEFT JOIN settings a ON a.key='request-association:'||w.id
+        LEFT JOIN settings k ON k.key='work-kind:'||w.id
         WHERE coalesce(k.value->>'$','') NOT IN ('provider-control','request-control','routine-control'))
         SELECT owner,json_group_array(json_object('id',id,'project_id',project_id,'request',request,
             'created_at',created_at,'updated_at',updated_at) ORDER BY created_at,pos)

@@ -209,7 +209,7 @@
                 return submit(form, button) ? done({ pressed: true }) : "null";
             }
             if (el.matches(`${textField},textarea,[contenteditable]`)) {
-                // A custom editor can handle these events, but WebKit grants no trusted key or user activation.
+                // A custom editor can handle these events, but browser grants no trusted key or user activation.
                 const key = type => new KeyboardEvent(type, {key: "Enter", code: "Enter", bubbles: true, cancelable: true, composed: true});
                 el.dispatchEvent(key("keydown"));
                 if (document.activeElement === el && actionable(el) && unobscured(el)) el.dispatchEvent(key("keyup"));

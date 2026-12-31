@@ -106,6 +106,26 @@ priv fn check_review_policy(host: Tx, tx: Tx, lead: CodexStart)
         payload_json=json_set(payload_json,'$.status','completed','$.checkpointId','checkpoint')"#,[])?
     run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints SELECT 'checkpoint',thread_id,scope_id,
         run_id,node_id,NULL,1,1,'captured','now','{}' FROM orchestration_v2_projection_checkpoint_scopes"#,[])?
+    // A later run replaces the projected scope. Only the completed lead's
+    // checkpoint and matching immutable scope event can prove its workspace.
+    run_sql(tx,"SAVEPOINT resumed",[])?
+    run_sql(tx,"UPDATE orchestration_v2_projection_checkpoint_scopes SET run_id='later'",[])?
+    assert project_grant_matches(host,tx,lead.thread,lead.run,true)?
+    assert !project_grant_matches(host,tx,lead.thread,lead.run,false)?
+    for change in [
+        "UPDATE orchestration_v2_projection_checkpoints SET scope_id='different'",
+        "UPDATE orchestration_v2_projection_checkpoints SET thread_id='different'",
+        "UPDATE orchestration_v2_projection_checkpoints SET run_id='different'",
+        "UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.rootNodeId','different')"
+    ] {
+        run_sql(tx,"SAVEPOINT wrong_checkpoint",[])?
+        run_sql(tx,change,[])?
+        assert !project_grant_matches(host,tx,lead.thread,lead.run,true)?
+        run_sql(tx,"ROLLBACK TO wrong_checkpoint",[])?
+        run_sql(tx,"RELEASE wrong_checkpoint",[])?
+    }
+    run_sql(tx,"ROLLBACK TO resumed",[])?
+    run_sql(tx,"RELEASE resumed",[])?
     // The lead has finished before the child delivers its report.
     let owner = first(tx,r#"SELECT json_object('originId',source_id,'environmentId','env','projectId','p',
         'route','child','threadId','worker','runId','child','messageId','task','parentThreadId',thread_id,

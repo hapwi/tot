@@ -64,7 +64,6 @@ pub(crate) fn agent_blue(c: &ThemeColors) -> rune::Color {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capability {
     Embedded,
-    NativeWindow,
     Unsupported(String),
 }
 
@@ -101,67 +100,17 @@ pub(crate) fn take_emptied() -> bool {
 
 /// Embedding support given how this process was started.
 pub fn capability() -> Capability {
-    #[cfg(target_os = "linux")]
-    if crate::gtk_host::selected() {
-        return Capability::Embedded;
-    }
-
-    if cfg!(target_os = "macos") {
-        return Capability::Embedded;
+    if !crate::browser_engine::chromium_requested() {
+        return Capability::Unsupported("This build has no embedded browser.".into());
     }
     if cfg!(target_os = "linux") {
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-        return if (wayland || x11) && crate::browser_engine::chromium_requested() {
-            Capability::Embedded
-        } else if wayland {
-            Capability::NativeWindow
-        } else if x11 {
-            Capability::Embedded
-        } else {
-            Capability::Unsupported(NO_DISPLAY.into())
-        };
-    }
-    Capability::Unsupported("The embedded browser runs on macOS and Linux.".into())
-}
-
-/// Linux: call first in `main`, while the process is single-threaded and before the Rune event
-/// loop starts. When both displays exist it makes the Rune window an X11 one (XWayland) so
-/// WebKitGTK can embed in it, and turns off WebKit's DMA-BUF renderer, which can't allocate GBM
-/// buffers for a child of an XWayland window (pages render black).
-pub fn prepare_process() -> Capability {
-    #[cfg(target_os = "linux")]
-    if !crate::browser_engine::chromium_requested() && std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
-        // SAFETY: documented to run first in `main`, while the process is single-threaded.
-        unsafe {
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                std::env::remove_var("WAYLAND_DISPLAY");
-            }
-            if !crate::browser_engine::chromium_requested()
-                && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
-            {
-                std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-            }
+        let has_display = ["WAYLAND_DISPLAY", "DISPLAY"].iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+        if !has_display {
+            return Capability::Unsupported(NO_DISPLAY.into());
         }
     }
-    let browser = capability();
-    #[cfg(target_os = "linux")]
-    if needs_nvidia_implicit_sync(
-        &browser,
-        std::path::Path::new("/sys/module/nvidia_drm").is_dir(),
-        std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_some(),
-    ) {
-        // GTK3 can commit a shared-memory buffer after NVIDIA EGL enables explicit sync
-        // on the same Wayland surface. The compositor disconnects Tot (WebKit bug 324551).
-        // SAFETY: prepare_process runs on the main thread before other threads start.
-        unsafe { std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1") };
-    }
-    browser
-}
-
-#[cfg(target_os = "linux")]
-fn needs_nvidia_implicit_sync(browser: &Capability, nvidia_drm: bool, has_override: bool) -> bool {
-    matches!(browser, Capability::NativeWindow) && nvidia_drm && !has_override
+    Capability::Embedded
 }
 
 pub(crate) struct Tab {
@@ -783,7 +732,7 @@ impl Browser {
                     changed |= self.error.as_ref() != Some(&reason);
                     self.error = Some(reason);
                 }
-                (Capability::Embedded | Capability::NativeWindow, Some(window), Some(wake)) => {
+                (Capability::Embedded, Some(window), Some(wake)) => {
                     match Engine::start(window, wake.clone()) {
                         Ok(engine) => {
                             self.engine = Some(engine);
@@ -1138,10 +1087,6 @@ impl Browser {
         self.composer_focused_at = Some(Instant::now());
         #[cfg(target_os = "linux")]
         self.return_embedded_keyboard();
-        #[cfg(target_os = "macos")]
-        if let Some(engine) = &self.engine {
-            engine.return_keyboard_to_composer();
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1696,8 +1641,6 @@ fn chromium_surface<S: 'static>(
 /// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
 /// in the Work area's single strip; `live` lists detected dev servers for the start page.
 pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
-    #[cfg(target_os = "linux")]
-    crate::browser_engine::set_page_backdrop([c.panel.r, c.panel.g, c.panel.b]);
     let active = b.tab();
     let artifact = active.and_then(|tab| tab.artifact.as_ref());
     let loading = active.is_some_and(|t| t.loading && !t.blank());
@@ -1815,10 +1758,6 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             );
         } else if active.is_some_and(|t| !t.committed) {
             viewport = viewport.fill(c.panel).role("status").label("Loading page");
-        } else if capability() == Capability::NativeWindow {
-            viewport = viewport.center().padding(16.).child(
-                text("Page open in Tot Browser.")
-                    .font(NOTE).color(c.secondary).wrap());
         }
         #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
         if crate::browser_engine::chromium_requested() {
@@ -1913,17 +1852,6 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
 mod tests {
     use super::resolve;
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn nvidia_implicit_sync_defaults_only_for_native_wayland() {
-        use super::{Capability, needs_nvidia_implicit_sync};
-
-        assert!(needs_nvidia_implicit_sync(&Capability::NativeWindow, true, false));
-        assert!(!needs_nvidia_implicit_sync(&Capability::NativeWindow, false, false));
-        assert!(!needs_nvidia_implicit_sync(&Capability::NativeWindow, true, true));
-        assert!(!needs_nvidia_implicit_sync(&Capability::Embedded, true, false));
-        assert!(!needs_nvidia_implicit_sync(&Capability::Unsupported(String::new()), true, false));
-    }
     use crate::browser_engine::allowed;
 
     #[test]
@@ -2057,7 +1985,7 @@ mod tests {
     }
 
     #[test]
-    fn cold_navigation_needs_both_a_webkit_commit_and_fresh_viewport_geometry() {
+    fn cold_navigation_needs_both_a_page_commit_and_fresh_viewport_geometry() {
         use super::{Browser, Event, HOME};
         let mut browser = Browser::new();
         browser.new_tab(HOME);
@@ -2065,7 +1993,7 @@ mod tests {
         browser.navigate("https://example.com");
         let id = browser.tab().unwrap().id;
         browser.apply(Event::Url { id, url: HOME.into() });
-        assert!(!browser.active_blank(), "an initial WebKit blank event cannot replace the destination");
+        assert!(!browser.active_blank(), "an initial blank event cannot replace the destination");
         browser.apply(Event::Committed { id });
         assert!(browser.presentation_target(true).is_none(), "cold navigation must not use the last page’s rect");
         browser.layout([400., 80., 600., 400.], 1.);
@@ -2158,18 +2086,6 @@ mod tests {
         for url in ["file:///etc/passwd", "javascript:alert(1)", "tot://host", "data:text/html,x"] {
             assert!(!allowed(url), "{url}");
         }
-    }
-
-    #[test]
-    fn an_annotation_capture_follows_in_page_routing_but_never_another_site() {
-        use crate::browser_engine::same_capture_origin;
-        assert!(same_capture_origin("http://localhost:5173/settings?tab=2", "http://localhost:5173/"));
-        assert!(same_capture_origin("https://example.com/a#b", "https://example.com/c"));
-        assert!(!same_capture_origin("https://example.org/", "https://example.com/"));
-        assert!(!same_capture_origin("http://localhost:3000/", "http://localhost:5173/"));
-        assert!(!same_capture_origin("http://example.com/", "https://example.com/"));
-        assert!(!same_capture_origin("data:text/html,a", "data:text/html,b"));
-        assert!(same_capture_origin("about:blank", "about:blank"));
     }
 
     #[test]

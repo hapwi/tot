@@ -56,8 +56,12 @@ fn worker_result_rows(tx: Tx, session: std.json.Value, pending: str) -> u64
     needs { SQLite } fails { DbError } {
     let env = attr(session,"environmentId")
     let chat_thread = attr(session,"threadId")
-    // Other background work can wake chat even with no reports to collect.
-    if first(tx,"SELECT 1 FROM tot_worker_results WHERE chat_thread=? AND epoch=? AND message_id IS NULL LIMIT 1",
+    // A project lead reports its own workers. Skip the transcript query
+    // entirely when all pending results belong to outstanding handoffs.
+    if first(tx,r#"SELECT 1 FROM tot_worker_results w INDEXED BY tot_worker_pending
+        WHERE w.chat_thread=? AND w.epoch=? AND w.message_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM tot_project_assignments a JOIN tot_project_handoffs h USING(source_id)
+            WHERE a.worker_run=w.worker_run AND h.report IS NULL) LIMIT 1"#,
         [chat_thread.clone(),attr(session,"epoch")],"")? == "" { return 0u64 }
     statement(tx,r#"SELECT coalesce(c.binding,d.binding),r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
         t.title,coalesce((SELECT substr(i.payload_json->>'text',1,8001)

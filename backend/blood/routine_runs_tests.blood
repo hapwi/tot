@@ -1,0 +1,124 @@
+namespace tot
+
+priv const UNHINTED_DUE: str = r#"SELECT 1 FROM tot_routines t WHERE value->>'deletedAt' IS NULL AND value->>'enabled'=1
+    AND value->>'nextRunAt'<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    AND NOT EXISTS(SELECT 1 FROM tot_routine_runs r WHERE r.routine_id=t.id AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')) LIMIT 1"#
+priv const PAST: str = "2020-01-01T00:00:00.000Z"
+priv const FUTURE: str = "2099-01-01T00:00:00.000Z"
+
+priv fn routine_fixture(tx: Tx, id: str, next: str, enabled: bool, deleted: bool) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_routines VALUES(?1,json_patch(json_object('id',?1,'title','Check','prompt','Check','timeZone','UTC',
+        'schedule',json('{"type":"interval","everyMs":3600000}'),'enabled',json(?3),'nextRunAt',?2,'lastRunAt',NULL,'lastRunStatus',NULL,'lastError',NULL),
+        CASE ?4 WHEN '1' THEN '{"deletedAt":"2020-01-01T00:00:00.000Z"}' ELSE '{}' END))"#,
+        [id.clone(),next.clone(),if enabled { "true" } else { "false" },if deleted { "1" } else { "0" }])?
+}
+priv fn run_fixture(tx: Tx, id: str, routine: str, status: str) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_routine_runs VALUES(?1,?2,'2020-01-01T00:00:00.000Z',json_object('id',?1,'routineId',?2,'title','Check','prompt','Check',
+        'timeZone','UTC','scheduledFor','2020-01-01T00:00:00.000Z','status',nullif(?3,''),'error',NULL))"#,[id.clone(),routine.clone(),status.clone()])?
+}
+priv fn run_count(tx: Tx, routine: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,"SELECT count(*) FROM tot_routine_runs WHERE routine_id=?",routine,"")?
+}
+// The unnamed queries read every row, so they give the expected answer.
+priv fn check_due(tx: Tx, due: bool) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    (first(tx,UNHINTED_DUE,[],"")?!="")==due && routine_work_pending(tx,tx)?==due
+}
+
+test "routine checks through the unfinished index match a full read of run history" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        assert check_due(tx,false)?
+        for (id,next,enabled,deleted) in [("later",FUTURE,true,false),("off",PAST,false,false),("gone",PAST,true,true),("never","",true,false)] {
+            routine_fixture(tx,id,next,enabled,deleted)?
+            for status in ["succeeded","failed","cancelled","skipped"] { run_fixture(tx,"$id-$status",id,status)? }
+        }
+        run_sql(tx,"UPDATE tot_routines SET value=json_set(value,'$.nextRunAt',NULL) WHERE id='never'",[])?
+        // A run without a status is neither finished nor unfinished in SQL.
+        run_fixture(tx,"later-null","later","")?
+        assert check_due(tx,false)?
+        routine_fixture(tx,"due",PAST,true,false)?
+        run_fixture(tx,"due-null","due","")?
+        assert check_due(tx,true)?
+        // Its own unfinished run holds a due routine. Another routine's does not.
+        run_fixture(tx,"due-open","due","running")?
+        assert first(tx,UNHINTED_DUE,[],"")?==""
+        run_sql(tx,"UPDATE tot_routine_runs SET routine_id='later',value=json_set(value,'$.routineId','later') WHERE id='due-open'",[])?
+        assert first(tx,UNHINTED_DUE,[],"")?=="1" && routine_work_pending(tx,tx)?
+        // The saved state is stale, so recovery reports work even with nothing due.
+        run_sql(tx,"UPDATE tot_routines SET value=json_set(value,'$.enabled',json('false')) WHERE id='due'",[])?
+        assert first(tx,UNHINTED_DUE,[],"")?=="" && routine_work_pending(tx,tx)?
+        // Finishing the run takes it out of the index.
+        run_sql(tx,"UPDATE tot_routine_runs SET value=json_set(value,'$.status','succeeded') WHERE id='due-open'",[])?
+        assert check_due(tx,false)?
+        // SQLite allows a null id here. It must not hide or hold due work.
+        run_sql(tx,"INSERT INTO tot_routines SELECT NULL,value FROM tot_routines WHERE id='due'",[])?
+        run_sql(tx,"UPDATE tot_routines SET value=json_set(value,'$.enabled',json('true')) WHERE id IS NULL",[])?
+        run_fixture(tx,"off-open","off","unconfirmed")?
+        assert first(tx,UNHINTED_DUE,[],"")?=="1" && routine_work_pending(tx,tx)?
+    }
+}
+
+test "routine scheduling creates one run per due time and recovers unfinished runs" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let now = 1800000000000i64
+        for id in ["tie-b","tie-a"] { routine_fixture(tx,id,PAST,true,false)? }
+        routine_fixture(tx,"off",PAST,false,false)?
+        routine_fixture(tx,"gone",PAST,true,true)?
+        routine_fixture(tx,"gone-open",PAST,true,true)?
+        run_fixture(tx,"gone-run","gone-open","running")?
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,activity,created_at,updated_at)
+            VALUES('gone-run','p','chat','request','','completed','[]','now','now')"#,[])?
+        assert routine_work_pending(tx,tx)?
+        // Chat is busy, so repeated passes keep the same pending occurrence.
+        for _ in 0u64..3 { assert !run_routines(tx,tx,std.json.Value.Null,false,now)? }
+        for id in ["tie-a","tie-b"] {
+            assert run_count(tx,id)?=="1"
+            assert scalar(tx,"SELECT value->>'status' FROM tot_routine_runs WHERE routine_id=?",id,"")?=="pending"
+        }
+        // Equal schedule positions keep creation order.
+        assert first(tx,"SELECT group_concat(routine_id,',') FROM (SELECT routine_id FROM tot_routine_runs WHERE routine_id LIKE 'tie-%' ORDER BY rowid)",[],"")?=="tie-b,tie-a"
+        assert run_count(tx,"off")?=="0" && run_count(tx,"gone")?=="0"
+        // A deleted routine still settles its open run and starts nothing new.
+        assert run_count(tx,"gone-open")?=="1"
+        assert scalar(tx,"SELECT value->>'status' FROM tot_routine_runs WHERE id=?","gone-run","")?=="succeeded"
+        assert !routine_work_pending(tx,tx)?
+    }
+}
+
+test "startup supplies the unfinished routine index for older stores" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        routine_fixture(tx,"open",FUTURE,true,false)?
+        run_fixture(tx,"open-run","open","running")?
+        check_db(SQLite.exec(db,"DROP INDEX tot_routine_unfinished"))?
+        // Without the index the check fails instead of reading all history.
+        let missing: Option<bool> = try routine_work_pending(tx,tx)
+        assert missing.is_none()
+        init_routines(db)?
+        assert routine_work_pending(tx,tx)?
+        // Installations upgraded from the earlier host keep its spacing.
+        check_db(SQLite.exec(db,r#"DROP INDEX tot_routine_unfinished;
+CREATE INDEX tot_routine_unfinished ON tot_routine_runs(routine_id, scheduled_for DESC)
+        WHERE json_extract(value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')"#))?
+        init_routines(db)?
+        assert routine_work_pending(tx,tx)?
+        run_sql(tx,"UPDATE tot_routine_runs SET value=json_set(value,'$.status','failed') WHERE id='open-run'",[])?
+        assert !routine_work_pending(tx,tx)?
+    }
+}

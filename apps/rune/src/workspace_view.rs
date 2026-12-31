@@ -4351,7 +4351,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })
                         .on_any_press(|s: &mut State, button, p, tx| {
                             // An already-focused Rune field can still be taking keyboard
-                            // ownership back from native WebKit.
+                            // ownership back from the browser.
                             if button == rune::PointerButton::Primary && tx.focused() == Some("message")
                                 && p.x >= 0. && p.y >= 0. && p.x < p.w && p.y < p.h
                             {
@@ -4438,10 +4438,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some([x, y, w, h]) = pip {
         // A sized slot bottom-aligns the card and lets the compact composer take its natural
         // height, including draft attachments, without changing the saved expanded position.
-        // Match the circular aperture in the GTK host's GPU layer.
-        #[cfg(target_os = "linux")]
-        let continuous = !(crate::gtk_host::selected() && s.work_area_state.is_browser_visible());
-        #[cfg(not(target_os = "linux"))]
         let continuous = true;
         let mut chat = floating_surface_with_curve(col()
             .key("mini-chat")

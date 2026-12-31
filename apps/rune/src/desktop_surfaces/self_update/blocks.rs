@@ -65,6 +65,28 @@ pub(super) struct Seed<'a> {
     pub digest: &'a str,
 }
 
+// Keep the request budget even for scattered changes. Download across the
+// cheapest gaps first instead of discarding every reusable block at gap 21.
+fn limit_ranges(runs: &mut Vec<(Option<u64>, u64)>) {
+    const MAX_REQUESTS: usize = 20;
+    let remote: Vec<_> = runs.iter().enumerate()
+        .filter_map(|(i, (pos, _))| pos.is_none().then_some(i)).collect();
+    if remote.len() <= MAX_REQUESTS { return; }
+    let mut gaps: Vec<_> = remote.windows(2).map(|pair| {
+        let gap = pair[0] + 1..pair[1];
+        (runs[gap.clone()].iter().map(|(_, len)| len).sum::<u64>(), gap)
+    }).collect();
+    gaps.sort_unstable_by_key(|(len, _)| *len);
+    for (_, gap) in gaps.into_iter().take(remote.len() - MAX_REQUESTS) {
+        for (pos, _) in &mut runs[gap] { *pos = None; }
+    }
+    runs.dedup_by(|next, prev| {
+        if next.0.is_some() || prev.0.is_some() { return false; }
+        prev.1 += next.1;
+        true
+    });
+}
+
 pub(super) fn reconstruct(
     seed: &Seed<'_>,
     size: u64,
@@ -87,15 +109,11 @@ pub(super) fn reconstruct(
     let mut source = File::open(seed.path).ok()?;
     let index = index(&mut source, progress)?;
     let mut runs: Vec<(Option<u64>, u64)> = vec![];
-    let mut saved = 0;
     for (len, key) in seed.map {
         let offset = index
             .get(key)
             .filter(|(_, n)| n == len)
             .map(|(pos, _)| *pos);
-        if offset.is_some() {
-            saved += *len as u64;
-        }
         if let Some((start, total)) = runs.last_mut()
             && start.map(|p| p + *total) == offset
         {
@@ -104,7 +122,9 @@ pub(super) fn reconstruct(
             runs.push((offset, *len as u64));
         }
     }
-    if saved < size / 5 || runs.iter().filter(|(pos, _)| pos.is_none()).count() > 20 {
+    limit_ranges(&mut runs);
+    let saved: u64 = runs.iter().filter(|(pos, _)| pos.is_some()).map(|(_, len)| len).sum();
+    if saved < size.div_ceil(5) {
         return None;
     }
     let mut opts = fs::OpenOptions::new();
@@ -141,6 +161,21 @@ pub(super) fn reconstruct(
     }
     output.flush().ok()?;
     (hex_lower(&sha.finalize()) == seed.digest).then_some(())
+}
+
+#[test]
+fn scattered_changes_keep_the_largest_local_blocks() {
+    let mut runs = vec![(Some(500), 4), (None, 1)];
+    for n in 1..=22 {
+        runs.extend([(Some(0), n), (Some(80), 1), (None, 1)]);
+    }
+    runs.push((Some(700), 2));
+    let size = runs.iter().map(|r| r.1).sum::<u64>();
+    limit_ranges(&mut runs);
+    assert_eq!(runs.iter().map(|r| r.1).sum::<u64>(), size);
+    assert_eq!(runs.iter().filter(|r| r.0.is_none()).count(), 20);
+    assert_eq!(&runs[..3], &[(Some(500), 4), (None, 13), (Some(0), 4)]);
+    assert_eq!(runs.last(), Some(&(Some(700), 2)));
 }
 
 #[test]

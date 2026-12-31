@@ -56,19 +56,23 @@ async fn while_subscribed<T>(
 // for prolonged outages so a disconnected laptop doesn't keep polling rapidly.
 fn reconnect_delay(failures: u32) -> Duration {
     Duration::from_millis(match failures {
-        0 => 250,
-        1 => 500,
-        2..=31 => 1_000,
-        32..=46 => 2_000,
-        47..=58 => 5_000,
+        0 => 100,
+        1 => 200,
+        2 => 400,
+        3..=10 => 500,
+        11..=66 => 1_000,
+        67..=96 => 2_000,
+        97..=108 => 5_000,
         _ => 15_000,
     })
 }
 
 #[test]
 fn reconnect_stays_prompt_through_host_replacement_then_backs_off() {
-    assert_eq!(reconnect_delay(0), Duration::from_millis(250));
-    assert!((0..47).all(|n| reconnect_delay(n) <= Duration::from_secs(2)));
+    assert_eq!(reconnect_delay(0), Duration::from_millis(100));
+    assert!((0..11).all(|n| reconnect_delay(n) <= Duration::from_millis(500)));
+    assert!((0..97).all(|n| reconnect_delay(n) <= Duration::from_secs(2)));
+    assert!((0..97).map(reconnect_delay).sum::<Duration>() >= Duration::from_secs(120));
     assert_eq!(reconnect_delay(u32::MAX), Duration::from_secs(15));
 }
 
@@ -370,7 +374,10 @@ impl ChatUpdates {
                 }
                 let Some(runtime) = crate::worker_history::history_runtime() else { break };
                 let Some(live_response) = runtime.block_on(while_subscribed(&mut stopped, async {
-                    let response = request.send().await.ok()?;
+                    // A stale route can accept TCP but never send headers.
+                    // Bound only the handshake, not the lifetime of the feed.
+                    let response = tokio::time::timeout(Duration::from_secs(15), request.send())
+                        .await.ok()?.ok()?;
                     if !response.status().is_success() { return None; }
                     let instance_matches = host.instance.is_empty()
                         || response.headers().get("x-tot-instance").and_then(|v| v.to_str().ok()) == Some(host.instance.as_str());

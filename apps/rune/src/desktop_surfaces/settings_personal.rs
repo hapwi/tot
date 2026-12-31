@@ -429,6 +429,26 @@ pub fn settings_general_body<S: 'static>(
         ),
     ], c), c));
 
+    let cleanup = s.host_prefs.delete_old_tool_calls.then(|| secondary_button(
+        "settings-run-tool-cleanup".into(), "Clean up now", false, !can_write || !s.prefs_queue.is_empty(), c,
+        move |root: &mut S| {
+            let state = write(root);
+            if state.client.scopes().can_write_settings && state.host_prefs.delete_old_tool_calls {
+                state.dispatch_prefs_save(super::models::PreferencesPatch {
+                    clean_old_tool_calls_now: Some(true),
+                    ..Default::default()
+                });
+            }
+        },
+    ).help("Apply the same age limits in the background, even below 1 GiB."));
+    body = body.child(settings_section("Storage", None, cleanup, settings_list([
+        toggle_row(
+            "Clean up old tool output",
+            "At 1 GiB, permanently trim tool output and reasoning after 30 idle days, or 2 for workers. Large outputs can expire 2 days after compaction. Messages stay.",
+            "settings-old-tool-cleanup", s.host_prefs.delete_old_tool_calls, DesktopSurfacesState::toggle_old_tool_cleanup,
+        ),
+    ], c), c));
+
     let instructions_len = s.instructions_edit.text.chars().count();
     let valid = instructions_len <= 6000;
     let dirty = s.instructions_edit.text != s.host_prefs.custom_instructions;

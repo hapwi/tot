@@ -6347,6 +6347,46 @@ fn project_settled_catalog_is_foreground_and_keeps_only_exact_scoped_rows() {
 }
 
 #[test]
+fn finished_workers_survive_a_dropped_refresh_but_not_a_clear_or_environment_switch() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let read = |env: &str, revision: &str, settled: Value| -> Result<Catalog, String> {
+        Ok(serde_json::from_value(json!({
+            "environmentId":env, "activityWorkersCurrent":true, "workerRevision":revision.repeat(64),
+            "projectBots":[{"id":"project","projectId":"repo","threadId":"lead","name":"Calendar","settledWorkers":settled}]
+        })).unwrap())
+    };
+    let held = |s: &State| s.catalog.project_bots[0].settled_workers.clone();
+    s.refreshed(read("env", "a", json!([{"threadId":"saved","title":"Saved review"}])));
+    let first = held(&s).unwrap();
+
+    // The rows stay up while the host is away, and the next update reuses them.
+    assert!(s.refreshed(Err("connection lost".into())));
+    assert!(std::sync::Arc::ptr_eq(&first, &held(&s).unwrap()));
+    assert!(s.refreshed(read("env", "b", Value::Null)), "the connection error clears");
+    assert!(std::sync::Arc::ptr_eq(&first, &held(&s).unwrap()));
+    assert!(!s.refreshed(read("env", "b", Value::Null)), "nothing changed");
+
+    // New rows replace shared ones and still repaint.
+    assert!(s.refreshed(read("env", "c", json!([{"threadId":"saved","title":"Renamed review"}]))));
+    assert_eq!(held(&s).unwrap()[0].title, "Renamed review");
+    assert_eq!(first[0].title, "Saved review");
+
+    // A clear is not undone by later updates that omit the rows.
+    assert!(s.refreshed(read("env", "d", json!([]))));
+    s.refreshed(Err("connection lost".into()));
+    s.refreshed(read("env", "d", Value::Null));
+    assert!(held(&s).is_some_and(|rows| rows.is_empty()));
+
+    // Switching away and back brings nothing over, so the host is asked for the rows again.
+    s.refreshed(read("env", "a", json!([{"threadId":"saved","title":"Saved review"}])));
+    s.refreshed(read("other", "a", Value::Null));
+    assert!(held(&s).is_none());
+    s.refreshed(read("env", "a", Value::Null));
+    assert!(held(&s).is_none());
+    assert_eq!(s.catalog.resumable_worker_revision(), None);
+}
+
+#[test]
 fn worker_history_revisit_shows_read_cache_while_refresh_preserves_unread() {
     use std::sync::{Arc, Mutex, mpsc};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
@@ -6649,7 +6689,7 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
         thread_id: "child".into(), title: "Saved worker".into(),
         model: Some("gpt-6-astra".into()), driver_kind: Some("codex".into()), reasoning_label: Some("High".into()),
         ..Default::default()
-    }]);
+    }].into());
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "open-team");

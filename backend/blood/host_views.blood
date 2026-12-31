@@ -111,22 +111,12 @@ priv fn release_manifest(path: str) -> Option<str> needs { std.sys.Fs } {
 
 fn identity(tx: Tx, req: http.Request, release: str, endpoint: str, hostname: str, network: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let compact = query_arg(req,"identity","")=="1"
-    let instance_raw = "null"
-    let chat_raw = "null"
-    let previous_raw = "null"
-    let connection_raw = "null"
-    {
-        let rows = prepare(tx,"SELECT key,value FROM settings WHERE key IN ('pairing:instanceId','chat-t3-runtime','tot-project-import-source','connection')")?
-        defer { let _ = SQLite.finish(rows) }
-        while next_row(rows)? {
-            let k = column(rows,0)?
-            let v = column(rows,1)?
-            if k=="pairing:instanceId" { instance_raw = v }
-            else if k=="chat-t3-runtime" { chat_raw = v }
-            else if k=="tot-project-import-source" { previous_raw = v }
-            else if k=="connection" { connection_raw = v }
-        }
-    }
+    // Equality probes use the settings primary key. An IN list here scans
+    // every stored setting during the desktop's reconnect handshake.
+    let instance_raw = setting(tx,"pairing:instanceId","null")?
+    let chat_raw = setting(tx,"chat-t3-runtime","null")?
+    let previous_raw = setting(tx,"tot-project-import-source","null")?
+    let connection_raw = setting(tx,"connection","null")?
     let chat = if chat_raw=="null" { std.json.Value.Null } else { std.json.decode<std.json.Value>(chat_raw)? }
     let previous = if previous_raw=="null" { std.json.Value.Null } else { std.json.decode<std.json.Value>(previous_raw)? }
     let connection = if (compact && release==DEV_HOST) || connection_raw=="null" { std.json.Value.Null } else { std.json.decode<std.json.Value>(connection_raw)? }
