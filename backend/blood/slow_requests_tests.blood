@@ -65,3 +65,68 @@ test "worker activity pages run off the listener and project messages stay direc
         assert slow_request(http.Request { head, route_id: route, body_span: std.bytes.Span { off: rx.len().to_u32(), len: 0 }, rx: move rx })==slow
     }
 }
+
+priv layer RecordingApp(ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { () }
+    fn handle(mut req: http.Request) -> http.Response {
+        let name = std.text.from_utf8_slice(req.path()) ?? ""
+        std.sync.Shared.with_mutex(ran,|mut names: Vec<str>| { names.push(name) })
+        http.Response.status(200)
+    }
+}
+
+priv fn queued_read(slot: u32, gen: u32, path: str, wake: std.sys.Waker,
+    waiting: std.sync.Shared<std.sync.Mutex<WaitingReads>>, droppable: bool) -> SlowJob fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("GET $path HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n")
+    let end = rx.len()
+    let head = http.parse_head(rx.view_of(),end)?
+    let id = http.ConnId { slot, gen }
+    if droppable { std.sync.Shared.with_mutex(waiting,|mut reads: WaitingReads| { reads.ids.push(id) }) }
+    SlowJob { id, req: http.Request { head, route_id: 27, body_span: std.bytes.Span { off: end.to_u32(), len: 0 }, rx: move rx },
+        date: std.bytes.Bytes.new(), wake: wake.share(),
+        waiting: if droppable { Option.Some(waiting.share()) } else { Option.None } }
+}
+
+test "closed worker pages leave the queue unrun while open pages and other jobs run" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let wake = std.sys.Poller.waker(mut poll,std.sys.Token { raw: 9 })?
+        defer wake.release()
+        let waiting = std.sync.Shared.new_mutex(WaitingReads { ids: [] })
+        defer std.sync.Shared.release_mutex(move waiting)
+        let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move ran)
+        let jobs = std.sync.Channel.new<SlowJob>(4)
+        let replies = std.sync.Channel.unbounded<SlowReply>()
+        defer {
+            std.sync.Channel.close_drain(move replies,|move reply: SlowReply| { let _ = simulator_ack(move reply.flow,false) })
+            std.sync.Channel.close_drain(move jobs,|move job: SlowJob| { drop_slow(move job) })
+        }
+        assert queue_slow(jobs,queued_read(1,1,"/closed",wake,waiting,true)?)
+        assert queue_slow(jobs,queued_read(2,1,"/other",wake,waiting,false)?)
+        // Slot 1 was reused by a new connection after the first one closed.
+        assert queue_slow(jobs,queued_read(1,2,"/reused",wake,waiting,true)?)
+        assert queue_slow(jobs,queued_read(3,1,"/open",wake,waiting,true)?)
+        // A full queue still refuses the page and forgets it.
+        assert !queue_slow(jobs,queued_read(4,1,"/refused",wake,waiting,true)?)
+        assert !take_waiting(waiting,http.ConnId { slot: 4, gen: 1 })
+        assert take_waiting(waiting,http.ConnId { slot: 1, gen: 1 })
+        assert !take_waiting(waiting,http.ConnId { slot: 2, gen: 1 })
+        jobs.close()
+        provide { RecordingApp(ran) } { serve_slow(jobs,replies,db,"test",4317,"") }
+        assert std.sync.Shared.with_mutex(ran,|mut names: Vec<str>| { std.text.join(names,",") })=="/other,/reused,/open"
+        let sent: u64 = 0
+        while replies.try_recv() is .Ok(reply) {
+            let SlowReply { id, flow, .. } = move reply
+            let _ = simulator_ack(move flow,false)
+            assert id.raw()!=http.ConnId { slot: 1, gen: 1 }.raw()
+            sent += 1
+        }
+        assert sent==3
+        assert std.sync.Shared.with_mutex(waiting,|mut reads: WaitingReads| { reads.ids.is_empty() })
+    }
+}

@@ -1051,8 +1051,8 @@ pub fn main() -> u8 {
                 let replies = std.sync.Channel.unbounded<SlowReply>()
                 defer {
                     std.sync.Channel.close_drain(move replies,|move reply: SlowReply| { let _ = simulator_ack(move reply.flow,false) })
-                    std.sync.Channel.close_drain(move jobs,|move job: SlowJob| { let SlowJob { wake, .. } = move job; wake.release() })
-                    std.sync.Channel.close_drain(move viewers,|move job: SlowJob| { let SlowJob { wake, .. } = move job; wake.release() })
+                    std.sync.Channel.close_drain(move jobs,|move job: SlowJob| { drop_slow(move job) })
+                    std.sync.Channel.close_drain(move viewers,|move job: SlowJob| { drop_slow(move job) })
                 }
                 // Only the HTTP connections publish topic counts. Provider jobs
                 // and other writers retain fast writes and force a full refresh.
