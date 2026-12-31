@@ -8,7 +8,7 @@ use super::*;
 use rune::{FileDialogOptions, Image, ImageCache, Latest, TextEdit, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,8 @@ const REFRESH_ACTIVITY: Duration = Duration::from_secs(60);
 const REFRESH_CLOSED: Duration = Duration::from_secs(300);
 const CHAT_PR_FRESHNESS: Duration = Duration::from_secs(330);
 const BODY_LINES: usize = 14;
+/// Room for about ten full screenshots, so stepping back to a recent pull request is instant.
+const PROOF_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -292,7 +294,10 @@ pub(crate) struct Panel {
     confirm_override: bool,
     action_job: Latest<Result<Done, String>>,
     notice: Option<(bool, String)>,
-    images: HashMap<String, Result<Image, String>>,
+    /// Decoded proof images, least recently shown pull request first.
+    images: Vec<(String, Result<Image, String>)>,
+    /// A pull request's proof was on screen at the last poll.
+    proof_shown: bool,
     image_job: Latest<(String, Result<Image, String>)>,
     /// A proof image shown large.
     viewer: Option<String>,
@@ -439,6 +444,27 @@ impl Panel {
         self.checks_open = false;
     }
 
+    fn image(&self, id: &str) -> Option<&Result<Image, String>> {
+        self.images.iter().find(|(key, _)| key == id).map(|(_, image)| image)
+    }
+
+    /// Images on screen always stay, whatever their size, so they never load twice in a row.
+    /// The rest share what is left of `budget`. Their failures go, so reopening tries again.
+    fn trim_images(&mut self, budget: usize) {
+        let Panel { images, detail, viewer, proof_shown, .. } = self;
+        let shown: HashSet<&str> = detail.iter().filter(|_| *proof_shown).flat_map(|d| &d.proof).map(|p| &p.id)
+            .chain(viewer.iter().filter(|_| *proof_shown)).map(String::as_str).collect();
+        images.retain(|(id, image)| image.is_ok() || shown.contains(id.as_str()));
+        images.sort_by_key(|(id, _)| shown.contains(id.as_str()));
+        let size = |image: &Result<Image, String>| image.as_ref().map_or(0, Image::decoded_bytes);
+        let mut total: usize = images.iter().map(|(_, image)| size(image)).sum();
+        images.retain(|(id, image)| {
+            if total <= budget || shown.contains(id.as_str()) { return true; }
+            total -= size(image);
+            false
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn load_for_test(&mut self, queue: Value, detail: Option<Value>) {
         self.queue = Some(serde_json::from_value(queue).unwrap());
@@ -504,6 +530,7 @@ fn select(s: &mut State, item: &Item) {
 /// Applies finished requests, keeps the list fresh and loads proof pictures one at a time.
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    let mut trim = false;
     if let Some(result) = s.review.list_job.take() {
         changed = true;
         match result {
@@ -531,6 +558,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                     s.review.index_pending();
                 }
                 s.review.detail = Some(detail);
+                trim = true;
             }
             Ok(_) => s.review.detail_error = Some("The host returned a different pull request.".into()),
             Err(error) => s.review.detail_error = Some(error),
@@ -563,8 +591,14 @@ pub(crate) fn poll(s: &mut State) -> bool {
         }
     }
     if let Some((id, image)) = s.review.image_job.take() {
-        s.review.images.insert(id, image);
+        s.review.images.push((id, image));
+        trim = true;
         changed = true;
+    }
+    let proof_shown = s.show_review && s.review.detail.is_some();
+    if trim || proof_shown != s.review.proof_shown {
+        s.review.proof_shown = proof_shown;
+        s.review.trim_images(PROOF_IMAGE_BYTES);
     }
     if let Some(result) = s.review.save_job.take() {
         s.review.notice = Some(match result { Ok(name) => (true, format!("Saved {name}.")), Err(e) => (false, e) });
@@ -609,8 +643,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
         if let Some(wake) = &s.wake { s.review.activity_job.set_waker(wake.clone()); }
         s.review.activity_job.request((), move |_| client.review(json!({"action": "activity"})));
     }
-    if !s.review.image_job.is_pending() && let Some(detail) = &s.review.detail {
-        let next = detail.proof.iter().find(|p| p.is_image() && !s.review.images.contains_key(&p.id)).map(|p| p.id.clone());
+    // A closed page loads nothing: its images can be dropped, and would only load again.
+    if proof_shown && !s.review.image_job.is_pending() && let Some(detail) = &s.review.detail {
+        let next = detail.proof.iter().find(|p| p.is_image() && s.review.image(&p.id).is_none()).map(|p| p.id.clone());
         if let Some(id) = next {
             let client = client(s);
             if let Some(wake) = &s.wake { s.review.image_job.set_waker(wake.clone()); }
@@ -1026,7 +1061,7 @@ fn proof_view(s: &State, detail: &Detail, c: &Colors) -> El {
         let id = proof.id.clone();
         let tile = if proof.is_image() {
             let frame = el().size(160., 104.).radius(8.).continuous_corners().clip_rounded(8.).fill(c.well).border(1., c.edge_soft);
-            let picture = match s.review.images.get(&proof.id) {
+            let picture = match s.review.image(&proof.id) {
                 Some(Ok(image)) => frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
                 Some(Err(_)) => frame.center().child(glyph(&crate::hugeicons::IMAGE, 18., c.muted)),
                 None => frame.center().child(activity::working_glyph(&s.activity, 11., 12., "Loading")),
@@ -1345,7 +1380,7 @@ pub(super) fn clean_description(body: &str) -> String {
 
 fn viewer_view(s: &State, id: &str, c: &Colors) -> El {
     let name = s.review.detail.as_ref().and_then(|d| d.proof.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
-    let picture = match s.review.images.get(id) {
+    let picture = match s.review.image(id) {
         Some(Ok(image)) => el().w_full().grow(1.).min_h(0.).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
             .role("img").label(name.clone()),
         Some(Err(error)) => el().w_full().grow(1.).center().child(label(error, META, c.muted)),
@@ -1426,8 +1461,10 @@ mod tests {
     }
     use super::super::super::{Page, on_key, view};
     use crate::tests::{find, press, settle, state};
-    use rune::{Env, Key, KeyEvent, Runtime};
+    use rune::{Env, Image, ImageCache, Key, KeyEvent, Runtime};
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     fn item(number: u64, status: &str, project: &str) -> serde_json::Value {
         json!({
@@ -1750,5 +1787,144 @@ mod tests {
         }
         assert!(find(&rt, "review-compose").is_none(), "Escape closes the feedback box first");
         assert!(rt.state.show_review);
+    }
+
+    /// Serves proof images and records each request. An id starting "slow" waits for `release`,
+    /// and one starting "lost" drops the connection the first time.
+    struct ProofHost { url: String, asked: Arc<Mutex<Vec<String>>>, release: std::sync::mpsc::Sender<()> }
+    fn proof_host() -> ProofHost {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (release, gate) = std::sync::mpsc::channel();
+        let log = asked.clone();
+        std::thread::spawn(move || for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines: Vec<String> = BufReader::new(&stream).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+            let Some(id) = lines.first().and_then(|l| l.split("/api/review/proof?id=").nth(1)?.split(' ').next()) else { continue };
+            let first = !log.lock().unwrap().iter().any(|seen| seen == id);
+            log.lock().unwrap().push(id.to_owned());
+            if id.starts_with("lost") && first { continue; }
+            if id.starts_with("slow") { let _ = gate.recv(); }
+            let body = include_bytes!("../../assets/icon.png");
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(body);
+        });
+        ProofHost { url, asked, release }
+    }
+
+    fn open_proof(s: &mut super::State, number: u64, ids: &[&str]) {
+        let mut pull = item(number, "needs-review", "App");
+        pull["proof"] = ids.iter().map(|id| json!({"id": id, "name": "s.png", "type": "image"})).collect();
+        s.show_review = true;
+        s.review.load_for_test(json!({"items": [pull]}), Some(pull));
+        super::poll(s);
+    }
+
+    /// Polls until nothing is loading, then a few times more to catch a repeat request.
+    fn finish_proof(s: &mut super::State) {
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut quiet = 0;
+        while quiet < 5 {
+            assert!(Instant::now() < end, "proof images never settled");
+            super::poll(s);
+            quiet = if s.review.image_job.is_pending() { 0 } else { quiet + 1 };
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn held(s: &super::State) -> Vec<&str> { s.review.images.iter().map(|(id, _)| id.as_str()).collect() }
+
+    // About 10 MiB decoded, so seven pass the budget.
+    fn big_image() -> Result<Image, String> {
+        let image = ImageCache::new(Arc::new(|| {})).rgba(1400, 1400, vec![255u8; 1400 * 1400 * 4]);
+        image.wait().unwrap();
+        Ok(image)
+    }
+
+    #[test]
+    fn proof_larger_than_the_budget_loads_once_and_shrinks_when_left() {
+        let host = proof_host();
+        let mut s = state(&host.url, false);
+        let ids = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"];
+        s.review.images.push(("old".into(), big_image()));
+        s.review.images.extend(ids[..7].iter().map(|id| (id.to_string(), big_image())));
+        open_proof(&mut s, 1, &ids);
+        finish_proof(&mut s);
+        assert_eq!(held(&s), ids, "everything on screen stays and older images go");
+        assert_eq!(*host.asked.lock().unwrap(), ["a8"]);
+
+        let bytes = |s: &super::State| s.review.images.iter().filter_map(|(_, i)| i.as_ref().ok()).map(Image::decoded_bytes).sum::<usize>();
+        assert!(bytes(&s) > super::PROOF_IMAGE_BYTES);
+        s.show_review = false;
+        finish_proof(&mut s);
+        assert!(bytes(&s) <= super::PROOF_IMAGE_BYTES);
+        assert_eq!(host.asked.lock().unwrap().len(), 1, "a closed page loads nothing");
+
+        s.show_review = true;
+        finish_proof(&mut s);
+        assert_eq!(held(&s).len(), ids.len());
+        assert_eq!(*host.asked.lock().unwrap(), ["a8", "a1"], "reopening loads only what was dropped");
+
+        s.review.deselect();
+        finish_proof(&mut s);
+        assert!(bytes(&s) <= super::PROOF_IMAGE_BYTES);
+        assert_eq!(host.asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_late_proof_image_is_kept_within_the_budget_and_never_blocks_the_next() {
+        let host = proof_host();
+        let mut s = state(&host.url, false);
+        open_proof(&mut s, 1, &["slow1"]);
+        assert!(s.review.image_job.is_pending());
+        s.review.deselect();
+        open_proof(&mut s, 2, &["b1"]);
+        host.release.send(()).unwrap();
+        finish_proof(&mut s);
+        assert_eq!(held(&s), ["slow1", "b1"]);
+
+        // Lands after the page closed.
+        open_proof(&mut s, 3, &["slow2", "c2"]);
+        s.show_review = false;
+        host.release.send(()).unwrap();
+        finish_proof(&mut s);
+        assert_eq!(held(&s), ["slow1", "b1", "slow2"]);
+
+        // Going back costs nothing, and lands behind a pull request that fills the budget.
+        open_proof(&mut s, 1, &["slow1"]);
+        finish_proof(&mut s);
+        assert_eq!(*host.asked.lock().unwrap(), ["slow1", "b1", "slow2"]);
+        let full = ["d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+        open_proof(&mut s, 4, &["slow3"]);
+        s.review.deselect();
+        s.review.images.extend(full.iter().map(|id| (id.to_string(), big_image())));
+        open_proof(&mut s, 5, &full);
+        host.release.send(()).unwrap();
+        finish_proof(&mut s);
+        assert_eq!(held(&s), full, "a late image for another pull request does not displace this one");
+        assert_eq!(host.asked.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_dropped_proof_image_retries_only_after_reopening() {
+        let host = proof_host();
+        let mut s = state(&host.url, false);
+        open_proof(&mut s, 1, &["lost1", "a2"]);
+        finish_proof(&mut s);
+        assert!(s.review.image("lost1").unwrap().is_err());
+        assert!(s.review.image("a2").unwrap().is_ok());
+        let asked = || host.asked.lock().unwrap().iter().filter(|id| *id == "lost1").count();
+        let before = asked();
+        finish_proof(&mut s);
+        assert_eq!(asked(), before, "a failure on screen is not retried in a loop");
+        s.review.deselect();
+        super::poll(&mut s);
+        assert!(s.review.image("lost1").is_none());
+        open_proof(&mut s, 1, &["lost1", "a2"]);
+        finish_proof(&mut s);
+        assert!(s.review.image("lost1").unwrap().is_ok());
+        assert_eq!(host.asked.lock().unwrap().iter().filter(|id| *id == "a2").count(), 1);
     }
 }

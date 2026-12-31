@@ -66,6 +66,17 @@ impl<K: PartialEq> PreviewCache<K> {
         fresh
     }
 
+    /// Drop images that lookups already refuse. Expired failures stay visible during retry.
+    pub fn release_expired(&mut self, now: Instant) {
+        self.entries.retain(|entry| match &entry.result {
+            Ok(image) if entry.until.is_some_and(|until| now >= until) => {
+                self.bytes -= image.decoded_bytes();
+                false
+            }
+            _ => true,
+        });
+    }
+
     pub fn insert(&mut self, key: K, result: Result<Image, String>, fresh_for: Option<Duration>, now: Instant) {
         if let Some(i) = self.entries.iter().position(|entry| entry.key == key)
             && let Some(old) = self.entries.remove(i)
@@ -139,5 +150,36 @@ mod tests {
             cache.get(&c, now + FILE_FRESHNESS).unwrap().id(),
             updated.id()
         );
+    }
+
+    #[test]
+    fn releasing_expired_images_keeps_live_images_failures_and_open_copies() {
+        let decoder = ImageCache::new(Arc::new(|| {}));
+        let img = |gray| {
+            let image = decoder.rgba(4, 4, vec![gray; 64]);
+            image.wait().unwrap();
+            image
+        };
+        let now = Instant::now();
+        let later = now + FILE_FRESHNESS;
+        let expired = img(1);
+        let size = expired.decoded_bytes();
+        let mut cache = PreviewCache::new(size * 3);
+        cache.insert("expired", Ok(expired.clone()), Some(FILE_FRESHNESS), now);
+        cache.insert("fresh", Ok(img(2)), Some(FILE_FRESHNESS * 2), now);
+        cache.insert("permanent", Ok(img(3)), None, now);
+        cache.insert("failed", Err("Image missing".into()), None, now);
+
+        cache.release_expired(later - Duration::from_nanos(1));
+        assert_eq!((cache.len(), cache.bytes), (4, size * 3), "nothing reusable is released early");
+        cache.release_expired(later);
+        assert_eq!((cache.len(), cache.bytes), (3, size * 2));
+        assert!(cache.get(&"fresh", later).is_some());
+        assert!(cache.get(&"permanent", later).is_some());
+        assert_eq!(cache.result(&"failed", later).unwrap().err(), Some("Image missing"));
+        assert!(expired.is_ready(), "an open viewer keeps its own copy");
+
+        cache.insert("next", Ok(img(4)), Some(FILE_FRESHNESS), later);
+        assert_eq!((cache.len(), cache.bytes), (4, size * 3), "released space is available again");
     }
 }

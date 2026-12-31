@@ -38,7 +38,7 @@ priv fn channel_activity(host: Tx, tx: Tx, env: str, project: str, bot: str, sel
         [thread,project.clone(),bot.clone(),env.clone()],"{}")?
 }
 
-priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, folder: str) -> str
+priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, folder: str, pinned: bool, recent: str) -> str
     needs { SQLite } fails { DbError } {
     let thread = scalar(host,"SELECT ?->>'threadId'",activity,"")?
     first(host,r#"WITH channel AS (
@@ -50,9 +50,8 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
         'projectIdentity',json_object('folder',nullif(?5,''),'repository',repo),
         'model',json(CASE WHEN choice IS NOT NULL THEN choice->'selection'
             ELSE (SELECT value->'projectBotModel' FROM settings WHERE key='preferences') END),
-        'pinned',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(?6) i WHERE i.value=project) THEN 'true' ELSE 'false' END),
-        'lastActivityAtMs',max(coalesce(?3->>'lastActivityAtMs',0),coalesce((SELECT CAST(round(unixepoch(i.value,'subsec')*1000) AS INTEGER)
-          FROM json_each(?7) i WHERE i.key=project),0)),
+        'pinned',json(?6),
+        'lastActivityAtMs',max(coalesce(?3->>'lastActivityAtMs',0),CAST(?7 AS INTEGER)),
         'threadId',thread,'latestReplyId',reply,'activeRunId',?3->>'activeRunId','startedAt',?3->>'startedAt',
         'working',json(coalesce(?3->'working','false')),'starting',json(coalesce(?3->'starting','false')),
         'queued',json(coalesce(?3->'queued','false')),
@@ -61,7 +60,7 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
           'unread',json(CASE WHEN reply IS NOT NULL AND ?4!=json_quote(reply) THEN 'true' ELSE 'false' END),
           'working',json(?3->'working'),'executing',json(?3->'working'))) END)) FROM channel"#,
         [record.clone(),bot.clone(),activity.clone(),setting(host,"persona-read:$env:$thread","")?,folder.clone(),
-         setting(host,"project-pins:$env","[]")?,setting(host,"project-message-recency:$env","{}")?,setting(host,"project-bot-model:$bot","")?],"")?
+         if pinned { "true" } else { "false" },recent.clone(),setting(host,"project-bot-model:$bot","")?],"")?
 }
 
 fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
@@ -71,6 +70,17 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
             WHERE ?3->>'environmentId'=?1 AND p.value->>'id'!=?2
               AND p.value->>'id'!='tot-chat-project:'||?1"#,[env.clone(),WORKSPACE,setting(host,"discovery","{}")?])?
         defer { let _ = SQLite.finish(rows) }
+        // Read the host-wide lists once. Looking them up again for every
+        // project makes a large sidebar quadratic.
+        let pins: Set<str> = Set.new()
+        let pinned = statement(host,"SELECT value FROM json_each(?)",[setting(host,"project-pins:$env","[]")?])?
+        defer { let _ = SQLite.finish(pinned) }
+        while next_row(pinned)? { pins.insert(column(pinned,0)?) }
+        let recent: Map<str,str> = Map.new()
+        let times = statement(host,"SELECT key,CAST(round(unixepoch(value,'subsec')*1000) AS INTEGER) FROM json_each(?)",
+            [setting(host,"project-message-recency:$env","{}")?])?
+        defer { let _ = SQLite.finish(times) }
+        while next_row(times)? { recent.insert(column(times,0)?,column(times,1)?) }
         while next_row(rows)? {
             let raw = column(rows,0)?
             let record = std.json.decode<std.json.Value>(raw)?
@@ -81,7 +91,7 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
             let bot = bot_id(host,env,project)?
             let activity = channel_activity(host,tx,env,project,bot)?
             let folder = std.path.file_name_in(.Posix,root) ?? ""
-            let entry = channel_entry(host,env,raw,bot,activity,folder)?
+            let entry = channel_entry(host,env,raw,bot,activity,folder,pins.contains(project),recent.get(project) ?? "0")?
             let extra = statement(host,r#"SELECT j.value FROM json_each(?) j JOIN settings s ON s.key='project-conversation:'||j.value
                 WHERE s.value->>'botId'=? AND s.value->>'projectId'=? AND s.value->>'environmentId'=? ORDER BY j.key"#,
                 [setting(host,"act-as-threads:$bot","[]")?,bot.clone(),project.clone(),env.clone()])?
@@ -283,59 +293,113 @@ fn mark_channel_read(host: Tx, tx: Tx, req: http.Request) -> http.Response needs
     http.Response.json(200,ReadReceipt { read: false })
 }
 
+@derive(std.Json)
+priv struct WorkerNode { root: str, id: str, project: str, parent: str }
+
 // Traverse from verified chat roots only. A main-chat child can work in a
 // registered project. Descendants of a project lead must stay in its project.
+// Scan the threads once and walk them here. A recursive query compares every
+// worker with every other and runs out of memory on large accounts.
+priv fn worker_tree(tx: Tx, entries: str, main: str, hidden: str) -> Vec<WorkerNode> needs { SQLite } fails { DbError } {
+    let nodes: Vec<WorkerNode> = []
+    let leads: Map<str,str> = Map.new()
+    let roots = statement(tx,r#"WITH bots AS (SELECT key,value bot,coalesce(value->>'threadId',value->>'id') lead,
+            value->>'projectId' project FROM json_each(?1))
+        SELECT lead,id,project FROM (SELECT 0 extra,key,0 place,lead,lead id,project FROM bots WHERE lead IS NOT NULL
+            UNION ALL SELECT 1,b.key,j.key,b.lead,j.value->>'threadId',b.project FROM bots b,json_each(b.bot,'$.threads') j
+                WHERE j.value->>'threadId' IS NOT b.lead) ORDER BY extra,key,place"#,[entries.clone()])?
+    defer { let _ = SQLite.finish(roots) }
+    while next_row(roots)? {
+        let node = WorkerNode { root: column(roots,0)?, id: column(roots,1)?, project: column(roots,2)?, parent: "" }
+        if !leads.contains(node.id) { leads.insert(node.id.clone(),node.root.clone()) }
+        nodes.push(node)
+    }
+    if main!="" { nodes.push(WorkerNode { root: main.clone(), id: main.clone(), project: "", parent: "" }) }
+    // Siblings form a linked list from the last child found for their parent.
+    let threads: Vec<WorkerNode> = []
+    let older: Vec<u64> = []
+    let newest: Map<str,u64> = Map.new()
+    let own: Map<str,u64> = Map.new()
+    let rows = statement(tx,r#"SELECT t.thread_id,t.project_id,t.payload_json->>'$.lineage.parentThreadId'
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'$.lineage.relationshipToParent' IN ('project-thread','subagent')
+          AND t.thread_id NOT GLOB 'tot-*:*' AND t.thread_id NOT IN (SELECT value FROM json_each(?2))
+          AND t.project_id IN (SELECT value->>'projectId' FROM json_each(?1))"#,[entries.clone(),hidden.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let at = threads.len()+1
+        let row = WorkerNode { root: "", id: column(rows,0)?, project: column(rows,1)?, parent: column(rows,2)? }
+        older.push(newest.get(row.parent) ?? 0)
+        newest.insert(row.parent.clone(),at)
+        own.insert(row.id.clone(),at)
+        threads.push(row)
+    }
+    let seen: Set<str> = Set.new()
+    let tree: Vec<WorkerNode> = []
+    let at = 0u64
+    while at<nodes.len() {
+        let node = nodes[at].clone()
+        at+=1
+        let key = "${node.root}\n${node.id}\n${node.project}"
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        let child = newest.get(node.id) ?? 0
+        while child!=0 {
+            let row = threads[child-1].clone()
+            child = older[child-1]
+            if node.project=="" || node.project==row.project {
+                nodes.push(WorkerNode { root: node.root.clone(), id: row.id, project: row.project, parent: "" })
+            }
+        }
+        // Only roots lack a parent. Threads started from any of a project's
+        // conversations are listed under its lead.
+        let place = own.get(node.id) ?? 0
+        if place!=0 {
+            let parent = threads[place-1].parent.clone()
+            node.parent = leads.get(parent) ?? parent
+        }
+        tree.push(node)
+    }
+    tree
+}
+
 priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, compact: bool=false) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let hidden = first(host,r#"SELECT json_group_array(thread) FROM (
         SELECT thread_id thread FROM coordinators WHERE thread_id IS NOT NULL
         UNION SELECT substr(key,length(?1)+1) FROM settings WHERE key>=?1 AND key<?2
             AND value NOT IN ('false','null','0'))"#,["dismissed-worker:$env:","dismissed-worker:$env;"],"[]")?
-    let tree = r#"WITH RECURSIVE
+    let nodes = std.json.encode(worker_tree(tx,entries,main,hidden)?)
+    let tree = r#"WITH
         bots AS (SELECT value bot,coalesce(value->>'threadId',value->>'id') lead,value->>'projectId' project FROM json_each(?1)),
-        roots AS (SELECT lead,id,project FROM (SELECT lead,lead id,project FROM bots WHERE lead IS NOT NULL
-            UNION ALL SELECT b.lead,j.value->>'threadId',b.project FROM bots b,json_each(b.bot,'$.threads') j
-                WHERE j.value->>'threadId' IS NOT b.lead)),
-        children AS (
-            SELECT t.thread_id id,t.project_id project,t.payload_json->>'$.lineage.parentThreadId' parent,
-                t.title,t.payload_json body FROM orchestration_v2_projection_threads t
-            WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-              AND t.payload_json->>'$.lineage.relationshipToParent' IN ('project-thread','subagent')
-              AND t.thread_id NOT GLOB 'tot-*:*' AND t.thread_id NOT IN (SELECT value FROM json_each(?3))
-              AND t.project_id IN (SELECT project FROM bots)
-        ),
-        tree(root,id,project) AS (
-            SELECT lead,id,project FROM roots
-            UNION SELECT ?2,?2,NULL WHERE ?2!=''
-            UNION SELECT tree.root,c.id,c.project FROM tree JOIN children c ON c.parent=tree.id
-              WHERE tree.project IS NULL OR tree.project=c.project
-        ),
+        tree AS (SELECT value->>'root' root,value->>'id' id,value->>'project' project,value->>'parent' parent FROM json_each(?2)),
         workers AS (
-            SELECT tree.root,c.id,coalesce((SELECT lead FROM roots WHERE roots.id=c.parent),c.parent) parent,c.title,r.status,c.body->>'settledAt' settled,r.completed_at,
-                json_object('threadId',c.id,'title',c.title,'status',r.status,'runId',r.run_id,
+            SELECT tree.root,tree.id,tree.parent,c.title,r.status,c.payload_json->>'settledAt' settled,r.completed_at,
+                json_object('threadId',c.thread_id,'title',c.title,'status',r.status,'runId',r.run_id,
                   'activeRunId',CASE WHEN r.status IN ('preparing','starting','running','waiting') THEN r.run_id END,
-                  'branch',c.body->>'branch','worktree',c.body->>'worktreePath','group',json(c.body->'group'),
+                  'branch',c.payload_json->>'branch','worktree',c.payload_json->>'worktreePath','group',json(c.payload_json->'group'),
                   'driverKind',r.provider,'model',r.payload_json->>'$.modelSelection.model',
                   'finishedAtMs',CAST(round(unixepoch(r.completed_at,'subsec')*1000) AS INTEGER),
-                  'settled',json(CASE WHEN c.body->>'settledAt' IS NULL THEN 'false' ELSE 'true' END)) detail
-            FROM tree JOIN children c ON c.id=tree.id
-            JOIN orchestration_v2_projection_runs r ON r.thread_id=c.id
-            WHERE r.run_id=(
-                SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=c.id
+                  'settled',json(CASE WHEN c.payload_json->>'settledAt' IS NULL THEN 'false' ELSE 'true' END)) detail
+            FROM tree JOIN orchestration_v2_projection_threads c ON c.thread_id=tree.id
+            JOIN orchestration_v2_projection_runs r ON r.thread_id=c.thread_id
+            WHERE tree.parent!='' AND r.run_id=(
+                SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=c.thread_id
                 ORDER BY status IN ('preparing','starting','running','waiting') DESC,ordinal DESC LIMIT 1)
         )"#
     if compact {
         // Use the same thread tree as Project work, with only the registered
         // chat inventory and nonzero activity counts in the model's context.
-        let summary = r#"SELECT json_group_array(json_patch(p.value,json_object(
+        let summary = r#", active AS (SELECT parent,sum(status IN ('preparing','starting','running')) running,
+                sum(status='waiting') waiting,sum(status='queued') queued FROM workers WHERE settled IS NULL GROUP BY parent)
+            SELECT json_group_array(json_patch(p.value,json_object(
             'leadStatus',CASE WHEN bot->>'working' THEN 'running' WHEN bot->>'starting' THEN 'starting'
                 WHEN bot->>'activeRunId' IS NOT NULL THEN 'waiting' WHEN bot->>'queued' THEN 'queued' END,
-            'activeThreads',nullif((SELECT count(*) FROM workers WHERE parent=lead AND settled IS NULL
-                AND status IN ('preparing','starting','running')),0),
-            'waitingThreads',nullif((SELECT count(*) FROM workers WHERE parent=lead AND settled IS NULL AND status='waiting'),0),
-            'queuedThreads',nullif((SELECT count(*) FROM workers WHERE parent=lead AND settled IS NULL AND status='queued'),0)))
-            ORDER BY p.key) FROM json_each(?4) p LEFT JOIN bots ON project=p.value->>'projectId'"#
-        return first(tx,"$tree $summary",[entries.clone(),main.clone(),hidden,main_projects(host,tx)?],"[]")?
+            'activeThreads',nullif(active.running,0),'waitingThreads',nullif(active.waiting,0),'queuedThreads',nullif(active.queued,0)))
+            ORDER BY p.key) FROM json_each(?3) p LEFT JOIN bots ON project=p.value->>'projectId'
+            LEFT JOIN active ON active.parent=lead"#
+        return first(tx,"$tree $summary",[entries.clone(),nodes,main_projects(host,tx)?],"[]")?
     }
     let catalog = r#", issue_links AS (
         SELECT tree.root,tree.id,json_group_array(json_object('host',i.value->>'host',
@@ -347,22 +411,24 @@ priv fn channel_workers(host: Tx, tx: Tx, env: str, entries: str, main: str, com
           AND i.value->>'host' IN ('source.tanstack.com','github.com') AND json_type(i.value,'$.repository')='text'
           AND json_type(i.value,'$.number')='integer' AND i.value->>'number'>0 AND i.value->>'state' IN ('open','closed')
         GROUP BY tree.root,tree.id
-    ) SELECT json_object('activityWorkers',json((SELECT json_group_array(json_object(
+    ), live AS (SELECT parent,json_group_array(json(detail) ORDER BY id) items FROM workers
+      WHERE settled IS NULL AND status IN ('preparing','starting','running','waiting','queued') GROUP BY parent),
+    past AS (SELECT parent,json_group_array(json(detail) ORDER BY coalesce(settled,completed_at) DESC,id) items FROM workers
+      WHERE settled IS NOT NULL OR status IN ('completed','failed','interrupted','cancelled','rolled_back') GROUP BY parent),
+    nested AS (SELECT root,json_group_object(parent,json(items)) items FROM (
+        SELECT root,parent,json_group_array(json(detail) ORDER BY id) items FROM workers
+        WHERE parent!=root AND settled IS NULL AND status IN ('preparing','starting','running','waiting','queued') GROUP BY root,parent) GROUP BY root),
+    links AS (SELECT root,json_group_object(id,json(items)) items FROM issue_links GROUP BY root)
+    SELECT json_object('activityWorkers',json((SELECT json_group_array(json_object(
             'threadId',id,'rootThreadId',root,'title',title) ORDER BY id)
             FROM workers WHERE status='running' AND settled IS NULL)),
           'projectBots',json((SELECT json_group_array(json_set(bot,
-            '$.issueLinks',json((SELECT json_group_object(id,json(items)) FROM issue_links WHERE root=lead)),
-            '$.workers',json((SELECT json_group_array(json(detail) ORDER BY id) FROM workers
-                WHERE parent=lead AND settled IS NULL AND status IN ('preparing','starting','running','waiting','queued'))),
-            '$.subagents',json((SELECT json_group_object(parent,json(items)) FROM (
-                SELECT parent,json_group_array(json(detail) ORDER BY id) items FROM workers
-                WHERE root=lead AND parent!=lead AND settled IS NULL AND status IN ('preparing','starting','running','waiting','queued')
-                GROUP BY parent))),
-            '$.settledWorkers',json((SELECT json_group_array(json(detail) ORDER BY coalesce(settled,completed_at) DESC,id) FROM workers
-                WHERE parent=lead AND (settled IS NOT NULL OR status IN ('completed','failed','interrupted','cancelled','rolled_back')))))
+            '$.issueLinks',json(coalesce(links.items,'{}')),'$.workers',json(coalesce(live.items,'[]')),
+            '$.subagents',json(coalesce(nested.items,'{}')),'$.settledWorkers',json(coalesce(past.items,'[]')))
             ORDER BY bot->>'pinned' DESC,bot->>'lastActivityAtMs' DESC,bot->>'name' COLLATE NOCASE,bot->>'id')
-            FROM bots)))"#
-    first(tx,"$tree $catalog",[entries.clone(),main.clone(),hidden],"")?
+            FROM bots LEFT JOIN links ON links.root=lead LEFT JOIN live ON live.parent=lead
+              LEFT JOIN nested ON nested.root=lead LEFT JOIN past ON past.parent=lead)))"#
+    first(tx,"$tree $catalog",[entries.clone(),nodes],"")?
 }
 
 fn project_overview(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
@@ -410,5 +476,35 @@ test "channel workers follow registered roots and exclude unrelated activity" {
             AND ?1->>'$.projectBots[0].subagents.active[0].threadId'='nested'
             AND json_array_length(?1,'$.projectBots[0].settledWorkers')=1
             AND ?1->>'$.projectBots[0].settledWorkers[0].threadId'='closed'"#,inventory,"")? == "1"
+    }
+}
+
+test "a project catalog holds thousands of workers without exhausting the query" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        // Ten leads with 520 finished workers each. The first worker of every
+        // lead has a running child.
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+                runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<5209)
+            SELECT 'w'||i,'p'||(i%10),'Task '||i,'codex','approval-required','default','now','now',
+                json_object('lineage',json_object('parentThreadId',CASE WHEN i<5200 THEN 'lead'||(i%10) ELSE 'w'||(i-5200) END,
+                    'relationshipToParent','project-thread')),'codex' FROM n"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
+            status,requested_at,completed_at,payload_json) SELECT 'run-'||thread_id,thread_id,1,'codex','codex',
+            CASE WHEN payload_json->>'$.lineage.parentThreadId' GLOB 'w*' THEN 'running' ELSE 'completed' END,'now','2026-01-01','{}'
+            FROM orchestration_v2_projection_threads"#,[])?
+        let entries = scalar(tx,r#"WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<?1-1)
+            SELECT json_group_array(json_object('projectId','p'||i,'name','Project '||i,'threadId','lead'||i) ORDER BY i) FROM n"#,"10","")?
+        let inventory = channel_workers(tx,tx,"env",entries,"")?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.activityWorkers')=10
+            AND (SELECT sum(json_array_length(value,'$.settledWorkers')) FROM json_each(?1,'$.projectBots'))=5200
+            AND ?1->>'$.projectBots[3].settledWorkers[0].threadId'='w1003'
+            AND ?1->>'$.projectBots[3].subagents.w3[0].threadId'='w5203'"#,inventory,"")? == "1"
     }
 }

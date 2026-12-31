@@ -1,3 +1,4 @@
+mod attachment_download;
 mod history;
 pub(crate) mod chat_updates;
 pub(crate) mod work_window;
@@ -1212,12 +1213,15 @@ impl Host {
         Ok(url.to_string())
     }
     pub(crate) fn attachment_bytes(&self, item: &Attachment) -> Result<Vec<u8>, String> {
-        use std::io::Read;
+        self.attachment_bytes_while(item, &|| true)
+    }
+    /// Like [`Host::attachment_bytes`], but stops once `wanted` turns false.
+    pub(crate) fn attachment_bytes_while(&self, item: &Attachment, wanted: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
         let limit = if item.is_image() { 10 * 1024 * 1024 } else { 50 * 1024 * 1024 };
         if item.size_bytes > limit { return Err("This attachment exceeds the download limit.".into()); }
         let url = self.attachment_url(item)?;
         let published_image = url.path() == "/api/media" && item.is_image();
-        let response = self.response(self.client.get(url))?;
+        let response = self.response(self.client.get(url.clone()))?;
         if published_image {
             let mime = response.headers().get("content-type").and_then(|value| value.to_str().ok())
                 .and_then(|value| value.split(';').next());
@@ -1226,8 +1230,7 @@ impl Host {
                 return Err("The host returned an unexpected image format.".into());
             }
         }
-        let mut bytes = Vec::new();
-        response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "The attachment download was interrupted.")?;
+        let bytes = self.download_body(url, response, item, limit, wanted)?;
         if bytes.is_empty() || bytes.len() as u64 > limit || (item.size_bytes != 0 && bytes.len() as u64 != item.size_bytes) {
             return Err("The attachment download is incomplete.".into());
         }
@@ -1510,6 +1513,31 @@ impl Host {
             return Err("The host did not confirm this attachment.".into());
         }
         Ok(record)
+    }
+    /// Copies a sent attachment into a new draft upload without moving its bytes through this
+    /// device. `None` means the host cannot copy it, so download and upload it instead.
+    pub(crate) fn copy_attachment(&self, item: &Attachment) -> Result<Option<Attachment>, String> {
+        if self.attachment_url(item)?.path() != "/api/photo" { return Ok(None); }
+        let response = self.send_request(
+            self.client
+                .post(self.origin.join("/api/photo/copy").unwrap())
+                .timeout(Duration::from_secs(60))
+                .header("x-tot-request", "1")
+                .json(&json!({ "id": item.id })),
+        )?;
+        // Hosts without this route answer 404, or 401 or 403 when paired.
+        if response.status().is_client_error() { return Ok(None); }
+        let copy: Attachment = Self::decode_blocking_json(
+            self.validate_response(response)?, "The host returned an unreadable response.",
+        )?;
+        if copy.id.is_empty() || copy.id == item.id {
+            return Err("The host did not confirm this attachment.".into());
+        }
+        if item.size_bytes != 0 && copy.size_bytes != item.size_bytes {
+            let _ = self.discard_attachment(&copy.id);
+            return Err("The attachment copy is incomplete.".into());
+        }
+        Ok(Some(copy))
     }
     /// Releases a draft attachment that was removed before sending.
     pub fn discard_attachment(&self, id: &str) -> Result<(), String> {

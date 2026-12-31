@@ -548,7 +548,8 @@ impl DesktopClient {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        self.get_json("/api/act-as")
+        // Older hosts ignore the view and return the full catalog, which decodes the same.
+        self.get_json("/api/act-as?view=personas")
     }
 
     pub fn save_persona(

@@ -19,6 +19,11 @@ test "pending text bounds the next provider read without changing the startup or
         assert stream_read_wait(wire,500_000)<=500_000
         wire.deltas.next_flush=std.sys.Clock.now()
         assert stream_read_wait(wire,800_000_000)==0
+        wire.deltas=AssistantDeltas {}
+        wire.commands=CommandDeltas { bytes: 7, next_flush: std.sys.Clock.now()+50_000_000 }
+        assert stream_read_wait(wire,800_000_000)<=50_000_000
+        wire.commands.next_flush=std.sys.Clock.now()
+        assert stream_read_wait(wire,800_000_000)==0
     }
 }
 
@@ -57,6 +62,136 @@ test "Codex recorded steer interrupts only the previous answer even when the RPC
                   AND m.payload_json->>'text'=i.payload_json->>'text'"#,[],"")?=="first part:interrupted|new answer:completed"
             assert first(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")?=="succeeded"
             assert child.wait_within(2_000_000_000)? is .Some(.Code { code: 0 })
+        }
+    }
+}
+
+priv fn command_event(mut wire: CodexWire, id: str, delta: str, turn: str="turn/1") {
+    let frame = "{\"method\":\"item/commandExecution/outputDelta\",\"params\":{\"threadId\":\"native/u1\",\"turnId\":\"$turn\",\"itemId\":\"$id\",\"delta\":${std.json.encode(delta)}}}"
+    let .Ok(value) = try std.json.decode<std.json.Value>(frame) else { assert false; return }
+    wire.pending.push(value)
+}
+
+priv fn command_item(mut wire: CodexWire, id: str, stage: str, output: str="null") {
+    let status = if stage == "started" { "inProgress" } else { "completed" }
+    let frame = "{\"method\":\"item/$stage\",\"params\":{\"threadId\":\"native/u1\",\"turnId\":\"turn/1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"$id\",\"command\":\"build\",\"status\":\"$status\",\"aggregatedOutput\":$output}}}"
+    let .Ok(value) = try std.json.decode<std.json.Value>(frame) else { assert false; return }
+    wire.pending.push(value)
+}
+
+test "Codex command output shares writes without changing the stored result" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        for (scenario,open) in [("complete","cancelled"),("interrupted","interrupted"),("disconnect","failed")] {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            let now = "2026-01-01T00:00:00.000Z"
+            let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+            let _ = dispatch_project(db,project,"project",now)?
+            let create = std.json.decode<std.json.Value>(r#"{"type":"thread.create","commandId":"create","threadId":"t/1","projectId":"p",
+                "createdBy":"user","creationSource":"web","title":"Thread","branch":null,"worktreePath":null,
+                "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"local","model":"example"}}"#)?
+            let _ = dispatch_thread(db,create,now)?
+            let start = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"send","threadId":"t/1",
+                "dispatchMode":{"type":"start_immediately"},"text":"hi","messageId":"m:1","attachments":[],
+                "createdBy":"user","creationSource":"web"}"#)?
+            let _ = start_turn(db,start,AdapterTarget { driver: "codex", instance: "local", shared_session: true },now)?
+            let .Some(job) = claim_effect(db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
+            let child = codex_spawn(protocol_child(scenario))?
+            defer std.sys.IoChild.abort(move child)
+            let wire = codex_wire()
+            let deadline = std.sys.Clock.now() + 5_000_000_000
+            codex_initialize(mut child,mut wire,deadline)?
+            let plan = load_codex_start(tx,job)?
+            let started = codex_start(db,job,mut child,mut wire,deadline)?
+            check_db(SQLite.exec(db,r#"CREATE TABLE writes(item TEXT);
+                CREATE TRIGGER count_writes AFTER UPDATE ON tot_codex_output BEGIN INSERT INTO writes VALUES(new.item_id); END;"#))?
+
+            // Bytes stay bounded even when the timed flush is far away.
+            let item = std.json.decode<std.json.Value>(r#"{"type":"commandExecution","id":"bytes","command":"build","status":"inProgress"}"#)?
+            transaction(db,true,|mut t: Tx| -> () { codex_tool_item(t,plan,started,item,"item/started")? })?
+            let batch = CommandDeltas { next_flush: std.sys.Clock.now()+60_000_000_000 }
+            let sent = 0u64
+            for _ in 0..12 {
+                append_command(db,plan,started,mut batch,"bytes","🩸".repeat(1000))?
+                batch.next_flush = std.sys.Clock.now()+60_000_000_000
+                sent += 4000
+                assert batch.bytes < 32_768
+                let stored = std.text.parse_i64(first(tx,"SELECT length(CAST(coalesce(output,'') AS BLOB)) FROM tot_codex_output",[],"")?) ?? 0i64
+                assert stored.to_u64()+batch.bytes == sent
+            }
+            assert first(tx,"SELECT count(*) FROM writes",[],"")? == "1"
+            // Another command joins the waiting write without forcing it.
+            append_command(db,plan,started,mut batch,"other","x")?
+            assert first(tx,"SELECT count(*) FROM writes",[],"")? == "1"
+            flush_commands(db,plan,started,mut batch)?
+            assert first(tx,"SELECT length(output) FROM tot_codex_output",[],"")? == "12000"
+
+            let expected = ""
+            command_event(mut wire,"early","dropped before start")
+            command_item(mut wire,"early","started")
+            command_item(mut wire,"many","started")
+            for i in 0..300 {
+                let line = "é🩸 $i\n"
+                command_event(mut wire,"many",line)
+                expected.push(line)
+            }
+            command_event(mut wire,"many","foreign","other")
+            command_item(mut wire,"open","started")
+            command_event(mut wire,"open","one ")
+            command_event(mut wire,"many","tail")
+            command_event(mut wire,"open","two")
+            let pairs = ""
+            for i in 0..100 {
+                command_event(mut wire,"many","m$i ")
+                command_event(mut wire,"open","🩸$i ")
+                expected.push(if i == 0 { "tailm0 " } else { "m$i " })
+                pairs.push("🩸$i ")
+            }
+            command_item(mut wire,"many","completed")
+            command_event(mut wire,"many","late")
+            command_item(mut wire,"silent","started")
+            command_item(mut wire,"silent","completed")
+            command_item(mut wire,"full","started")
+            for _ in 0..64 { command_event(mut wire,"full","é".repeat(512)) }
+            command_item(mut wire,"full","completed")
+            command_item(mut wire,"over","started")
+            for _ in 0..64 { command_event(mut wire,"over","é".repeat(512)) }
+            for _ in 0..8 { command_event(mut wire,"over","x") }
+            command_item(mut wire,"over","completed")
+            command_item(mut wire,"final","started")
+            command_event(mut wire,"final","streamed")
+            command_item(mut wire,"final","completed","\"aggregate\"")
+            command_event(mut wire,"open"," three")
+            command_event(mut wire,"open"," four")
+
+            let usage = make_codex_turn_token_usage_state()
+            let error = try {
+                let _ = codex_stream(db,plan,started,mut child,mut wire,deadline,mut usage)?
+                ""
+            } catch { CodexError { reason } => reason, other => fail other }
+            // A live provider session carries this wire into its next turn.
+            assert wire.commands.bytes == 0
+            if scenario == "disconnect" {
+                assert error == "closed stdout"
+                let partial = complete_active_codex_turn_token_usage(mut usage)
+                transaction(db,true,|mut t: Tx| -> () { fail_local_start_with_usage(t,job.id,error,false,partial)? })?
+            } else { assert error == "" }
+            replay_thread(db,"t/1")?
+            for (id,status,output,omitted) in [("many","completed",expected.clone(),""),("silent","completed","",""),
+                ("full","completed","é".repeat(32768),""),("over","completed","","1"),("final","completed","aggregate",""),
+                ("early",open.clone(),"",""),("open",open.clone(),"one two$pairs three four",""),("bytes",open.clone(),"🩸".repeat(12000),"")] {
+                let row = "SELECT coalesce(payload_json->>'KEY','') FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?"
+                let key = "turn-item:provider:codex:native-item:$id"
+                assert scalar(tx,row.replace("KEY","status"),key,"")? == status
+                assert scalar(tx,row.replace("KEY","output"),key,"")? == output
+                assert scalar(tx,row.replace("KEY","outputOmitted"),key,"")? == omitted
+            }
+            // 643 fragments, 200 of them alternating between two commands. Timed flushes may add a few on a busy machine.
+            assert first(tx,"SELECT count(*)<100 FROM writes",[],"")? == "1"
+            assert first(tx,"SELECT count(*) FROM tot_codex_output",[],"")? == "0"
+            child.close_stdin()
         }
     }
 }

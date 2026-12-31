@@ -141,6 +141,8 @@ pub(crate) struct Viewer {
     pub error: Option<String>,
     pub(super) file: Option<Attachment>,
     pub(super) document: Option<Document>,
+    /// Dropped with the preview, which stops its download.
+    pub(super) open: Arc<()>,
 }
 
 /// Open the draft `id` on the current page in the preview, reading the uploaded copy or, while
@@ -166,6 +168,7 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
         error: None,
         file,
         document,
+        open: Arc::default(),
     });
     if !image {
         document_preview::load_text(s);
@@ -175,8 +178,9 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
         DraftStatus::Ready(a) => a.mime_type.clone(),
         _ => crate::host::attachment_mime(&item.name).to_owned(),
     };
+    let open = Arc::downgrade(&s.media.viewer.as_ref().unwrap().open);
     let read: Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send> = match (&item.status, item.local_bytes()) {
-        (DraftStatus::Ready(a), _) => { let host = s.host.clone(); let a = a.clone(); Box::new(move || host.attachment_bytes(&a)) }
+        (DraftStatus::Ready(a), _) => { let host = s.host.clone(); let a = a.clone(); Box::new(move || host.attachment_bytes_while(&a, &|| open.strong_count() > 0)) }
         (_, Some(local)) => Box::new(move || local),
         _ => { s.media.viewer.as_mut().unwrap().error = Some("This image isn’t available yet.".into()); return; }
     };
@@ -251,12 +255,14 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
         error: None,
         file: Some(file.clone()),
         document: (!image).then(|| document_preview::classify(&file.name, &file.mime_type)),
+        open: Arc::default(),
     });
     if !image {
         document_preview::open_sent(s);
         return;
     }
-    if s.media.viewer.as_ref().is_some_and(|v| v.picture.is_some()) { return; }
+    let Some(viewer) = s.media.viewer.as_ref().filter(|v| v.picture.is_none()) else { return; };
+    let open = Arc::downgrade(&viewer.open);
     let host = s.host.clone();
     let file = file.clone();
     let mime = if file.mime_type.is_empty() {
@@ -268,7 +274,7 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
         s.media.full.set_waker(wake.clone());
     }
     s.media.full.request((), move |_| {
-        host.attachment_bytes(&file).and_then(|bytes| decode_picture(bytes, &mime))
+        host.attachment_bytes_while(&file, &|| open.strong_count() > 0).and_then(|bytes| decode_picture(bytes, &mime))
     });
 }
 
@@ -369,7 +375,7 @@ pub(super) fn open_link(s: &mut State, message: &str, src: &str, tx: &mut Tx) ->
     s.media.viewer = Some(Viewer {
         id: src.to_owned(), name, size: 0, image: true,
         source: ViewerSource::Sent { page: s.page.clone() },
-        picture: None, error: None, file: None, document: None,
+        picture: None, error: None, file: None, document: None, open: Arc::default(),
     });
     if let Some(wake) = &s.wake { s.media.full.set_waker(wake.clone()); }
     s.media.full.request((), move |_| {
@@ -408,6 +414,8 @@ fn decode(cache: &ImageCache, bytes: Vec<u8>, mime: &str, width: f32) -> Result<
 pub(crate) fn load_visible(s: &mut State) -> bool {
     let now = Instant::now();
     s.media.next_check = now + Duration::from_secs(5);
+    s.media.inline_images.release_expired(now);
+    s.media.full_previews.release_expired(now);
     if s.media.inline_refs.is_none() {
         s.media.inline_refs = Some(inline_refs(s));
     }

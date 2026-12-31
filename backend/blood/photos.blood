@@ -18,6 +18,60 @@ fn wav_bytes(bytes: [u8]) -> bool {
     bytes.len > 44 && std.enc.hex_str(bytes[0..4]) == "52494646" && std.enc.hex_str(bytes[8..12]) == "57415645"
 }
 
+// Every pending attachment passes the same checks, whether its bytes arrive
+// from the device or already belong to a sent message.
+priv fn save_upload(tx: Tx, owner: str, label: str, mime: str, bytes: [u8]) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let size = bytes.len
+    if !upload_mime(mime) { return denied(415,"Invalid attachment type.") }
+    let image = mime.starts_with("image/")
+    if size == 0 || size > 52428800 || (image && size > 10485760) {
+        return denied(413,"Choose an image up to 10 MiB or a file up to 50 MiB.")
+    }
+    if image && !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
+    if mime == "audio/wav" && !wav_bytes(bytes) { return denied(415,"Invalid WAV recording.") }
+    let name = std.text.replace(std.text.replace(label.trim(),"/","_"),"\\","_")
+    for c in std.bytes.of_str(name) {
+        if c < 32 || c == 127 { return denied(400,"Invalid file name.") }
+    }
+    if name == "" { name = "photo" }
+    let id = std.Uuid.v4()?.text()
+    let meta = first(tx,r#"SELECT json_object('id',?1,'type',?5,'name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))"#,
+        [id.clone(),reply_excerpt(name,180),mime.clone(),"$size",if image { "image" } else { "file" }],"")?
+    run_sql(tx,"DELETE FROM tot_photos WHERE message_id IS NULL AND uploaded<=unixepoch()-82800",[])?
+    store_photo(tx,id,owner,meta,image,bytes)?
+    let view = scalar(tx,"SELECT json_set(?1,'$.url','/api/photo?id='||(?1->>'id'))",meta,"")?
+    http.Response.json(201,std.json.decode<std.json.Value>(view)?)
+}
+
+priv struct StoredFile { name: str, mime: str, bytes: Vec<u8> }
+
+// Close the row before the caller writes, so SQLite releases its own copy of a large file.
+priv fn stored_file(tx: Tx, sql: str, id: str) -> Option<StoredFile> needs { SQLite } fails { DbError } {
+    let row = statement(tx,sql,[id.clone()])?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? { return .None }
+    .Some(StoredFile { name: column(row,3)?, mime: column(row,0)?, bytes: stored_bytes(row)? })
+}
+
+// Editing a sent message needs its files as a new draft. Copy them here so the
+// device does not download and re-upload bytes this host already holds. The
+// source stays untouched and the copy is an ordinary pending upload.
+priv fn copy_sent_file(host: Tx, tx: Tx, owner: str, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let id = field(doc.root(),"id")
+    if id == "" { return denied(400,"Missing photo ID.") }
+    let found = stored_file(host,r#"SELECT preview->>'mimeType',data,preview->>'type',preview->>'name',typeof(data)
+        FROM tot_downloadable_photos WHERE id=? LIMIT 1"#,id)?
+    if found.is_none() {
+        found = stored_file(tx,r#"SELECT meta->>'mimeType',data,meta->>'type',meta->>'name',typeof(data)
+            FROM tot_photos WHERE id=? AND message_id IS NOT NULL"#,id)?
+    }
+    if found is .Some(file) { return save_upload(tx,owner,file.name,file.mime,file.bytes.view_of())? }
+    denied(404,"This attachment is no longer available.")
+}
+
 fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let device = chat_device(host,req)?
@@ -25,40 +79,20 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
         let archived = statement(host,r#"SELECT preview->>'mimeType',data,preview->>'type',preview->>'name',typeof(data)
             FROM tot_downloadable_photos WHERE id=? LIMIT 1"#,[query_arg(req,"id","")])?
         defer { let _ = SQLite.finish(archived) }
-        if next_row(archived)? { return attachment_response(req,archived)? }
+        if next_row(archived)? { return resumable(req,"a",attachment_response(req,archived)?) }
     }
     transaction(execution,req.route_id()!=39,|mut tx: Tx| -> http.Response {
         let session = chat_owner(host,tx)?
         if session == "" { return denied(409,"Reconnect to the original Tot Chat session.") }
         let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2)",[session,device.clone()],"")?
         if req.route_id() == 38 {
-            let bytes = req.body_bytes()
-            let size = bytes.len
-            let mime = req.header("Content-Type") ?? "application/octet-stream"
-            if !upload_mime(mime) { return denied(415,"Invalid attachment type.") }
-            let image = mime.starts_with("image/")
-            if size == 0 || size > 52428800 || (image && size > 10485760) {
-                return denied(413,"Choose an image up to 10 MiB or a file up to 50 MiB.")
-            }
-            if image && !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
-            if mime == "audio/wav" && !wav_bytes(bytes) { return denied(415,"Invalid WAV recording.") }
             let name = ""
             let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {
                 return denied(400,"Invalid file name.")
             }
-            name = std.text.replace(std.text.replace(name.trim(),"/","_"),"\\","_")
-            for c in std.bytes.of_str(name) {
-                if c < 32 || c == 127 { return denied(400,"Invalid file name.") }
-            }
-            if name == "" { name = "photo" }
-            let id = std.Uuid.v4()?.text()
-            let meta = first(tx,r#"SELECT json_object('id',?1,'type',?5,'name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))"#,
-                [id.clone(),reply_excerpt(name,180),mime,"$size",if image { "image" } else { "file" }],"")?
-            run_sql(tx,"DELETE FROM tot_photos WHERE message_id IS NULL AND uploaded<=unixepoch()-82800",[])?
-            store_photo(tx,id,owner,meta,image,bytes)?
-            let view = scalar(tx,"SELECT json_set(?1,'$.url','/api/photo?id='||(?1->>'id'))",meta,"")?
-            return http.Response.json(201,std.json.decode<std.json.Value>(view)?)
+            return save_upload(tx,owner,name,req.header("Content-Type") ?? "application/octet-stream",req.body_bytes())?
         }
+        if req.route_id() == 493 { return copy_sent_file(host,tx,owner,req)? }
         if req.route_id() == 40 {
             let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
             let id = field(doc.root(),"id")
@@ -74,8 +108,31 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
             (message_id IS NOT NULL OR (owner=? AND uploaded>unixepoch()-82800))"#,[id,owner])?
         defer { let _ = SQLite.finish(stmt) }
         if !next_row(stmt)? { return http.Response.status(404) }
-        attachment_response(req,stmt)?
+        resumable(req,"p",attachment_response(req,stmt)?)
     })?
+}
+
+// Attachment bytes never change under one ID, so the ID, its store and the size
+// form a strong validator. A range counts only with that validator: any other
+// request, including a plain Range, still receives the whole attachment.
+fn resumable(req: http.Request, source: str, move whole: http.Response) -> http.Response {
+    if whole.status != 200 { return whole }
+    let size = whole.body.len()
+    let tag = "\"$source-${query_arg(req,"id","")}-$size\""
+    let range = req.header("Range") ?? ""
+    if range != "" && http.if_range_matches(req.header("If-Range") ?? "",.None,.Some(tag.clone())) {
+        match http.parse_byte_range(range,size) {
+            .Unsatisfiable => return http.Response.status(416).with_header("Content-Range","bytes */$size"),
+            .Satisfied(part) => {
+                let rest = whole.body.as_bytes()[part.start..part.end].to_vec()
+                whole.status = 206
+                whole.body = .Bytes(rest)
+                whole = whole.with_header("Content-Range","bytes ${part.start}-${part.end-1}/$size")
+            },
+            _ => {},
+        }
+    }
+    whole.with_header("Accept-Ranges","bytes").with_header("ETag",tag)
 }
 
 fn photo_ids(tx: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
@@ -129,6 +186,13 @@ fn file_bytes(stmt: u64, index: i32) -> Vec<u8> needs { SQLite } fails { DbError
     bytes
 }
 
+// Uploaded images are stored as base64 text. Files and archived images are blobs.
+priv fn stored_bytes(stmt: u64) -> Vec<u8> needs { SQLite } fails { DbError } {
+    if column(stmt,4)? == "blob" { return file_bytes(stmt,1)? }
+    let .Ok(decoded) = try std.enc.base64_decode_vec(std.bytes.of_str(column(stmt,1)?),.Standard) else { fail DbError { code: 11 } }
+    decoded
+}
+
 priv fn attachment_response(req: http.Request, stmt: u64) -> http.Response needs { SQLite } fails { DbError } {
     if req.header("X-Tot-Document-Preview") == .Some("1") { return denied(404,"Preview unavailable.") }
     let mime = column(stmt,0)?
@@ -141,12 +205,7 @@ priv fn attachment_response(req: http.Request, stmt: u64) -> http.Response needs
             .with_header("Content-Security-Policy","default-src 'none'; sandbox")
             .with_header("X-Content-Type-Options","nosniff")
     }
-    let bytes = if column(stmt,4)? == "blob" {
-        file_bytes(stmt,1)?
-    } else {
-        let .Ok(decoded) = try std.enc.base64_decode_vec(std.bytes.of_str(column(stmt,1)?),.Standard) else { fail DbError { code: 11 } }
-        decoded
-    }
+    let bytes = stored_bytes(stmt)?
     if !image_type(bytes.view_of(),mime) { fail DbError { code: 11 } }
     http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
 }

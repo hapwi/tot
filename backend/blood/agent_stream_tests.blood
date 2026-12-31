@@ -54,6 +54,78 @@ test "agent stream rechecks native access and returns scoped recent history" {
     }
 }
 
+test "project history pages keep exact positions across hidden, stopped and queued rows" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        // Two interleaved threads. Pairs share an ordinal, so IDs break ties.
+        // Per ten rows: 4 replies, 3 messages, 1 tool stop; 1 hidden wake, 1 checkpoint.
+        for thread in ["a","b"] {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+                (?,'p','Lead','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[thread.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+                WITH RECURSIVE input(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM input WHERE n<199)
+                SELECT ?1||':'||printf('%03d',n),?1,?1||':run',(n/2)*10,
+                    CASE WHEN n%10 IN (0,2,4,6) THEN 'assistant_message' WHEN n%10=8 THEN 'error'
+                      WHEN n%10=9 THEN 'checkpoint' ELSE 'user_message' END,'completed','now',
+                    CASE n%10 WHEN 8 THEN '{"failure":{"class":"tool_loop"}}'
+                      WHEN 7 THEN '{"text":"private wake","delegatedCompletion":{}}'
+                      ELSE json_object('text',?1||n,'messageId',?1||'m'||n) END FROM input"#,[thread.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES(?1||':wait',?1,9,'codex','codex',NULL,'queued','now',NULL,
+                json_object('userMessageId',?1||':held','queueHeld',1))"#,[thread.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES(?1||':held',?1,?1||':wait',NULL,'user',0,'now','now',
+                '{"text":"next"}')"#,[thread.clone()])?
+            run_sql(tx,"INSERT INTO tot_project_chat VALUES('source-'||?1,'hash','env','bot','p',?1,?1||':held',?1||':wait','now')",[thread.clone()])?
+        }
+        let latest = agent_message_page(tx,"a",true,"","")?
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.thread.itemCount'=161 AND ?1->>'historyBefore'=111 AND ?1->>'nextPosition'=160
+            AND ?1->>'hasMore'=1 AND ?1->>'$.items[49].itemId'='turn-item:message:a%3Aheld' AND ?1->>'$.items[49].queueStatus'='held'
+            AND ?1->>'$.items[49].clientRequestId'='source-a' AND ?1->>'$.items[48].status'='failed'
+            AND ?1->>'$.items[48].type'='assistant_message' AND ?1->>'$.items[47].text'='a196'"#,latest,"")?=="1"
+        // Walk back with each returned cursor, then forward. Both visit every
+        // visible row once, in the same order and at the same position.
+        let backward: Vec<str> = []
+        let before = ""
+        let page = latest.clone()
+        loop {
+            assert !page.contains("private") && !page.contains("\"b")
+            backward.push(page.clone())
+            before = scalar(tx,"SELECT coalesce(?->>'historyBefore','')",page,"")?
+            if before=="" { break }
+            page = agent_message_page(tx,"a",false,before,"")?
+        }
+        assert backward.len()==4
+        let seen = "SELECT json_group_array(json(value) ORDER BY value->>'position') FROM json_each(?1)"
+        let merge = r#"SELECT json_group_array(json(value)) FROM (SELECT value FROM json_each(?1)
+            UNION ALL SELECT value FROM json_each(?2,'$.items'))"#
+        let back = "[]"
+        for part in backward { back = first(tx,merge,[back.clone(),part.clone()],"")? }
+        let forward = "[]"
+        let after = ""
+        loop {
+            let part = agent_message_page(tx,"a",false,"",after)?
+            forward = first(tx,merge,[forward.clone(),part.clone()],"")?
+            if scalar(tx,"SELECT ?->>'hasMore'",part,"")? != "1" { break }
+            after = scalar(tx,"SELECT ?->>'nextPosition'",part,"")?
+        }
+        assert scalar(tx,seen,back,"")? == forward
+        assert scalar(tx,r#"SELECT count(*)||':'||count(DISTINCT value->>'itemId')||':'||max(value->>'position')||':'||sum(key!=value->>'position')
+            FROM json_each(?)"#,forward,"")? == "161:161:160:0"
+        // A new reply joins the end of the started rows. Older pages do not move.
+        let older = agent_message_page(tx,"a",false,"111","")?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            VALUES('a:new','a','a:run',5000,'assistant_message','running','now','{"text":"new reply","streaming":true}')"#,[])?
+        assert agent_message_page(tx,"a",false,"111","")? == older.replace("\"itemCount\":161","\"itemCount\":162")
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.thread.itemCount'=162 AND ?1->>'$.items[48].text'='new reply'
+            AND ?1->>'$.items[49].position'=161 AND ?1->>'$.items[49].status'='pending'"#,agent_message_page(tx,"a",true,"","")?,"")?=="1"
+        assert agent_message_page(tx,"b",true,"","")?.contains("\"itemCount\":161")
+    }
+}
+
 test "agent stream bounds large tails without cutting the latest item" {
     provide { std.sys.Host, SQLite.Blood } {
         let db = SQLite.open(":memory:")
@@ -68,6 +140,62 @@ test "agent stream bounds large tails without cutting the latest item" {
             AND ?1->>'hasMore'=1 AND length(?1->>'$.items[0].text')=36000"#,bounded,"")? == "1"
         let huge = scalar(tx,"SELECT json_set(?,'$.items[1].text',hex(zeroblob(70000)))",page,"")?
         assert bounded_agent_page(tx,huge)? == "threads"
+    }
+}
+
+priv fn reply_row(text: str, stamp: str, extra: str) -> str {
+    "{\"type\":\"assistant_message\",\"itemId\":\"r\",\"position\":4,\"text\":$text,\"updatedAt\":\"$stamp\"$extra}"
+}
+
+priv fn reply_page(items: str, next: str) -> str { "{\"items\":[$items],\"nextPosition\":$next}" }
+
+test "opted in history sends only a growing reply's new text" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let ask = r#"{"type":"user_message","itemId":"ask","position":3,"text":"Go"}"#
+        let live = ",\"streaming\":true"
+        let before = reply_page("$ask,${reply_row("\"Café 👩\"","1",live)}","4")
+        let grown = reply_page("$ask,${reply_row("\"Café 👩\u{200d}💻\\n\\\"ok\\\"\"","2",live)}","4")
+        let frame = wh_json(history_frame(tx,before,6,grown,true)?)?
+        assert std.json.encode(frame) == std.json.encode(wh_json(
+            "{\"v\":1,\"sequence\":6,\"base\":5,\"drop\":0,\"keep\":1,\"append\":{\"itemId\":\"r\",\"at\":10,\"text\":\"\u{200d}💻\\n\\\"ok\\\"\",\"updatedAt\":\"2\"}}")?)
+        // Existing clients keep complete items.
+        let plain = history_frame(tx,before,6,grown)?
+        assert !plain.contains("\"append\"") && plain.contains("Café 👩\u{200d}💻")
+        assert history_frame(tx,"",1,grown,true)? == "{\"v\":1,\"sequence\":1,\"page\":$grown}"
+        // Page metadata and a sliding window still travel with the new text.
+        let meta = wh_json(history_frame(tx,before,6,reply_page(reply_row("\"Café 👩!\"","2",live),"5"),true)?)?
+        assert meta.get("drop")?.as_i64()==.Some(1) && meta.get("keep")?.as_i64()==.Some(0)
+        assert meta.get("meta")?.get("nextPosition")?.as_i64()==.Some(5) && attr(meta.get("append")?,"text")=="!"
+        for changed in [
+            reply_page("$ask,${reply_row("\"Cafe 👩 edited\"","2",live)}","4"),
+            reply_page("$ask,${reply_row("\"Café\"","2",live)}","4"),
+            reply_page("$ask,${reply_row("\"Café 👩!\"","2",",\"streaming\":false")}","4"),
+            reply_page("$ask,${reply_row("\"Café 👩!\"","2",",\"streaming\":true,\"photos\":[]")}","4"),
+            reply_page("$ask,${reply_row("null","2",live)}","4"),
+            reply_page("$ask,${reply_row("\"Café 👩!\"","2",live)},{\"type\":\"user_message\",\"itemId\":\"n\",\"position\":5,\"text\":\"Next\"}","5"),
+            reply_page("${ask.replace("Go","Went")},${reply_row("\"Café 👩!\"","2",live)}","4"),
+            reply_page(ask,"3")
+        ] {
+            assert !history_frame(tx,before,6,changed,true)?.contains("\"append\"")
+        }
+        assert history_frame(tx,before,6,reply_page(ask,"3"),true)?.contains("\"reset\":true")
+        let empty = reply_page("$ask,${reply_row("\"\"","1",live)}","4")
+        assert !history_frame(tx,empty,6,before,true)?.contains("\"append\"")
+        // An edit of the same byte length replaces the item, alone or together with new text.
+        let edited = reply_page("$ask,${reply_row("\"Cafe\u{301}👩\"","2",live)}","4")
+        assert edited.len()==before.len()
+        assert !history_frame(tx,before,6,edited,true)?.contains("\"append\"")
+        let longer = reply_page("$ask,${reply_row("\"Cafe\u{301}👩!\"","3",live)}","4")
+        assert !history_frame(tx,before,6,longer,true)?.contains("\"append\"")
+        assert attr(wh_json(history_frame(tx,edited,7,longer,true)?)?.get("append")?,"text")=="!"
+        // Embedded NULs count as bytes, not as the end of the reply.
+        let nul = history_frame(tx,reply_page(reply_row("\"a\\u0000b\"","1",live),"4"),6,reply_page(reply_row("\"a\\u0000bc\"","2",live),"4"),true)?
+        let part = wh_json(nul)?.get("append")?
+        assert part.get("at")?.as_i64()==.Some(3) && attr(part,"text")=="c"
     }
 }
 
@@ -153,5 +281,42 @@ test "tool summaries keep mixed events in order and stay inside their thread" {
         let foreign = r#"{"items":[{"itemId":"other-1","type":"command_execution"},{"itemId":"w-1","type":"command_execution"}]}"#
         assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.items[0].title' IS NULL
             AND ?1->>'$.items[1].title'='Git command'"#,tool_summaries(tx,"w",foreign)?,"")? == "1"
+    }
+}
+
+test "older worker pages load in very long threads and cross long private runs" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads
+            SELECT value,'p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex'
+            FROM json_each('["w","other"]')"#,[])?
+        // Ranking this many items at once exceeds the query limit.
+        // Pairs share an ordinal, so the item ID breaks the tie. Items 20000
+        // to 29999 are private. A second thread interleaves the first ones.
+        for batch in 0..6 {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+                WITH RECURSIVE input(n) AS (VALUES(?1*10000) UNION ALL SELECT n+1 FROM input WHERE n<?1*10000+9999)
+                SELECT printf('w-%06d',n),'w',n/2,CASE WHEN n/10000=2 THEN 'reasoning' WHEN n%3=0 THEN 'assistant_message'
+                    ELSE 'checkpoint' END,'completed','now',json_object('note',hex(zeroblob(1000))) FROM input"#,["$batch"])?
+        }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            SELECT 'other-'||turn_item_id,'other',ordinal,'assistant_message','completed','now','{}'
+            FROM orchestration_v2_projection_turn_items WHERE thread_id='w' AND ordinal<100"#,[])?
+        // Each case is (before, after, [first position, last position, historyBefore]).
+        for c in [("45000","","[44950,44999,44950]"),("60","","[10,59,10]"),("30","","[0,29,null]"),
+                  ("30010","","[19960,30009,19960]"),("","19989","[19990,30039,19990]"),
+                  ("9007199254740991","","[59950,59999,59950]"),("0","","[null,null,null]")] {
+            let .Text(page) = worker_window(tx,"w",false,false,c.0,c.1)?.body else { fail NotFound {} }
+            assert scalar(tx,r#"SELECT json_array(?1->>'$.items[0].position',?1->>'nextPosition',?1->>'historyBefore')
+                WHERE ?1->>'$.thread.itemCount'=60000"#,page,"")? == c.2
+            // Every row keeps its own position and order.
+            assert scalar(tx,r#"SELECT count(*) FROM json_each(?1,'$.items') WHERE
+                value->>'itemId' IS NOT printf('w-%06d',value->>'position')"#,page,"")? == "0"
+        }
     }
 }

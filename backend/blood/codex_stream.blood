@@ -24,6 +24,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             next_poll = clock + 100_000_000
             if forced_turn(tx,plan)? {
                 flush_assistant(db,plan,started,mut wire.deltas)?
+                flush_commands(db,plan,started,mut wire.commands)?
                 let total = peek_codex_turn_token_usage(usage,started.native_turn,false)
                 transaction(db,true,|mut t: Tx| -> () { settle_codex(t,plan,started,"interrupted",total)? })?
                 let _ = complete_codex_turn_token_usage(mut usage,started.native_turn,false)
@@ -32,6 +33,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         if interrupt_id == "" && clock >= next_poll {
             flush_assistant(db,plan,started,mut wire.deltas)?
+            flush_commands(db,plan,started,mut wire.commands)?
             next_poll = clock + 100_000_000
             if claim_interrupt(tx,plan,started)? {
                 wire.serial += 1
@@ -140,7 +142,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         if attr(params,"turnId") != started.native_turn { continue }
         if method == "item/commandExecution/outputDelta" {
-            command_delta(tx,plan,started,attr(params,"itemId"),attr(params,"delta"))?
+            append_command(db,plan,started,mut wire.commands,attr(params,"itemId"),attr(params,"delta"))?
         } else if method == "item/agentMessage/delta" {
             append_assistant(db,plan,started,mut wire.deltas,attr(params,"itemId"),attr(params,"delta"))?
         } else if method == "item/started" || method == "item/completed" {

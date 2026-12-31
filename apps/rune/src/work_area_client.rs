@@ -207,12 +207,13 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/targets", &[("projectId", project_id)])
     }
 
-    pub(crate) fn search_project(&self, query: &CodeQuery) -> Result<SearchPage, String> {
+    pub(crate) fn search_project(&self, query: &CodeQuery, windows: usize) -> Result<SearchPage, String> {
         let flag = |enabled| if enabled { "1" } else { "0" };
         self.get_json("/api/workbench/files", &[
             ("projectId", &query.project), ("target", &query.target),
             ("view", "search"), ("q", &query.text), ("case", flag(query.case)),
             ("word", flag(query.word)), ("regex", flag(query.regex)), ("cursor", &query.cursor),
+            ("windows", &windows.to_string()),
         ])
     }
 
@@ -704,6 +705,12 @@ pub(crate) struct SearchPage {
     pub scanned: usize,
     pub total: usize,
     pub skipped: usize,
+    /// Windows this response consumed. Older hosts scan one and omit it.
+    #[serde(default)]
+    pub windows: usize,
+    /// Cursor of the last window scanned, when the host scanned several.
+    #[serde(default)]
+    pub position: String,
 }
 
 #[derive(Clone, Deserialize)]

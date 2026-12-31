@@ -49,8 +49,11 @@ fn retry(s: &mut State, text: String, files: Vec<Attachment>) {
     s.recovery.job.request((), move |_| {
         let mut uploaded = Vec::new();
         for file in files {
-            let copy = host.attachment_bytes(&file)
-                .and_then(|bytes| host.upload_attachment_bytes(&file.name, &file.mime_type, bytes));
+            let copy = host.copy_attachment(&file).and_then(|copy| match copy {
+                Some(copy) => Ok(copy),
+                None => host.attachment_bytes(&file)
+                    .and_then(|bytes| host.upload_attachment_bytes(&file.name, &file.mime_type, bytes)),
+            });
             match copy {
                 Ok(item) => uploaded.push(item),
                 Err(error) => {
@@ -127,5 +130,108 @@ mod tests {
         retry(&mut s, "different".into(), vec![]);
         assert_eq!(s.editor.text, "earlier");
         assert!(s.recovery.error.is_some());
+    }
+
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// Answers each request in order and records its request line and body.
+    fn scripted(replies: Vec<(u16, &'static [u8])>) -> (String, Seen) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.local_addr().unwrap());
+        let seen = Seen::default();
+        let log = seen.clone();
+        std::thread::spawn(move || for (status, reply) in replies {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" { break }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            log.lock().unwrap().push((first.trim_end_matches(" HTTP/1.1\r\n").to_owned(), body));
+            write!(socket, "HTTP/1.1 {status} Reply\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", reply.len()).unwrap();
+            socket.write_all(reply).unwrap();
+        });
+        (endpoint, seen)
+    }
+
+    fn sent(extra: serde_json::Value) -> Attachment {
+        let mut file = serde_json::json!({"id":"sent","type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":4});
+        file.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(file).unwrap()
+    }
+
+    fn finish(endpoint: &str, files: Vec<Attachment>) -> State {
+        let mut s = crate::tests::state(endpoint, false);
+        s.can_chat = true;
+        retry(&mut s, "earlier".into(), files);
+        let start = std::time::Instant::now();
+        while !poll(&mut s) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        s
+    }
+
+    fn lines(seen: &Seen) -> Vec<String> { seen.lock().unwrap().iter().map(|r| r.0.clone()).collect() }
+
+    fn draft_ids(s: &State) -> Vec<String> {
+        s.attachments.entries(&s.page).iter().map(|entry| match &entry.status {
+            crate::attachments::DraftStatus::Ready(file) => file.id.clone(),
+            status => panic!("{status:?}"),
+        }).collect()
+    }
+
+    const COPY: &[u8] = br#"{"id":"copy","type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":4,"url":"/api/photo?id=copy"}"#;
+
+    #[test]
+    fn edit_retry_copies_sent_files_on_the_host() {
+        let (endpoint, seen) = scripted(vec![(201, COPY)]);
+        let s = finish(&endpoint, vec![sent(serde_json::json!({"url":"/api/photo?id=sent"}))]);
+        assert_eq!(s.recovery.error, None);
+        assert_eq!(s.editor.text, "earlier");
+        assert_eq!(draft_ids(&s), ["copy"]);
+        assert_eq!(*seen.lock().unwrap(), [("POST /api/photo/copy".to_owned(), br#"{"id":"sent"}"#.to_vec())]);
+    }
+
+    #[test]
+    fn edit_retry_moves_the_bytes_when_the_host_cannot_copy() {
+        for refusal in [401, 403, 404] {
+            let (endpoint, seen) = scripted(vec![(refusal, b""), (200, b"\0\xffab"), (201, COPY)]);
+            let s = finish(&endpoint, vec![sent(serde_json::json!({}))]);
+            assert_eq!(s.recovery.error, None);
+            assert_eq!(draft_ids(&s), ["copy"]);
+            assert_eq!(lines(&seen), ["POST /api/photo/copy", "GET /api/photo?id=sent", "POST /api/photos"]);
+            assert_eq!(seen.lock().unwrap()[2].1, b"\0\xffab");
+        }
+        // Files addressed through another route keep their own download path.
+        let (endpoint, seen) = scripted(vec![(200, b"\0\xffab"), (201, COPY)]);
+        let s = finish(&endpoint, vec![sent(serde_json::json!({"threadId":"golf","itemId":"item"}))]);
+        assert_eq!(draft_ids(&s), ["copy"]);
+        assert_eq!(lines(&seen), ["GET /api/agent?threadId=golf&itemId=item&attachmentId=sent", "POST /api/photos"]);
+    }
+
+    #[test]
+    fn edit_retry_releases_copies_when_a_later_file_fails() {
+        let file = || sent(serde_json::json!({}));
+        let (endpoint, seen) = scripted(vec![(201, COPY), (503, br#"{"error":"Busy."}"#), (200, b"{}")]);
+        let s = finish(&endpoint, vec![file(), file()]);
+        assert_eq!(s.recovery.error.as_deref(), Some("Busy."));
+        assert!(s.editor.text.is_empty() && draft_ids(&s).is_empty());
+        assert_eq!(seen.lock().unwrap()[2], ("POST /api/photo/discard".to_owned(), br#"{"id":"copy"}"#.to_vec()));
+        // A copy that is not the whole file never reaches the draft.
+        let (endpoint, seen) = scripted(vec![(201, COPY), (200, b"{}")]);
+        let s = finish(&endpoint, vec![sent(serde_json::json!({"sizeBytes":9}))]);
+        assert!(s.recovery.error.is_some() && draft_ids(&s).is_empty());
+        assert_eq!(lines(&seen), ["POST /api/photo/copy", "POST /api/photo/discard"]);
     }
 }

@@ -1,10 +1,10 @@
 //! Shared saved prompts. Only consume an entry after restoring its complete draft.
 use super::{Colors, label, META, NAV_ITEM};
-use crate::{Page, State, attachments::DraftStatus, host::{Host, stash::Prompt}, transcript::Attachment};
+use crate::{Page, State, attachments::DraftStatus, host::{Host, stash::{Prompt, Refresh}}, transcript::Attachment};
 use rune::{Cursor, El, Latest, ScrollSpec, TextEdit, col, row};
 use std::sync::Arc;
 
-type Read = Result<Vec<Prompt>, String>;
+type Read = Result<Refresh, String>;
 
 enum Operation {
     Saved(Page, String, Vec<String>),
@@ -15,6 +15,9 @@ enum Operation {
 #[derive(Default)]
 pub(crate) struct Stash {
     pub open: bool,
+    identity: String,
+    revision: Option<u64>,
+    confirmed: bool,
     entries: Vec<Arc<Prompt>>,
     note: Option<String>,
     read: Latest<Read>,
@@ -22,12 +25,29 @@ pub(crate) struct Stash {
 }
 
 impl Stash {
+    fn ready(&self, host: &Host) -> bool {
+        self.confirmed && self.identity == host.cache_identity && !self.write.is_pending()
+    }
+
+    fn bind(&mut self, host: &Host) {
+        if self.identity != host.cache_identity {
+            *self = Self {
+                open: self.open,
+                identity: host.cache_identity.clone(),
+                ..Self::default()
+            };
+        }
+    }
+
     fn refresh(&mut self, host: Host, wake: Option<&rune::Waker>) {
+        self.bind(&host);
         if let Some(wake) = wake {
             self.read.set_waker(wake.clone());
             self.write.set_waker(wake.clone());
         }
-        self.read.request((), move |_| host.saved_prompts());
+        // Latest discards superseded replies, including reads started before a write.
+        self.confirmed = false;
+        self.read.request(self.revision, move |known| host.saved_prompts(known));
     }
 }
 
@@ -67,7 +87,7 @@ pub(crate) fn save(s: &mut State) {
 }
 
 fn restore(s: &mut State, entry: Arc<Prompt>) {
-    if s.stash.write.is_pending() { return; }
+    if !s.stash.ready(&s.host) { return; }
     if !s.editor.text.is_empty() || !s.attachments.entries(&s.page).is_empty() {
         s.stash.note = Some("Save or clear your current draft first.".into());
         return;
@@ -96,9 +116,19 @@ fn remove(s: &mut State, id: String) {
 
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    if !s.stash.identity.is_empty() && s.stash.identity != s.host.cache_identity {
+        s.stash.bind(&s.host);
+        if s.stash.open { s.stash.refresh(s.host.clone(), s.wake.as_ref()); }
+        return true;
+    }
     if let Some(read) = s.stash.read.take() {
+        s.stash.confirmed = read.is_ok();
         match read {
-            Ok(entries) => s.stash.entries = entries.into_iter().map(Arc::new).collect(),
+            Ok(Refresh::Snapshot { revision, entries }) => {
+                s.stash.entries = entries.into_iter().map(Arc::new).collect();
+                s.stash.revision = revision;
+            }
+            Ok(Refresh::Unchanged) => {}
             Err(err) => s.stash.note = Some(err),
         }
         changed = true;
@@ -156,7 +186,7 @@ pub(super) fn chip(s: &State, c: &Colors) -> El {
 
 /// Saved prompts float above the composer, as the model picker does.
 pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
-    let busy = s.stash.write.is_pending();
+    let busy = !s.stash.ready(&s.host);
     let mut list = col().w_full().gap(2.).padding(5.);
     for entry in &s.stash.entries {
         let id = entry.id.clone();
@@ -206,7 +236,9 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
             .hover_fill(c.well_hover)
             .focus_fill(c.well_hover)
             .child(rune::icon(&crate::icons::CLEAR, 11.).color(c.muted))
-            .on_press(move |s| remove(s, id.clone()));
+            .on_press(move |s: &mut State| {
+                if s.stash.ready(&s.host) { remove(s, id.clone()); }
+            });
         list = list.child(
             row().w_full().gap(2.).items_center()
                 .child(item.on_press(move |s| restore(s, Arc::clone(&prompt))))
@@ -218,7 +250,7 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
             else { "No saved prompts yet. Save a draft to keep it here." }, META, c.secondary).wrap().padding(10.));
     }
     let empty_draft = s.editor.text.trim().is_empty() && s.attachments.entries(&s.page).is_empty();
-    let save_disabled = busy || empty_draft;
+    let save_disabled = s.stash.write.is_pending() || empty_draft;
     let mut save_btn = row()
         .key("stash-save")
         .label("Save draft")
@@ -282,4 +314,64 @@ fn saved_prompts_keep_their_anchor_during_entry() {
     assert!((first[1] - panel[1]).abs() <= 5.1);
     assert!(panel[1] + panel[3] <= composer[1]);
     capture_surface(&mut rt, "prompts", 920, 640);
+}
+
+#[test]
+fn saved_prompt_refresh_revalidates_the_current_pairing_only() {
+    use std::{io::{BufRead, BufReader, Write}, net::{TcpListener, TcpStream}, time::{Duration, Instant}};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut s = crate::tests::state(&format!("http://{}", listener.local_addr().unwrap()), false);
+    s.stash.open = true;
+    let request = |s: &mut State, query: &str| {
+        s.stash.refresh(s.host.clone(), None);
+        assert!(!s.stash.confirmed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => panic!("Expected saved prompt request: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut lines = BufReader::new(&socket).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), format!("GET /api/prompt-stash{query} HTTP/1.1"));
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        socket
+    };
+    let reply = |mut socket: TcpStream, body: &str| {
+        write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    };
+    let wait = |s: &mut State| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !poll(s) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    reply(request(&mut s, ""), r#"{"revision":0,"entries":[]}"#);
+    wait(&mut s);
+    let slow = request(&mut s, "?revision=0");
+    reply(request(&mut s, "?revision=0"), r#"{"revision":1,"entries":[{"id":"a","prompt":"updated"}]}"#);
+    wait(&mut s);
+    reply(slow, r#"{"revision":0,"entries":[]}"#);
+    let prompt = s.stash.entries[0].clone();
+    drop(request(&mut s, "?revision=1"));
+    wait(&mut s);
+    assert!(!s.stash.confirmed && s.stash.note.is_some());
+    reply(request(&mut s, "?revision=1"), r#"{"revision":1}"#);
+    wait(&mut s);
+    assert!(s.stash.confirmed && Arc::ptr_eq(&prompt, &s.stash.entries[0]));
+
+    s.host.cache_identity.push_str("-new-pairing");
+    let fresh = request(&mut s, "");
+    assert!(s.stash.entries.is_empty());
+    reply(fresh, r#"{"revision":1,"entries":[]}"#);
+    wait(&mut s);
+    assert!(s.stash.confirmed && s.stash.entries.is_empty());
 }

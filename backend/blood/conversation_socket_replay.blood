@@ -59,9 +59,11 @@ fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { S
         [raw.clone(),thread.clone()],"")?
 }
 
-// The socket publishes whole entities. For live text, retain the newest
+// The socket publishes whole entities. For streaming text, retain the newest
 // message and turn item at their original positions. Crossing an identity
-// change or any other event ends the group. Catch-up remains lossless.
+// change or any other event ends the group. Catch-up follows the same rule:
+// the phone holds replay until synchronized, so it never shows the versions
+// in between. The event log keeps every update.
 priv struct LiveReplySlot { key: str = "", index: Option<u64> = .None }
 
 // Global sequence numbers may skip other threads. Stream versions may not.
@@ -79,7 +81,10 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
     let rows = statement(tx,r#"SELECT sequence,stream_version,event_type,occurred_at,event_id,
         CASE WHEN application_event_version=2 AND length(cast(payload_json AS blob))<=900000 THEN payload_json ELSE '' END
         FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=? AND sequence>? AND sequence<=?
-        ORDER BY sequence LIMIT 32"#,[thread.clone(),"${c.after}","$end"])?
+        ORDER BY sequence LIMIT ?"#,[thread.clone(),"${c.after}","$end",
+            // The subscription admits at most 512 catch-up events. Reading them
+            // together leaves one copy of a growing reply, not one per batch.
+            if catching { "512" } else { "32" }])?
     defer { let _ = SQLite.finish(rows) }
     let values: Vec<str> = []
     let version = anchor
@@ -96,12 +101,11 @@ fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64
         if payload=="" { return false }
         let row = statement(tx,r#"SELECT json_object('kind','event','sequence',cast(?1 AS integer),
             'event',json_object('threadId',?2,'type',?3,'occurredAt',?4,'eventId',?5,'payload',json(?6))),
-            CASE WHEN ?7='live' AND ?6->>'role'='assistant' AND ?6->'streaming'='true'
+            CASE WHEN ?6->>'role'='assistant' AND ?6->'streaming'='true'
                 AND (?3='message.updated' OR (?3='turn-item.updated' AND ?6->>'status'='running'))
                 AND ?6->>'runId'!='' AND ?6->>'nodeId'!='' AND ?6->>'id'!=''
             THEN json_array(?6->>'runId',?6->>'nodeId',?6->>'id',?6->>'messageId') ELSE '' END"#,
-            [seq.clone(),thread.clone(),kind.clone(),column(rows,3)?,column(rows,4)?,payload,
-                if catching { "replay" } else { "live" }])?
+            [seq.clone(),thread.clone(),kind.clone(),column(rows,3)?,column(rows,4)?,payload])?
         defer { let _ = SQLite.finish(row) }
         if !next_row(row)? { return false }
         let event = column(row,0)?

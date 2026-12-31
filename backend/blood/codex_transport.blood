@@ -18,6 +18,7 @@ struct CodexWire {
     pending: Vec<std.json.Value>,
     pending_index: u64 = 0,
     deltas: AssistantDeltas = AssistantDeltas {},
+    commands: CommandDeltas = CommandDeltas {},
     pending_bytes: u64 = 0,
     serial: u64 = 0
 }
