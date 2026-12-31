@@ -118,8 +118,9 @@ fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str
               WHEN type='user_message' AND j->>'createdBy'='agent' THEN json((
                 SELECT identity FROM tot_worker_senders WHERE thread_id=?1 AND parent_thread=j->>'senderThreadId')) END,
             'projectRequest',reports.request,'projectRequestId',reports.source_id,
-            'photos',json((SELECT previews FROM tot_photo_sets photos
-              WHERE photos.thread_id=?1 AND photos.message_id=j->>'messageId' AND (client IS NOT NULL OR type='assistant_message'))),'replyTo',(SELECT target_id FROM tot_chat_replies q
+            -- The tot_photo_sets view would group every photo in the account per message.
+            'photos',json((SELECT CASE WHEN count(*)>0 THEN json_group_array(json_set(p.meta,'$.url','/api/photo?id='||p.id) ORDER BY p.position) END
+              FROM tot_photos p WHERE p.thread_id=?1 AND p.message_id=j->>'messageId' AND (client IS NOT NULL OR type='assistant_message'))),'replyTo',(SELECT target_id FROM tot_chat_replies q
               WHERE q.thread_id=?1 AND q.message_id=j->>'messageId'),'queueStatus',queue,'delivery',json(delivery),'createdBy',j->>'createdBy'))
               ORDER BY page.pos) FROM page LEFT JOIN reports ON reports.pos=page.pos AND reports.choice=1)),
         'historyBefore',CASE WHEN lo>0 AND lo<total THEN lo END,
