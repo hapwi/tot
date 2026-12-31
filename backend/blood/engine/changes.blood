@@ -7,7 +7,11 @@ pub struct ChangeCounts {
     pub chat: u64 = 0, pub projects: u64 = 0, pub activity: u64 = 0,
     pub pulls: u64 = 0, pub terminals: u64 = 0, pub updates: u64 = 0,
     pub revision: Option<u64> = .None, pub views: u64 = 0,
+    // Writes that could change the project sidebar.
+    pub sidebar: u64 = 0,
     priv touched: bool = false, priv before: Option<Published> = .None,
+    // The schema version when tracking began or after the last counted commit.
+    priv schema: Option<u32> = .None,
 }
 
 pub const NO_CHANGES: ChangeCounts = ChangeCounts {}
@@ -15,6 +19,9 @@ pub const NO_CHANGES: ChangeCounts = ChangeCounts {}
 pub fn watch_changes(db: u64) -> Option<ChangeCounts> {
     let .Ok(held) = claim_db(db) else { return .None }
     defer put_db(move held)
+    if !held.data[0].db.session.pager.watching && !held.data[0].db.is_in_transaction() {
+        held.data[0].db.session.pager.counts.schema = .Some(schema_cookie_of(held.data[0].db.session.pager))
+    }
     held.data[0].db.session.pager.watching = true
     .Some(held.data[0].db.session.pager.counts)
 }
@@ -44,7 +51,10 @@ pub fn take_committed_changes(db: u64) -> Option<CommittedChanges> {
     // Without a WAL token the reader still needs the connection-local counters.
     let .Some(after) = held.data[0].db.session.pager.wal_token else { return .None }
     let counts = held.data[0].db.session.pager.counts
-    held.data[0].db.session.pager.counts = ChangeCounts {}
+    // Row counts cannot describe a schema change in the same commit.
+    let schema = schema_cookie_of(held.data[0].db.session.pager)
+    if counts.schema != .Some(schema) { counts.sidebar += 1 }
+    held.data[0].db.session.pager.counts = ChangeCounts { schema: .Some(schema) }
     .Some(CommittedChanges { before: counts.before, after, counts })
 }
 
@@ -53,12 +63,30 @@ priv fn changed_value(t: Table,row: WriteRow,name: str) -> Option<str> {
     row.vals[i].as_str()
 }
 
+// List only writes that the sidebar never reads, directly or through a view.
+// Every other table and setting, including unknown ones, must rebuild it.
+priv fn outside_sidebar(t: Table,row: WriteRow) -> bool {
+    match t.name {
+        "tot_stash_files" | "tot_terminals" |
+        "tot_review_projects" | "tot_review_pulls" => true,
+        "settings" => {
+            let key=changed_value(t,row,"key") ?? ""
+            key=="prompt-stash" || key=="ui-theme" || key=="review-decisions" ||
+                key=="pull-request-cards" || key.starts_with("pull-events:")
+        }
+        _ => false,
+    }
+}
+
 priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
     // Window leases, updater heartbeats and private cleanup progress cannot
     // change a worker or task. The actual turn-item edits invalidate as usual.
     // Unknown tables must still invalidate derived reads.
     if t.name!="tot_windows" && t.name!="tot_update_ephemeral" && t.name!="tot_retention_state" &&
-        t.name!="tot_retention_pending" && t.name!="tot_retention_compactions" { c.views+=1 }
+        t.name!="tot_retention_pending" && t.name!="tot_retention_compactions" {
+        c.views+=1
+        if !outside_sidebar(t,row) { c.sidebar+=1 }
+    }
     match t.name {
         "messages" | "tot_chat_delivery" | "tot_chat_origin" | "tot_chat_steers" => c.chat+=1,
         "tot_review_projects" | "tot_review_pulls" => c.pulls+=1,

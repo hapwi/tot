@@ -1030,6 +1030,17 @@
      let ran = try fd_route(mut s, fast, prog, values)
      if s.insert.row.vals.len() != 0 { s.insert.row.vals.clear() }
      if s.insert.cells.len() != 0 { s.insert.cells.clear() }
+--- a/write/fast_dml/insert_stage.blood
++++ b/write/fast_dml/insert_stage.blood
+@@ -5,7 +5,7 @@
+ /// `Database.exec` or deferred/autocommit `start_change`). Leaves `s.pager.sql`
+ /// untouched so the caller publishes counts only after `accept_statement`.
+ priv fn try_bound_update_scan(mut s: Session, cat: Catalog, prog: Program, values: [OwnedVal]) -> Option<Outcome> needs { std.sys.Fs } fails { Error } {
+-    if !s.pager.fast_paths { return .None }
++    if s.pager.watching || !s.pager.fast_paths { return .None }
+     if s.draining.len() != 0 || !in_transaction(s.pager) || !(s.pager.phase is .Editing) { return .None }
+     if !writer_access(s.pager.lease.access) || (s.pager.lease.access is .SharedWriter && !s.pager.tx_write_lock) { return .None }
+     if s.rules.foreign_keys && s.rules.log.live.len() != 0 { return .None }
 --- a/write/mutation/apply.blood
 +++ b/write/mutation/apply.blood
 @@ -305,7 +305,7 @@

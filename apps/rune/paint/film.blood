@@ -167,7 +167,7 @@ priv fn shade(f: Frame, depth: [f32], dirty: Dirty, mut rgba: [u8]) {
         let bx0 = dirty.band_x0[b].to_u64()
         let bx1 = dirty.band_x1[b].to_u64()
         if bx0 >= bx1 { continue }
-        let clip_top = !orb && f.layer==1 && py<14.5
+        let near_button = f.layer==1 && py<22.0
         let depth_row = (y+1)*stride+1
         let rgba_row = y*w*4
         for x in bx0..bx1 {
@@ -186,18 +186,23 @@ priv fn shade(f: Frame, depth: [f32], dirty: Dirty, mut rgba: [u8]) {
             let inv_len = 1.0/len
             let alpha = unit(0.5+d*h_scale*inv_len)
             let dry = 0.0f32
-            if !orb {
-                if clip_top {
-                    alpha *= outside(f,(x.to_f32()+0.5)*inv_scale,py)
+            let light_y = py
+            if !orb && f.layer!=4 {
+                if near_button {
+                    // The contact shadow follows the same rounded edge as the clip.
+                    let distance = edge_distance(f,(x.to_f32()+0.5)*inv_scale,py)
+                    alpha *= unit(0.5+distance*f.scale)
+                    light_y = 14.0+distance
                 }
                 // Thin edges dry first. The thicker beads darken more slowly.
                 dry = smooth((f.time-6.8)/(12.5+std.f32.min(4.5,nz)))
+                if f.layer==1 { dry *= smooth((py-20.0)/6.0) }
                 alpha *= 1.0-dry
             }
             if alpha<=0.0 { continue }
             let rgb = light(nx*inv_len,ny*inv_len,nz*inv_len,tilt,grain(i),smooth((6.0-len)*0.22),phase,orb)
             let (r,g,b) = if f.layer==1 {
-                glaze(f,rgb,nx*inv_len,ny*inv_len,nz,py,tilt)
+                glaze(f,rgb,nx*inv_len,ny*inv_len,nz,light_y,tilt)
             } else { rgb }
             let at = rgba_row+x*4
             rgba[at] = channel(r*(1.0-0.43*dry))
@@ -214,13 +219,14 @@ pub fn render(f: Frame, mut depth: [f32], mut rgba: [u8]) -> u32 {
     let h = f.height.to_u64()
     if w<1 || h<1 || w>8192 || h>8192 || f.scale<=0.0 ||
         depth.len()!=(w+2)*(h+2) || rgba.len()!=4*w*h { return 0 }
-    if f.layer!=0 && f.time>=23.8 { return 3 }
+    if (f.layer==2 || f.layer==3) && f.time>=23.8 { return 3 }
     if (f.layer==2 && f.time<FIRST_DRIP) || (f.layer==3 && f.time<CORNER_DRIP) { return 2 }
     for value in mut rgba { value = 0 }
     for value in mut depth { value = -1024.0 }
     let dirty = Dirty.empty(w,h)
     if f.layer==0 { marble(f,mut depth,mut dirty) }
     else if f.layer==1 { trail(f,mut depth,mut dirty) }
+    else if f.layer==4 { overhang(f,mut depth,mut dirty) }
     else { falling(f,mut depth,mut dirty) }
     shade(f,depth,dirty,mut rgba)
     1

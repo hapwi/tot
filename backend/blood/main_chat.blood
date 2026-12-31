@@ -417,7 +417,7 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             VALUES(?1,'__workspace__','user',?2,?1,?3) ON CONFLICT(id) DO UPDATE SET text=excluded.text
             WHERE messages.work_id=?1 AND messages.text=?2 AND messages.role='user' RETURNING id"#,
             [id.clone(),text,created.clone()],"")? == "" { fail DbError { code: 19 } }
-        let previews = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),id.clone()],"")?
+        let previews = photo_previews(tx,thread,id)?
         if previews != "" {
             save_setting(host,"message-photos:$id",scalar(tx,"SELECT json_group_array(value->>'id') FROM json_each(?)",previews,"[]")?)?
             save_setting(host,"native-photo-previews:$id",previews)?
@@ -472,7 +472,7 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
                 'sessionId',?1,'environmentId',?2,'threadId',?3,'messageId',?4,'runId',?5,
                 'streaming',json(CASE WHEN ?6='1' THEN 'true' ELSE 'false' END))"#,
                 [sid.clone(),env.clone(),thread.clone(),native,rid.clone(),column(replies,3)?],"")?)?
-            let files = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),column(replies,0)?],"")?
+            let files = photo_previews(tx,thread,column(replies,0)?)?
             if files != "" { save_setting(host,"native-photo-previews:$mid",files)?; continue }
             if state == "completed" { run_sql(host,"UPDATE work SET result=? WHERE id=?",[answer,id.clone()])? }
         }
