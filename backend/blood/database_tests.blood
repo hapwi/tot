@@ -202,3 +202,26 @@ test "startup caches clear rows without retaining obsolete layouts or triggers" 
         assert first(tx,"SELECT count(*) FROM sqlite_schema WHERE name='unexpected'",[],"")?=="0"
     }
 }
+
+test "releasing a lane cache keeps large writes and restores the lane limit" {
+    provide { std.sys.Host, SQLite.Blood } {
+        std.r#test.with_temp_dir("tot-lane-cache", |dir: str| -> () {
+            let db = SQLite.open("$dir/tot.db")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            check_db(SQLite.exec(db,"PRAGMA journal_mode=WAL; PRAGMA cache_size=-8192; CREATE TABLE items(id INTEGER PRIMARY KEY,v BLOB)"))?
+            // The transaction is larger than the limit, so its pages spill.
+            check_db(SQLite.exec(db,"BEGIN IMMEDIATE"))?
+            for i in 0..300 { run_sql(tx,"INSERT INTO items VALUES(CAST(?1 AS INTEGER),zeroblob(40000))",["$i"])? }
+            check_db(SQLite.exec(db,"COMMIT"))?
+            for _ in 0..2 {
+                release_lane_cache(db)
+                assert first(tx,"PRAGMA cache_size",[],"")? == "-8192"
+                assert first(tx,"SELECT count(*)||':'||sum(id)||':'||sum(length(v)) FROM items",[],"")? == "300:44850:12000000"
+                check_db(SQLite.exec(db,"UPDATE items SET v=v WHERE id=1"))?
+            }
+            assert first(tx,"PRAGMA integrity_check",[],"")? == "ok"
+        })?
+    }
+}
