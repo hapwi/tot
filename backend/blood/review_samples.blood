@@ -15,7 +15,7 @@ priv fn review_tail(text: str, limit: u64) -> str {
 
 // A selection hint only. The command and its actual exit status are the
 // evidence, even if a shell redirected the output to a log.
-const REVIEW_CHECK_COMMAND: str = r#"(?i)(?:^(?:\S+ -[cl]+ ['"]?)?|(?:\n|&&|;)\s*)(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|(?:\S*/)?python[\d.]*(?: -[a-z]+)* -m (?:unittest|pytest)|git diff --check|pytest|vitest|jest)\b"#
+const REVIEW_CHECK_COMMAND: str = r#"(?i)(?:^(?:\S+ -[cl]+ ['"]?)?|(?:\n|&&|;)\s*)(?:env\s+)?(?:[a-z_]\w*=\S*\s+)*(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|(?:\S*/)?python[\d.]*(?: -[a-z]+)* -m (?:unittest|pytest)|git diff --check|pytest|vitest|jest)\b"#
 
 // Keep evidence transient. Inspect both complete fields before taking an
 // excerpt. A failed check supplies context only and never receives a citation.
@@ -36,6 +36,7 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
     let files: Vec<str> = []
     let paths = Set.new<str>()
     let commands: Vec<str> = []
+    let saw_diff = false
     let seen = 0u64
     let changes = 0u64
     while ((files.len()<4 && changes<128) || (commands.len()<8 && seen<128)) && next_row(rows)? {
@@ -57,7 +58,12 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
         let text = if change { attr(item,"diffStr") } else { attr(item,"output") }
         if change && text=="" { text=attr(item,"newStr") }
         let check = !change && regex.is_match(checks,name)
-        if !change && !check && (commands.len()>0 || column(rows,3)?!="1") { continue }
+        // Scripted edits may have no file_change item. Keep the newest
+        // printed diff alongside subsequent checks rather than a pre-edit diff.
+        let diff = !change && !saw_diff && changes==0 && text.contains("\n@@ ") &&
+            (text.starts_with("--- ") || text.contains("diff --git "))
+        if diff { saw_diff=true }
+        if !change && !check && ((!diff && commands.len()>0) || column(rows,3)?!="1") { continue }
         if (!check && text.trim()=="") || regex.is_match(secrets,name) || regex.is_match(secrets,text) { continue }
         if change {
             files.push(first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
@@ -72,7 +78,7 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
             } else { reply_excerpt(name,if compound { 240u64 } else { 120u64 }) }
             commands.push(first(tx,r#"SELECT json_patch(json_object('command',?1,'exitCode',json(?2),'excerpt',?3,'ordinal',CAST(?5 AS INTEGER)),
                 CASE WHEN ?4='' THEN '{"failed":true}' ELSE json_object('id',?4) END)"#,
-                [command,column(rows,4)?,review_tail(text,if compound { 900u64 } else { 360u64 }),if ok { column(rows,0)? } else { "" },column(rows,5)?],"")?)
+                [command,column(rows,4)?,review_tail(text,if diff { 1100u64 } else if compound { 900u64 } else { 360u64 }),if ok { column(rows,0)? } else { "" },column(rows,5)?],"")?)
         }
     }
     for command in commands { files.push(command.clone()) }
