@@ -127,6 +127,9 @@ updates as event version 3: the same record with the repeated text left out.
   last one matches the reply's size. Replacements, final answers, short
   replies and text containing NUL are always whole. The reference lives only
   with the open provider pipe, so a restart starts again from whole text.
+  Before reusing a reference, the writer checks that the current reply still
+  matches both the saved prefix and every byte appended since. A replacement
+  of the same length starts a new reference if any of that text changed.
 * **Older hosts.** They accept only version 2 thread events. Their socket
   sends a snapshot for a cursor before a version 3 event. Startup recovery
   closes an unfinished reply with whole records. No table or existing row

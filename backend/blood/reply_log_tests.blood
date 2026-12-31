@@ -22,7 +22,7 @@ priv fn reply_records(tx: Tx) -> str needs { SQLite } fails { DbError } {
         'items',(SELECT json_group_array(json(payload_json) ORDER BY turn_item_id) FROM orchestration_v2_projection_turn_items))"#,[],"")?
 }
 
-priv fn stored_bytes(tx: Tx, version: str) -> i64 needs { SQLite } fails { DbError } {
+priv fn stored_reply_event_bytes(tx: Tx, version: str) -> i64 needs { SQLite } fails { DbError } {
     std.text.parse_i64(scalar(tx,r#"SELECT coalesce(sum(length(cast(payload_json AS blob))),0) FROM orchestration_events
         WHERE application_event_version=cast(? AS integer) AND event_type IN ('message.updated','turn-item.updated')"#,version,"0")?) ?? 0i64
 }
@@ -64,8 +64,8 @@ test "compact reply events read back whole across unicode, edits, restarts and i
             [std.json.encode(expected)],"")?=="0"
         let whole = 0u64
         for pair in expected { whole += pair[1].len }
-        assert stored_bytes(tx,"3")?>0
-        assert (stored_bytes(tx,"2")?+stored_bytes(tx,"3")?).to_u64()*3<whole*2
+        assert stored_reply_event_bytes(tx,"3")?>0
+        assert (stored_reply_event_bytes(tx,"2")?+stored_reply_event_bytes(tx,"3")?).to_u64()*3<whole*2
         replay_thread(db,f.plan.thread)?
         assert reply_records(tx)?==before
         // An older host skips version 3. Settling the run gives it the text.
@@ -80,6 +80,28 @@ test "compact reply events read back whole across unicode, edits, restarts and i
     }
 }
 
+test "a same-length replacement with an unchanged suffix survives the next append" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let f = reply_fixture(db)?
+        let batch = AssistantDeltas {}
+        append_assistant(db,f.plan,f.started,mut batch,"reply",std.text.repeat("a",768))?
+        flush_assistant(db,f.plan,f.started,mut batch)?
+        append_assistant(db,f.plan,f.started,mut batch,"reply"," suffix")?
+        flush_assistant(db,f.plan,f.started,mut batch)?
+        let replacement = "${std.text.repeat("b",768)} suffix"
+        commit_assistant(db,f.plan,f.started,"reply",replacement,.Replace)?
+        append_assistant(db,f.plan,f.started,mut batch,"reply","!")?
+        flush_assistant(db,f.plan,f.started,mut batch)?
+        let expected = reply_records(tx)?
+        assert expected.contains("${replacement}!")
+        replay_thread(db,f.plan.thread)?
+        assert reply_records(tx)?==expected
+    }
+}
+
 test "short replies and final answers stay whole and a missing base is never shortened" {
     provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
         let db = SQLite.open(":memory:")
@@ -91,7 +113,7 @@ test "short replies and final answers stay whole and a missing base is never sho
             append_assistant(db,f.plan,f.started,mut batch,"short","a short reply ")?
             flush_assistant(db,f.plan,f.started,mut batch)?
         }
-        assert stored_bytes(tx,"3")?==0
+        assert stored_reply_event_bytes(tx,"3")?==0
         for _ in 0u64..60 {
             append_assistant(db,f.plan,f.started,mut batch,"long","a much longer reply ")?
             flush_assistant(db,f.plan,f.started,mut batch)?
@@ -131,7 +153,7 @@ test "socket replay of a compact log matches a whole log from every cursor and a
                     run_sql(tx,"UPDATE orchestration_events SET payload_json=?2,application_event_version=2 WHERE sequence=cast(?1 AS integer)",
                         ["${row.sequence}",std.json.encode(row.event.payload)])?
                 }
-                assert stored_bytes(tx,"3")?==0
+                assert stored_reply_event_bytes(tx,"3")?==0
             }
             let seen: Vec<str> = []
             for catching in [false,true] {

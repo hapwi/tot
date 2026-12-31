@@ -12,21 +12,22 @@ const EVENT_COMPACT: i64 = 3
 const REPLY_COMPACT_MIN: u64 = 512
 const EVENT_BYTES: str = "CASE WHEN application_event_version=3 THEN payload_json->>'logBytes' ELSE length(cast(payload_json AS blob)) END"
 
-// The whole message at base has length bytes of text, and tail follows it.
+// The message at base contains base_text. Subsequent appends make up tail.
 // base is 0 when the next message must carry its whole text.
-struct ReplyLog { message: str = "", base: i64 = 0, length: u64 = 0, tail: str = "", spent: u64 = 0 }
+struct ReplyLog { message: str = "", base: i64 = 0, base_text: str = "", tail: str = "", spent: u64 = 0 }
 
 // Every message refers straight to a whole one, never through a chain. Start a
 // new base once the text written since the last one matches the reply's size.
 fn extend_reply(log: ReplyLog, message: str, before: str, added: str) -> ReplyLog {
     let fresh = ReplyLog { message: message.clone() }
     if log.base == 0 || log.message != message { return fresh }
-    // Another writer may have replaced the text since this log's last append.
-    if log.length + log.tail.len != before.len || !before.ends_with(log.tail) { return fresh }
+    // Another writer can replace the prefix without changing the length or tail.
+    if log.base_text.len + log.tail.len != before.len ||
+        !before.starts_with(log.base_text) || !before.ends_with(log.tail) { return fresh }
     let tail = "${log.tail}$added"
     let spent = log.spent + tail.len
     if spent > before.len + added.len { return fresh }
-    ReplyLog { message: message.clone(), base: log.base, length: log.length, tail, spent }
+    ReplyLog { message: message.clone(), base: log.base, base_text: log.base_text.clone(), tail, spent }
 }
 
 fn compact_reply(tx: Tx, record: str, field: str, sequence: i64, text: str, length: u64) -> str needs { SQLite } fails { DbError } {
