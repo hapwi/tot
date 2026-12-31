@@ -102,6 +102,13 @@ fn claim_photos(tx: Tx, ids: str, thread: str, message: str) needs { SQLite } fa
     if scalar(tx,"SELECT changes()=json_array_length(?)",ids,"")? != "1" { fail DbError { code: 19 } }
 }
 
+// Read one message through its unique index. The tot_photo_sets view groups
+// every sent attachment in the account first. Empty means nothing is attached.
+fn photo_previews(tx: Tx, thread: str, message: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(json_set(meta,'$.url','/api/photo?id='||id) ORDER BY position)
+        FROM tot_photos WHERE thread_id=? AND message_id=? HAVING count(*)>0"#,[thread.clone(),message.clone()],"")?
+}
+
 fn upload_mime(mime: str) -> bool {
     if mime.len < 3 || mime.len > 127 || mime.starts_with("/") || mime.ends_with("/") { return false }
     let slash = false
