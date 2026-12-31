@@ -36,6 +36,7 @@ priv fn seam(f: Frame, mut depth: [f32], mut dirty: Dirty) {
     let fill = smooth(t/1.18)
     let spread = smooth((t-0.27)/1.6)
     // Curl around the lower corners before spreading along the underside.
+    pool(f,mut depth,mut dirty,9.0,6.8,3.4*fill,6.4*fill,2.1*fill)
     pool(f,mut depth,mut dirty,12.8,7.5,6.7*fill,8.1*fill,2.4*fill)
     pool(f,mut depth,mut dirty,48.0,12.1,29.0*spread,3.0*spread,1.8*spread)
     let drain = smooth((t-1.15)/1.28) + 0.58*smooth((t-3.1)/2.8)
@@ -43,6 +44,7 @@ priv fn seam(f: Frame, mut depth: [f32], mut dirty: Dirty) {
     pool(f,mut depth,mut dirty,25.0,11.9,7.0+9.1*fill,r+1.1,0.85*r)
     pool(f,mut depth,mut dirty,42.0,11.8,6.0+16.0*spread,1.9+spread*(5.3-1.45*drain),3.5*spread)
     let far = smooth((t-0.65)/2.16)
+    pool(f,mut depth,mut dirty,w-9.2,7.5,3.3*far,6.6*far,2.0*far)
     pool(f,mut depth,mut dirty,w-13.3,8.8,6.8*far,7.0*far,2.3*far)
     pool(f,mut depth,mut dirty,w-44.0,12.0,25.0*far,2.8*far,1.6*far)
     let draw = smooth((t-CORNER_DRIP+0.9)/1.15)
