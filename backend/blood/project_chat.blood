@@ -444,8 +444,9 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
             WHERE m.thread_id=b.thread_id AND m.run_id=b.run_id AND m.role='assistant' AND m.streaming=0
               AND (e.status IS NULL OR m.updated_at>=b.accepted_at))
           THEN 'already_replied' ELSE 'queued' END))
-        FROM tot_project_inputs b LEFT JOIN orchestration_v2_effect_outbox e
-          ON e.thread_id=b.thread_id AND e.command_id='act-as:'||b.message_id
+        FROM tot_project_inputs b LEFT JOIN tot_project_steers s ON s.source_id=b.source_id
+        LEFT JOIN orchestration_v2_effect_outbox e
+          ON e.thread_id=s.thread_id AND e.command_id='act-as:'||s.message_id
           AND e.effect_type='provider-turn.steer' AND e.payload_json->>'messageId'=b.message_id
         WHERE b.source_id=?3"#,[entry,"$duplicate",source.clone()],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(receipt)?)

@@ -20,6 +20,7 @@
 - A temporary database lock no longer stops chat. After a restart, Tot can receive a finished project report even if the original chat turn failed.
 - Long replies take much less disk space. Their saved history no longer repeats the whole reply for every live update.
 - Fixed follow-up messages failing with database error 18 during active turns in long conversations.
+- Follow-ups sent to a project just as its reply finishes are answered next, in order, when they never reached the provider. Before, they could stay unanswered with a delivery warning. Stopping the reply still leaves them unsent.
 - In Blood mode, the desktop Send button turns red when a message is ready to send, including in mini chat.
 - The name pill in desktop chat now sits slightly behind the orb.
 - Fixed project updates failing to reach the project bot on hosts with long settings histories or a saved default Codex tier that the selected model no longer lists.
