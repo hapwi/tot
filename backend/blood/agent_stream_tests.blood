@@ -283,3 +283,40 @@ test "tool summaries keep mixed events in order and stay inside their thread" {
             AND ?1->>'$.items[1].title'='Git command'"#,tool_summaries(tx,"w",foreign)?,"")? == "1"
     }
 }
+
+test "older worker pages load in very long threads and cross long private runs" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads
+            SELECT value,'p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex'
+            FROM json_each('["w","other"]')"#,[])?
+        // Ranking this many items at once exceeds the query limit.
+        // Pairs share an ordinal, so the item ID breaks the tie. Items 20000
+        // to 29999 are private. A second thread interleaves the first ones.
+        for batch in 0..6 {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+                WITH RECURSIVE input(n) AS (VALUES(?1*10000) UNION ALL SELECT n+1 FROM input WHERE n<?1*10000+9999)
+                SELECT printf('w-%06d',n),'w',n/2,CASE WHEN n/10000=2 THEN 'reasoning' WHEN n%3=0 THEN 'assistant_message'
+                    ELSE 'checkpoint' END,'completed','now',json_object('note',hex(zeroblob(1000))) FROM input"#,["$batch"])?
+        }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            SELECT 'other-'||turn_item_id,'other',ordinal,'assistant_message','completed','now','{}'
+            FROM orchestration_v2_projection_turn_items WHERE thread_id='w' AND ordinal<100"#,[])?
+        // Each case is (before, after, [first position, last position, historyBefore]).
+        for c in [("45000","","[44950,44999,44950]"),("60","","[10,59,10]"),("30","","[0,29,null]"),
+                  ("30010","","[19960,30009,19960]"),("","19989","[19990,30039,19990]"),
+                  ("9007199254740991","","[59950,59999,59950]"),("0","","[null,null,null]")] {
+            let .Text(page) = worker_window(tx,"w",false,false,c.0,c.1)?.body else { fail NotFound {} }
+            assert scalar(tx,r#"SELECT json_array(?1->>'$.items[0].position',?1->>'nextPosition',?1->>'historyBefore')
+                WHERE ?1->>'$.thread.itemCount'=60000"#,page,"")? == c.2
+            // Every row keeps its own position and order.
+            assert scalar(tx,r#"SELECT count(*) FROM json_each(?1,'$.items') WHERE
+                value->>'itemId' IS NOT printf('w-%06d',value->>'position')"#,page,"")? == "0"
+        }
+    }
+}

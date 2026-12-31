@@ -39,27 +39,21 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
     needs { SQLite } fails { DbError, std.json.Bad } {
     let backwards = recent || before != ""
     let limit = if messages && before == "" { "8" } else { "50" }
-    let full = r#"candidates AS (
-        SELECT turn_item_id,ordinal,type,row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos
-        FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
-          AND (?2='false' OR type IN ('user_message','assistant_message'))
-    ), totals AS (SELECT count(*) total FROM candidates)"#
-    let query = r#"WITH WORKER_SOURCE, eligible AS (
+    let query = r#"WITH WORKER_WINDOW, eligible AS (
         SELECT c.*,c.type IN ('assistant_message','user_message') conversation
         FROM candidates c JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
-        WHERE (?3='' OR pos<CAST(?3 AS INTEGER)) AND (?4='' OR pos>CAST(?4 AS INTEGER))
-          AND c.type IN ('user_message','assistant_message','checkpoint','run_interrupt_request','run_interrupt_result',
+        WHERE c.type IN ('user_message','assistant_message','checkpoint','run_interrupt_request','run_interrupt_result',
                          'system_notice','error','thread_created','command_execution','file_change')
           AND NOT (c.type='user_message' AND i.payload_json->>'createdBy' IS 'system')
           AND NOT (c.type='assistant_message' AND i.payload_json->>'$.nativeItemRef.driver' IS 'claudeAgent'
             AND coalesce(i.payload_json->>'$.nativeItemRef.nativeId','') GLOB '*:thinking:[0-9]*')
     ), windowed AS (
-        SELECT * FROM eligible ORDER BY CASE WHEN ?5='true' THEN -pos ELSE pos END LIMIT CAST(?6 AS INTEGER)+1
+        SELECT * FROM eligible ORDER BY CASE WHEN ?2='true' THEN -pos ELSE pos END LIMIT CAST(?3 AS INTEGER)+1
     ), page AS (
-        SELECT * FROM windowed ORDER BY CASE WHEN ?5='true' THEN -pos ELSE pos END LIMIT CAST(?6 AS INTEGER)
+        SELECT * FROM windowed ORDER BY CASE WHEN ?2='true' THEN -pos ELSE pos END LIMIT CAST(?3 AS INTEGER)
     ), selected AS (
         SELECT *,0 earlier FROM page
-        UNION ALL SELECT *,1 FROM eligible WHERE ?7='true' AND pos=(SELECT max(pos) FROM eligible WHERE conversation)
+        UNION ALL SELECT *,1 FROM eligible WHERE ?4='true' AND pos=(SELECT max(pos) FROM eligible WHERE conversation)
           AND NOT EXISTS (SELECT 1 FROM page WHERE conversation)
     ), rows AS (
         SELECT s.*,i.run_id,i.status,i.payload_json,i.updated_at
@@ -89,41 +83,59 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
         FROM (SELECT *,WORKER_PREVIEW AS preview FROM rows) s ORDER BY s.pos
     )
     SELECT json_object('thread',json_object('threadId',thread_id,'projectId',project_id,'title',title,
-        'itemCount',(SELECT total FROM totals)),
+        'itemCount',WORKER_TOTAL),
         'items',json((SELECT json_group_array(json(body) ORDER BY pos) FROM rendered WHERE earlier=0)),
         'earlierConversation',json((SELECT body FROM rendered WHERE earlier=1)),
-        'historyBefore',CASE WHEN (SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER) THEN (SELECT min(pos) FROM page) END,
+        'historyBefore',CASE WHEN (SELECT count(*) FROM windowed)>CAST(?3 AS INTEGER) THEN (SELECT min(pos) FROM page) END,
         'nextPosition',(SELECT max(pos) FROM page),
-        'hasMore',json(CASE WHEN (SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER) THEN 'true' ELSE 'false' END))
+        'hasMore',json(CASE WHEN (SELECT count(*) FROM windowed)>CAST(?3 AS INTEGER) THEN 'true' ELSE 'false' END))
     FROM orchestration_v2_projection_threads WHERE thread_id=?1"#
-    let sql = std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW)
+    let kind = if messages { "AND type IN ('user_message','assistant_message')" } else { "" }
+    let total = std.text.parse_u64(scalar(tx,
+        "SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE thread_id=? $kind",thread,"0")?) ?? 0
+    // The cursors bound the page to positions first..end.
+    let first_pos = if after == "" { 0u64 } else { (std.text.parse_u64(after) ?? 0)+1 }
+    let bound = if before == "" { total } else { std.text.parse_u64(before) ?? 0 }
+    let end = if bound<total { bound } else { total }
+    let span = if end>first_pos { end-first_pos } else { 0u64 }
     let latest = recent && before == "" && after == ""
-    let args = [thread.clone(),"$messages",before.clone(),after.clone(),"$backwards",limit,
-            if latest && !messages { "true" } else { "false" }]
+    let args = [thread.clone(),"$backwards",limit,if latest && !messages { "true" } else { "false" }]
+    let sql = std.text.replace(std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW),"WORKER_TOTAL","$total")
+    // Ranking a whole long thread exceeds the query limit. Rank only the items
+    // next to the cursor, skipping to them in index order from the nearer end.
+    // Widen the window until it proves the page, its cursor and the previous
+    // reply, or covers the whole span. Callers hold one read transaction, so
+    // the count and every window see the same snapshot.
     let raw = ""
-    // For long threads rank only the newest raw items. Counting the view and
-    // assigning positions in the same statement keeps the snapshot consistent.
-    // The size probe is a hint only and never contributes to the result.
-    if latest && scalar(tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=? LIMIT 1 OFFSET 512",thread,"")? == "1" {
-        let tail = r#"tail AS (
+    let size = 128u64
+    while true {
+        let count = if size<span { size } else { span }
+        let start = if backwards && span>0 { end-count } else { first_pos }
+        let from_end = span>0 && start>total/2
+        let order = if from_end { "DESC" } else { "ASC" }
+        let skip = if from_end { total-start-count } else if span>0 { start } else { 0u64 }
+        // Finding the newest messages by type walks the whole thread. Try the
+        // newest items of any type first.
+        let window = if latest && messages && size==128 && total>size { "nearby AS (
             SELECT turn_item_id,ordinal,type FROM orchestration_v2_projection_turn_items
-            WHERE thread_id=?1 ORDER BY ordinal DESC,turn_item_id DESC LIMIT 128
-        ), totals AS (
-            SELECT count(*) total FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
-              AND (?2='false' OR type IN ('user_message','assistant_message'))
+            WHERE thread_id=?1 ORDER BY ordinal DESC,turn_item_id DESC LIMIT $size
         ), candidates AS (
-            SELECT turn_item_id,ordinal,type,
-              (SELECT total FROM totals)-row_number() OVER (ORDER BY ordinal DESC,turn_item_id DESC) pos
-            FROM tail WHERE ?2='false' OR type IN ('user_message','assistant_message')
-        )"#
-        // A short or conversation-free tail cannot prove the paging cursor
-        // or the previous reply. Let the complete query resolve those cases.
-        let complete = r#" AND ((SELECT total FROM totals)=(SELECT count(*) FROM candidates) OR
-            ((SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER)
-              AND (?7='false' OR EXISTS (SELECT 1 FROM eligible WHERE conversation))))"#
-        let scoped = std.text.replace(sql,"WORKER_SOURCE",tail)
+            SELECT turn_item_id,ordinal,type,$total-row_number() OVER (ORDER BY ordinal DESC,turn_item_id DESC) pos
+            FROM nearby WHERE type IN ('user_message','assistant_message')
+        )" } else { "nearby AS (
+            SELECT turn_item_id,ordinal,type FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=?1 $kind ORDER BY ordinal $order,turn_item_id $order LIMIT $count OFFSET $skip
+        ), candidates AS (
+            SELECT turn_item_id,ordinal,type,$start+row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos FROM nearby
+        )" }
+        let complete = if count==span { "" } else { r#" AND (SELECT count(*) FROM windowed)>CAST(?3 AS INTEGER)
+            AND (?4='false' OR EXISTS (SELECT 1 FROM eligible WHERE conversation))"# }
+        let scoped = std.text.replace(sql,"WORKER_WINDOW",window)
         raw = first(tx,"$scoped$complete",args,"")?
+        if raw!="" || count==span { break }
+        // A newest page is usually unproven because its last message is far back.
+        // Rank a moderate thread once instead of widening in steps.
+        size = if latest && span<=32768 { span } else { size*8 }
     }
-    if raw=="" { raw = first(tx,std.text.replace(sql,"WORKER_SOURCE",full),args,"")? }
     http.Response.json(200,std.json.decode<std.json.Value>(tool_summaries(tx,thread,raw)?)?)
 }

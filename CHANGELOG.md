@@ -117,6 +117,7 @@
 - When Codex starts a follow-up mid-answer, Tot keeps the unfinished text marked as interrupted and keeps late fragments out of the next reply.
 - Tot keeps listening for Claude’s answer after an empty background notification. Aborted replies, overloads and failed requests no longer count as successful work.
 - The activity list opens faster in large workspaces while keeping the same checks for active workers and pending decisions.
+- Older activity in very long project worker threads loads instead of failing with database error 18, and opens faster in long threads.
 - Tot chat opens with the latest 10 messages on desktop and iPhone. You can still load older messages.
 - Very long project conversations load their latest and older messages faster.
 - Large libraries open faster and stay responsive while Tot starts a reply, refreshes activity, or checks whether it can restart. Existing questions and worker results are preserved.
