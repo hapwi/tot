@@ -43,6 +43,7 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
         b.add(.Post, "/api/attachments/upload/{token}", 491u32)?
         b.add(.Get, "/api/photo", 39u32)?
         b.add(.Post, "/api/photo/discard", 40u32)?
+        b.add(.Post, "/api/photo/copy", 493u32)?
         b.add(.Post, "/api/project-chat/photo-message", 41u32)?
         b.add(.Post,"/api/steer",386u32)?
         b.add(.Post, "/api/message", 35u32)?
@@ -614,7 +615,7 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
                 let result = submit_chat(db,req,endpoint,instance,enabled)?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
-            if req.route_id() >= 37 && req.route_id() <= 40 {
+            if (req.route_id() >= 37 && req.route_id() <= 40) || req.route_id() == 493 {
                 let result = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                     if req.route_id() == 37 { return chat_interrupt(host,execution,req)? }
