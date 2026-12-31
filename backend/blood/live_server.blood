@@ -162,7 +162,8 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
 }
 
 priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move instance: str, move release: str, move hostname: str,
-    state: std.sync.Shared<std.sync.Mutex<Subscribers>>, jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, wake: std.sys.Waker): http.StreamApp needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Fs } {
+    state: std.sync.Shared<std.sync.Mutex<Subscribers>>, jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>,
+    pages: std.sync.Channel<SlowJob>, waiting: std.sync.Shared<std.sync.Mutex<WaitingReads>>, wake: std.sys.Waker): http.StreamApp needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         desktop_browser_routes(mut b)?
@@ -247,21 +248,31 @@ priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move i
             return .Respond
         }
         let viewer = viewer_worker_request(req)
+        let page = worker_page(req)
         let slow = slow_route(req.route_id()) && !updates_local_heartbeat(req,transport)
-        if mode==.Full && (viewer || slow || req.route_id()==5 && query_arg(req,"identity","")!="1") {
+        if mode==.Full && (page || viewer || slow || req.route_id()==5 && query_arg(req,"identity","")!="1") {
             let sent = std.bytes.Bytes.new()
             sent.push_bytes(date)
             let stream = req.route_id()==353 && query_arg(req,"kind","")=="stream"
-            let job = SlowJob { id, req: take_request(mut req), date: sent, wake: wake.share() }
-            let queued = if viewer { queue_slow(viewers,move job) } else { queue_slow(jobs,move job) }
-            if queued {
+            let droppable: Option<std.sync.Shared<std.sync.Mutex<WaitingReads>>> = if page {
+                std.sync.Shared.with_mutex(waiting,|mut reads: WaitingReads| { reads.ids.push(id) })
+                .Some(std.sync.Shared.share<std.sync.Mutex<WaitingReads>>(waiting))
+            } else { .None }
+            let job = SlowJob { id, req: take_request(mut req), date: sent, wake: wake.share(), waiting: move droppable }
+            let returned = if page { queue_slow(pages,move job) } else if viewer { queue_slow(viewers,move job) } else { queue_slow(jobs,move job) }
+            let .Some(original) = move returned else {
                 // An empty buffer starts a 200 event stream. Use an informational response
                 // without requesting a body from clients that already sent it.
                 tx.push_str("HTTP/1.1 103 Early Hints\r\n\r\n")
                 return .StartSse { config: http.SseConfig { max_queue_bytes: if stream { 2097152 } else { 268435456 } } }
             }
-            http.write_response(mut tx,http.Response.status(503).with_header("Retry-After","1"),date,true,mode)
-            return .Respond
+            if !page {
+                http.write_response(mut tx,http.Response.status(503).with_header("Retry-After","1"),date,true,mode)
+                return .Respond
+            }
+            // The listener served these pages directly before. Keep that behavior
+            // under load rather than refusing an otherwise valid read.
+            req.rx = move original.rx
         }
         let reply = http.App.handle(mut req)
         if (reply.status==409 || reply.status==503) && mode==.Full && req.body_bytes().len<=262144 &&
@@ -275,7 +286,9 @@ priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move i
         http.write_response(mut tx,move final_reply,date,close,mode)
         .Respond
     }
-    fn on_stream_close(_id: http.ConnId, _reason: http.StreamCloseReason) { () }
+    // The socket is already closed here and the next connection gets a new ID, so no reply
+    // could reach this client even if the page ran.
+    fn on_stream_close(id: http.ConnId, _reason: http.StreamCloseReason) { let _ = take_waiting(waiting,id) }
     fn on_upgrade_detach(move detached: http.DetachedConn) {
         let browser_id = detached.id()
         if std.sync.Shared.with_mutex(state,|mut subs: Subscribers| -> bool {
@@ -401,7 +414,7 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
 }
 
 fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u16, instance: str, release: str, hostname: str, leased: bool, control: LeaseInput, public_origin: str,
-    jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool,
+    jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, pages: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool,
     pool: std.sync.Mutex<ProviderSessions>, uploads: std.sync.Shared<std.sync.Mutex<UploadStage>>)
     needs { http.App, SQLite, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, DbError } {
     let endpoint = "http://127.0.0.1:$port"
@@ -424,7 +437,13 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u1
     let wake = reactor.waker()?
     defer std.sys.Waker.release(move wake)
     let sending: Vec<http.ConnId> = Vec.new()
-    provide { LiveHost(db,endpoint.clone(),public_origin.clone(),instance.clone(),release.clone(),hostname.clone(),state,jobs,viewers,wake) } {
+    let waiting = std.sync.Shared.new_mutex(WaitingReads { ids: [] })
+    // Pages still waiting when the server stops have no connection to answer.
+    defer {
+        std.sync.Shared.with_mutex(waiting,|mut reads: WaitingReads| { reads.ids.clear() })
+        std.sync.Shared.release_mutex(move waiting)
+    }
+    provide { LiveHost(db,endpoint.clone(),public_origin.clone(),instance.clone(),release.clone(),hostname.clone(),state,jobs,viewers,pages,waiting,wake) } {
         let router = http.compile_stream_app()?
         let dates = http.DateCache.new()
         let next = 0u64

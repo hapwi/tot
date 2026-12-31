@@ -87,6 +87,7 @@
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
 - Activity in long project worker threads opens much faster. The newest activity now loads in very long threads where it could fail with database error 18.
 - Worker activity also loads when hundreds of thousands of hidden items, or items since the last message, sit between visible ones. These pages no longer fail with database error 18.
+- On desktop, the next worker page and the bot list open sooner after you switch between long threads. Tot skips pages you left before they started loading.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.
 - Desktop Review no longer keeps every proof screenshot in memory. The open pull request’s images stay, along with some from recent ones, and an image that failed to load is tried again when you reopen its pull request.

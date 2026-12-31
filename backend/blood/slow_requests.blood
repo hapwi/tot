@@ -5,8 +5,36 @@ namespace tot
 // connection. A worker only prepares the reply and hands the bytes back.
 const SLOW_WORKERS: u64 = 4
 
-struct SlowJob { id: http.ConnId, req: http.Request, date: std.bytes.Bytes, wake: std.sys.Waker }
+struct SlowJob { id: http.ConnId, req: http.Request, date: std.bytes.Bytes, wake: std.sys.Waker, waiting: Option<std.sync.Shared<std.sync.Mutex<WaitingReads>>> = .None }
 struct SlowReply { id: http.ConnId, bytes: std.bytes.Bytes, flow: Option<std.sync.Shared<std.sync.Mutex<i32>>> = .None }
+
+// Worker pages still in the queue. The first of the worker that starts a page
+// and the listener that sees its connection close removes the entry, so each
+// page either runs or is dropped. The job queue's limit bounds the list.
+struct WaitingReads { ids: Vec<http.ConnId> }
+
+fn take_waiting(waiting: std.sync.Shared<std.sync.Mutex<WaitingReads>>, id: http.ConnId) -> bool {
+    std.sync.Shared.with_mutex(waiting,|mut reads: WaitingReads| -> bool {
+        for i in 0..reads.ids.len() {
+            if reads.ids[i]==id { return (try reads.ids.swap_remove(i)) is .Ok(_) }
+        }
+        false
+    })
+}
+
+// Only reads that opted in can be dropped. Every other job always runs.
+fn claim_job(move waiting: Option<std.sync.Shared<std.sync.Mutex<WaitingReads>>>, id: http.ConnId) -> bool {
+    let .Some(reads) = move waiting else { return true }
+    let open = take_waiting(reads,id)
+    std.sync.Shared.release_mutex(move reads)
+    open
+}
+
+fn drop_slow(move job: SlowJob) {
+    let SlowJob { id, wake, waiting, .. } = move job
+    let _ = claim_job(move waiting,id)
+    wake.release()
+}
 
 priv fn simulator_reply(replies: std.sync.Channel<SlowReply>, move reply: SlowReply) -> bool {
     match replies.try_send(move reply) {
@@ -43,6 +71,13 @@ fn slow_route(id: u32) -> bool {
     }
 }
 
+// A queued request takes over the socket. Only clients that close it to cancel
+// may opt in. Other clients can pipeline requests or close just the write side.
+fn worker_page(req: http.Request) -> bool {
+    req.route_id()==27 && req.body_bytes().len==0 && req.rx.len()<=65536 &&
+        query_arg(req,"view","")=="worker-progress" && query_arg(req,"cancelOnDisconnect","")=="1"
+}
+
 fn take_request(mut req: http.Request) -> http.Request {
     let rx = std.mem.replace<std.bytes.Bytes>(mut req.rx,std.bytes.Bytes.new())
     http.Request { head: req.head, body_span: req.body_span, trailers: req.trailers, params: req.params,
@@ -50,15 +85,16 @@ fn take_request(mut req: http.Request) -> http.Request {
         allow: req.allow.clone(), pattern: req.pattern.clone(), rx }
 }
 
-// Returns false when the queue is full or closing.
-fn queue_slow(jobs: std.sync.Channel<SlowJob>, move job: SlowJob) -> bool {
+// Give the caller its request back when the queue is full or closing.
+fn queue_slow(jobs: std.sync.Channel<SlowJob>, move job: SlowJob) -> Option<http.Request> {
     match jobs.try_send(move job) {
-        .Ok(_) => true,
+        .Ok(_) => .None,
         .Err(error) => {
             let back = match move error { .Full { item } => move item, .Closed { item } => move item }
-            let SlowJob { wake, .. } = move back
+            let SlowJob { id, req, wake, waiting, .. } = move back
+            let _ = claim_job(move waiting,id)
             wake.release()
-            false
+            .Some(move req)
         }
     }
 }
@@ -72,7 +108,7 @@ struct SlowConfig {
 }
 
 // Open the worker's SQLite handle lazily on its first job so cold startup
-// never pays for five idle database connections and page caches up front.
+// never pays for idle database connections and page caches up front.
 fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>,
     changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>,
     uploads: std.sync.Shared<std.sync.Mutex<UploadStage>>, cfg: SlowConfig)
@@ -80,20 +116,17 @@ fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<Sl
     let .Ok(first_job) = try jobs.recv() else { return }
     let db = SQLite.open_runtime()
     if db==0 {
-        let SlowJob { wake, .. } = move first_job
-        wake.release()
+        drop_slow(move first_job)
         return
     }
     defer { let _ = SQLite.close(db) }
     if SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON")!=0 {
-        let SlowJob { wake, .. } = move first_job
-        wake.release()
+        drop_slow(move first_job)
         return
     }
     if cfg.is_viewer {
         if (try init_viewer_worker(db)) is .Err {
-            let SlowJob { wake, .. } = move first_job
-            wake.release()
+            drop_slow(move first_job)
             return
         }
     }
@@ -106,7 +139,8 @@ fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<Sl
 
 priv fn handle_slow_job(move job: SlowJob, replies: std.sync.Channel<SlowReply>, db: u64, instance: str, port: u16, public_origin: str)
     needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
-    let SlowJob { id, req, date, wake } = move job
+    let SlowJob { id, req, date, wake, waiting } = move job
+    if !claim_job(move waiting,id) { wake.release(); return }
     let transport = request_endpoint(db,req,"http://127.0.0.1:$port",public_origin)
     let bytes = std.bytes.Bytes.new()
     let pending: Option<http.Response> = if req.route_id()==353 && query_arg(req,"kind","")=="stream" {

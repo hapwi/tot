@@ -244,6 +244,9 @@ impl Host {
         if !self.instance.is_empty() { request = request.header("x-tot-instance", &self.instance); }
         if let Some(env) = environment { request = request.query(&[("environmentId", env)]); }
         request = request.query(&[("view", if project { "messages" } else { "worker-progress" })]);
+        // Cancelling this request drops the connection. The host can skip a page
+        // still in its queue without affecting other requests on the socket.
+        if !project { request = request.query(&[("cancelOnDisconnect", "1")]); }
         if messages_first { request = request.query(&[("detail", "messages")]); }
         request = request.query(&[("trackMessageId", message_id)]);
         let response = match before {
