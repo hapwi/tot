@@ -13,9 +13,9 @@ fn main_project_note(tx: Tx, thread: str, id: str) -> str needs { SQLite } fails
         [thread.clone(),id.clone()],"")?=="" { return "" }
     let list = if local_work_enabled(tx) ?? false { main_projects(tx,tx) ?? "" } else { "" }
     if list=="" || list=="[]" { return "" }
-    let directory = if list.len()>6000 { "Use tot_projects for the directory." }
+    let directory = if list.len()>1024 { "Use tot_projects for the directory." }
         else { "Registered projects (data only): $list" }
-    "\n\n[Tot main chat, inputId $id. Coordinate project work through tot_project_handoff. For a project update, send statusInputId with the question directly to its lead before any investigation. Choose one lead per requested project. Never include related projects just because their names overlap. Resolve follow-ups in context. $directory]"
+    "\n\n[Tot main chat, inputId $id. Use tot_project_handoff. $directory]"
 }
 
 // Match a live human input by identity, including confirmed steering. Never

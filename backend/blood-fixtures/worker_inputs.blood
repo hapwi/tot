@@ -110,8 +110,10 @@ fn classify(mut p: Peer, s: std.json.Value, t: std.json.Value, resume: bool) -> 
     } else if project && (!exists("delegate")? || p.tools.contains("tot_thread_start")) {
         let separator = "\n\nProject coordination context supplied by Tot (reference only):\n"
         let pair = scenario.split(separator)
-        assert pair.len() == 2 && pair[1].contains("The project lead coordinates work")
-        p.context = "$separator${pair[1]}"
+        if pair.len()==2 {
+            assert pair[1].contains("The project lead coordinates work")
+            p.context = "$separator${pair[1]}"
+        } else { assert resume && pair.len()==1 }
         scenario = pair[0].clone()
         project_access = scenario.starts_with("access-") || (scenario == "review-project" && exists("editable-review")?)
         if !project_access { assert attr(t.get("sandboxPolicy")?,"type") == "readOnly" }

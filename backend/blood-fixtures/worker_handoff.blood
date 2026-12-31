@@ -47,7 +47,7 @@ priv fn run() needs { std.sys.Host }
                 let tools: Vec<str> = []
                 let dynamic = params.get("dynamicTools") ?? .Null
                 for i in 0..dynamic.len() { tools.push(attr(dynamic.at(i)?,"name")) }
-                fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"cwd\":${params.get("cwd")?},\"sandbox\":${params.get("sandbox")?},\"tools\":${std.json.encode(tools)}}")?
+                fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"cwd\":${params.get("cwd")?},\"sandbox\":${params.get("sandbox")?},\"instructionBytes\":${attr(params,"developerInstructions").len()},\"tools\":${std.json.encode(tools)}}")?
                 send("{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$thread\"}}}")?
             }
             "turn/start" => {

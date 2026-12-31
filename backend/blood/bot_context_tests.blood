@@ -23,6 +23,8 @@ fn bot_context_case(mut h: HandoffHost)
     assert prompt.contains(id) && prompt.contains(DEFAULT_PROJECT_INSTRUCTIONS)
     let page = wh_tool(mut h,"Read the design notes.","tot_project_context","{\"documentId\":\"$id\"}",true)?
     assert attr(page,"text").starts_with("SAPPHIRE-DOCUMENT") && attr(page,"text").len()==4096
+    let next_prompt = attr(wh_event(h,"turn",1)?,"text")
+    assert !next_prompt.contains("Design notes") && !next_prompt.contains(DEFAULT_PROJECT_INSTRUCTIONS)
     let rest = wh_tool(mut h,"Continue the notes.","tot_project_context","{\"documentId\":\"$id\",\"offset\":4096}",true)?
     assert "${attr(page,"text")}${attr(rest,"text")}"==body[0..8192]
     let fact = "{\"key\":\"theme.accent\",\"category\":\"decision\",\"projectId\":\"${h.project}\",\"value\":\"Ochre ink\"}"
@@ -51,13 +53,21 @@ fn working_context_case(mut h: HandoffHost)
     needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
     let _ = wh_call(h,"memory/fact",r#"{"key":"reply.format","category":"preference","value":"INDIGO replies"}"#,200)?
     let _ = wh_call(h,"memory/fact","{\"projectId\":\"${h.project}\",\"key\":\"project.style\",\"category\":\"decision\",\"value\":\"AMBER accents\"}",200)?
+    let _ = wh_call(h,"preferences",r#"{"customInstructions":"Cobalt house style"}"#,200)?
     let child = wh_launch(mut h,"HOLD inspect only the assigned source",false)?
     let _ = wh_event(h,"holding",0)?
     let turns = wh_events(h,"turn")?
     assert turns.len()==3
+    let starts = wh_events(h,"thread/start")?
+    let main_bytes = starts[0].get("instructionBytes")?.as_i64() ?? -1
+    let lead_bytes = starts[1].get("instructionBytes")?.as_i64() ?? -1
+    let thread_bytes = starts[2].get("instructionBytes")?.as_i64() ?? -1
+    assert main_bytes>0 && main_bytes<2000 && lead_bytes>0 && lead_bytes<2000 && thread_bytes==0
+    std.sys.Stdio.eprintln("Developer instructions in bytes: main $main_bytes, lead $lead_bytes, managed thread $thread_bytes")
     let main = attr(turns[0],"text")
     let lead = attr(turns[1],"text")
     let task = attr(turns[2],"text")
+    assert main.contains("Cobalt house style") && !lead.contains("Cobalt") && !task.contains("Cobalt")
     assert main.contains("INDIGO replies") && !main.contains("AMBER accents")
     assert lead.contains("AMBER accents") && !lead.contains("INDIGO replies")
     assert task.contains("inspect only the assigned source") && !task.contains("Start the worker.")
@@ -66,6 +76,7 @@ fn working_context_case(mut h: HandoffHost)
     let _ = wh_call(h,"message",r#"{"id":"while-working-0001","text":"How is it going?","clientBrowser":"none"}"#,0)?
     wh_idle(h)?
     let progress = attr(wh_event(h,"turn",3)?,"text")
+    assert !progress.contains("Cobalt house style")
     assert progress.contains(child.thread) && progress.contains("running") && progress.contains("Demo")
     assert !progress.contains("inspect only the assigned source") && !progress.contains("AMBER")
     h.bot = attr(wh_call(h,"act-as","",200)?.get("projectBots")?.at(0)?,"id")

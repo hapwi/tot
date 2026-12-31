@@ -46,7 +46,7 @@ fn expect_forge(mut expected: Vec<str>, writable: bool) {
 
 fn project_tools(p: Peer) {
     let expected: Vec<str> = ["tot_thread_start","tot_project_review","tot_terminal","tot_project_files","t3_thread_organize",
-        "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills","tot_thread_wait"]
+        "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills","tot_thread_wait","tot_project_context"]
     expect_forge(mut expected,false)
     expect_workspace(mut expected,"l",p.full)
     assert p.tools == expected
