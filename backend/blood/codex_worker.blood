@@ -14,7 +14,7 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
     env
 }
 
-priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbacks, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState)
+priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbacks, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState, pool: std.sync.Mutex<ProviderSessions>)
     needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
@@ -23,35 +23,35 @@ priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbac
         plan = load_codex_start(Tx { db },claim)?
     }
     if plan.driver == "claudeAgent" {
-        execute_claude(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        execute_claude(db,claim,plan,fallbacks,host_home,path_env,base_env,pool)?
         return
     }
     if plan.driver == "opencode" {
-        execute_opencode(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        execute_opencode(db,claim,plan,fallbacks,host_home,path_env,base_env,pool)?
         return
     }
     if plan.driver == "grok" {
-        execute_grok(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        execute_grok(db,claim,plan,fallbacks,host_home,path_env,base_env,pool)?
         return
     }
     if plan.driver == "pi" {
-        execute_pi(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        execute_pi(db,claim,plan,fallbacks,host_home,path_env,base_env,pool)?
         return
     }
     if plan.driver == "antigravity" {
-        execute_antigravity(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        execute_antigravity(db,claim,plan,fallbacks,host_home,path_env,base_env,pool)?
         return
     }
     let tx = Tx { db }
     if plan.thread.starts_with("tot-chat:") || direct_bot_thread(plan.thread) { let _ = authorized_codex_mode(db,claim,plan)? }
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
     if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+    let .Some(spec) = provider_launch_spec_with_fallbacks(Tx { db },plan.instance,fallbacks,host_home,path_env)? else {
+        fail CodexError { reason: "Provider instance is not configured." }
+    }
+    if !spec.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+    if spec.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
     let cmd = {
-        let .Some(spec) = provider_launch_spec_with_fallbacks(Tx { db },plan.instance,fallbacks,host_home,path_env)? else {
-            fail CodexError { reason: "Provider instance is not configured." }
-        }
-        if !spec.enabled { fail CodexError { reason: "Provider instance is disabled." } }
-        if spec.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
         let command = codex_launch_command_with_env(spec.binary,plan.cwd,spec.home_path,spec.launch_args,spec.env_json,host_home,base_env)?
         // Tot supplies its own revision through tot_skills. Override just this
         // plugin for the child, leaving the user's Codex configuration intact.
@@ -69,16 +69,29 @@ priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbac
     if ordinal < 1 { fail DbError { code: 19 } }
     let _ = snapshot(plan.cwd,checkpoint_ref(tx,scope,ordinal-1)?)?
     if scalar(tx,"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",claim.id,"")? == "" { return }
-    let child = codex_spawn(cmd)?
-    defer std.sys.IoChild.abort(move child)
-    let wire = codex_wire()
-    wire.startup_db = db
-    wire.startup_effect = claim.id.clone()
-    wire.poll = true
-    let deadline = std.sys.Clock.now() + 120_000_000_000
-    codex_initialize(mut child,mut wire,deadline)?
-    let started = codex_start(db,claim,mut child,mut wire,deadline)?
-    let _ = codex_stream(db,plan,started,mut child,mut wire,std.sys.Clock.now() + 3_600_000_000_000,mut usage)?
+    let key = provider_session_key(tx,plan,spec)?
+    let session = match reuse_provider_session(pool,db,claim,plan,key)? {
+        .Some(existing) => move existing,
+        .None => ProviderSession { key, child: codex_spawn(cmd)? }
+    }
+    let status = try {
+        session.wire.startup_db = db
+        session.wire.startup_effect = claim.id.clone()
+        session.wire.poll = true
+        let deadline = std.sys.Clock.now() + 120_000_000_000
+        if session.native == "" {
+            session.wire.startup_native = plan.native.clone()
+            session.wire.startup_name = spec.display_name.clone()
+            session.wire.startup_phase = "launch"
+            codex_initialize(mut session.child,mut session.wire,deadline)?
+        }
+        let started = codex_start(db,claim,mut session.child,mut session.wire,deadline,session.native)?
+        session.native = started.native_thread.clone()
+        codex_stream(db,plan,started,mut session.child,mut session.wire,std.sys.Clock.now() + 3_600_000_000_000,mut usage)?
+    } catch {
+        error => { close_provider_session(move session); fail error }
+    }
+    finish_provider_session(pool,move session,status)
 }
 
 // The error item is how a failed turn tells the user what the provider said.
@@ -244,12 +257,12 @@ layer ProviderWrites: SQLite needs { SQLite, std.sys.Clock } {
 }
 
 fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
-    polls: std.sync.Channel<u8>)
+    polls: std.sync.Channel<u8>, pool: std.sync.Mutex<ProviderSessions>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let env_map = std.sys.EnvMap.from(base_env)?
         provide { std.sys.Env.Fixed(env_map), ProviderWrites } {
-            worker_loop(fallbacks,environment,lane,host_home,path_env,base_env,polls)?
+            worker_loop(fallbacks,environment,lane,host_home,path_env,base_env,polls,pool)?
         }
     } catch {
         DbError { code } => std.sys.Stdio.eprintln("Tot $lane worker stopped (SQLite $code)."),
@@ -282,8 +295,8 @@ priv fn sync_turn_after_work(db: u64, thread: str)
 // A writer refreshes its view of the entire file when another connection
 // commits. Only one idle worker needs to do that for the shared queue.
 // Return the token before running a job so other jobs can start immediately.
-priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channel<u8>, mut check_results: u64)
-    -> Option<EffectClaim> needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs }
+priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channel<u8>, mut check_results: u64, pool: std.sync.Mutex<ProviderSessions>)
+    -> Option<EffectClaim> needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, std.sys.Env }
     fails { DbError, std.json.Bad, std.os.Errno } {
     if lane!="chat" && (try polls.recv()).is_err() { return .None }
     defer { if lane!="chat" { let _ = polls.try_send(1u8) } }
@@ -297,6 +310,7 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
         let version = first(tx,"PRAGMA data_version",[],"")?
         if version==seen && std.sys.Clock.now() < full_check { std.sys.Clock.sleep(std.time.millis(100)); continue }
         seen = version
+        sweep_provider_sessions(pool,tx)
         full_check = std.sys.Clock.now() + 2_000_000_000
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_provider_job(db,owner,lane,"checkpoint.capture")? is .Some(capture) {
@@ -347,7 +361,7 @@ priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channe
 }
 
 fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
-    polls: std.sync.Channel<u8>)
+    polls: std.sync.Channel<u8>, pool: std.sync.Mutex<ProviderSessions>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open_runtime()
     if db == 0 { fail DbError { code: 14 } }
@@ -358,7 +372,7 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
     let owner = std.Uuid.v4()?.text()
     let check_results = 0u64
     while !std.tasks.scope_cancelled() {
-        let claimed = try { next_provider_job(db,owner,lane,polls,mut check_results)? } catch {
+        let claimed = try { next_provider_job(db,owner,lane,polls,mut check_results,pool)? } catch {
             DbError { code } => {
                 if !storage_contention(code) { fail DbError { code } }
                 std.sys.Clock.sleep(std.time.millis(100))
@@ -370,7 +384,7 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
         let checkpoint = attr(job.request,"type")=="checkpoint.capture"
         let usage = make_codex_turn_token_usage_state()
         let error = try {
-            if !checkpoint { execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage)? }
+            if !checkpoint { execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage,pool)? }
             ""
         } catch {
             CodexError { reason } => if tool_loop_stop(reason) { reason } else { "Provider transport: $reason" },

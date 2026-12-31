@@ -154,11 +154,14 @@ final class BackendClient {
         _ = try? await readSetting(path, cacheAs: path)
     }
 
+    /// Reads personas without the project catalog. Older hosts ignore the query and send both.
+    static let personasPath = "/api/act-as?view=personas"
+
     func warmSettings() {
         guard !warmedSettings else { return }
         warmedSettings = true
         // Keep speculative reads bounded so the conversation socket and foreground reads take priority.
-        for paths in [["/api/projects", "/api/act-as", "/api/routines?includeHistory=1", "/api/workflows"],
+        for paths in [["/api/projects", Self.personasPath, "/api/routines?includeHistory=1", "/api/workflows"],
                       ["/api/providers", "/api/machines", "/api/environments", "/api/host-links", "/api/host-app-update", "/api/host-app-update-policy"] + (record.fullControl ? ["/api/app-connections"] : [])] {
             Task(priority: .utility) { [weak self] in
                 for path in paths {
@@ -271,6 +274,22 @@ final class BackendClient {
         try await events(path: "/api/events?userMessages=1&delta=1", receive)
     }
 
+    // The main sync feed stays connected on other screens. This subscription
+    // is owned by the visible transcript and sends no conversation content.
+    func viewMainThread(_ id: String) async {
+        guard let thread = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return }
+        var delay = 1
+        while !Task.isCancelled {
+            do {
+                try await events(path: "/api/events?chatUpdates=1&viewOnly=1&viewThreadId=\(thread)") { _, _ in }
+            } catch {
+                if Task.isCancelled { return }
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            delay = min(delay * 2, 30)
+        }
+    }
+
     enum ThreadUpdate: Sendable {
         case history(WorkerTranscript.Page, reset: UUID?)
         case reload(reset: UUID?)
@@ -329,7 +348,7 @@ final class BackendClient {
             while !Task.isCancelled {
                 var compact = ScopedHistory()
                 do {
-                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent&delta=1\(view)") { event, data in
+                    try await events(path: "/api/agent?threadId=\(query)&updates=1&viewing=1&content=recent&delta=1\(view)") { event, data in
                         guard event == .threadChanged || event == .threadHistory || event == .threadHistoryV1 else { return }
                         live = true
                         delay = 1

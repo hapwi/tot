@@ -17,6 +17,7 @@ struct ProviderFallbacks {
     antigravity: str = ""
 }
 
+@derive(Eq)
 struct ProviderLaunchSpec {
     driver: str,
     instance_id: str,

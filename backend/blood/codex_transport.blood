@@ -6,8 +6,14 @@ struct CodexWire {
     input: std.bytes.Bytes,
     line: std.bytes.Bytes,
     poll: bool = false,
+    idle_poll: bool = false,
+    background: Set<str> = Set.new<str>(),
     startup_db: u64 = 0,
     startup_effect: str = "",
+    startup_native: str = "",
+    startup_name: str = "",
+    startup_phase: str = "",
+    starting_servers: Set<str> = Set.new<str>(),
     offset: u64 = 0,
     pending: Vec<std.json.Value>,
     pending_index: u64 = 0,
@@ -58,10 +64,10 @@ fn codex_read(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) ->
         if wire.offset == wire.input.len() {
             wire.input.clear()
             wire.offset = 0
-            // Only the live stream polls for controls. Keep incomplete lines
+            // Keep incomplete lines
             // across timeouts, even in the middle of a UTF-8 character.
             let wait = stream_read_wait(wire,remaining)
-            if wait == 0 { return std.json.Value.Null }
+            if wait == 0 && !wire.idle_poll { return std.json.Value.Null }
             let n = try {
                 child.read_stdout_within(mut wire.input,wait)?
             } catch {
@@ -119,6 +125,10 @@ fn codex_call(mut child: std.sys.IoChild, mut wire: CodexWire, method: str, para
             if scalar(Tx { db: wire.startup_db },"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",wire.startup_effect,"")? == "" {
                 fail CodexError { reason: "start withdrawn" }
             }
+            continue
+        }
+        if attr(frame,"method") == "mcpServer/startupStatus/updated" && wire.startup_phase!="" {
+            codex_mcp_progress(mut wire,frame.get("params") ?? .Null)?
             continue
         }
         if attr(frame,"method") != "" {

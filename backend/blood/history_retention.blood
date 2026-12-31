@@ -1,0 +1,330 @@
+namespace tot
+
+// The event stream is Blood's recovery source. Keep every sequence, node,
+// receipt and timeline position. Retire only disposable fields, in the log
+// and its projection together. Never rebuild an index over old events at boot.
+const HISTORY_RETENTION_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_retention_state (
+    id INTEGER PRIMARY KEY CHECK(id=1), through_sequence INTEGER NOT NULL DEFAULT 0,
+    target INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0,
+    requested INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tot_retention_pending (
+    sequence INTEGER PRIMARY KEY, ready_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_retention_due ON tot_retention_pending(ready_at,sequence);
+CREATE TABLE IF NOT EXISTS tot_retention_compactions (
+    item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider_thread_id TEXT NOT NULL,
+    completed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_retention_boundary
+    ON tot_retention_compactions(thread_id,provider_thread_id,completed_at);
+CREATE INDEX IF NOT EXISTS tot_retention_decisions
+    ON tot_pending_inputs(thread_id) WHERE status IN ('pending','answering','sent');
+CREATE INDEX IF NOT EXISTS tot_retention_fork_sources
+    ON orchestration_v2_projection_threads(json_extract(payload_json,'$.forkedFrom.threadId'))
+    WHERE deleted_at IS NULL AND CASE WHEN json_valid(payload_json)
+        THEN json_type(payload_json,'$.forkedFrom')='object' ELSE 0 END;
+"#
+
+priv const RETENTION_DAY: i64 = 86400000
+priv const RETENTION_INTERVAL: i64 = 21600000
+
+fn retention_enabled(tx: Tx) -> bool needs { SQLite } fails { DbError } {
+    // A new host may have no preferences row. Older rows can lack just this key.
+    first(tx,r#"SELECT coalesce(json_type(value,'$.deleteOldToolCalls'),'true')
+        FROM settings WHERE key='preferences'"#,[],"true")?=="true"
+}
+
+fn request_history_cleanup(tx: Tx) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_retention_state(id,requested) VALUES(1,1)
+        ON CONFLICT(id) DO UPDATE SET requested=1"#,[])?
+}
+
+// All three values are pager metadata, including the committed WAL overlay.
+fn history_used_bytes(tx: Tx) -> i64 needs { SQLite } fails { DbError } {
+    let pages = std.num.parse_i64(first(tx,"PRAGMA page_count",[],"")?) ?? fail DbError { code: 11 }
+    let free = std.num.parse_i64(first(tx,"PRAGMA freelist_count",[],"")?) ?? fail DbError { code: 11 }
+    let size = std.num.parse_i64(first(tx,"PRAGMA page_size",[],"")?) ?? fail DbError { code: 11 }
+    if pages<free || free<0 || size<512 || size>65536 { fail DbError { code: 11 } }
+    (pages-free)*size
+}
+
+// Index only possible work. No payload copies or extra writes during a turn.
+// Limiting *all* events, including misses, bounds pages in message-only threads.
+@derive(std.Json)
+priv struct PendingStep { sequence: str, ready: i64 }
+
+priv struct HistoryPage {
+    through: str, steps: Vec<PendingStep>, compactions: Vec<str>
+}
+
+priv fn history_page(tx: Tx, after: str, target: str) -> HistoryPage needs { SQLite, std.sys.Clock } fails { DbError } {
+    let rows = statement(tx,r#"SELECT sequence,CASE WHEN aggregate_kind='thread' AND application_event_version=2
+        AND event_type='turn-item.updated' THEN payload_json END FROM orchestration_events
+        WHERE sequence>CAST(? AS INTEGER) AND sequence<=CAST(? AS INTEGER)
+        ORDER BY sequence LIMIT 128"#,[after.clone(),target.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let page = HistoryPage { through: after.clone(), steps: [], compactions: [] }
+    let start = std.sys.Clock.now()
+    while next_row(rows)? {
+        page.through=column(rows,0)?
+        if !SQLite.is_null(rows,1) {
+            let raw = column(rows,1)?
+            if (try std.json.Doc.parse(raw)) is .Ok(doc) {
+                let item = doc.root()
+                if field(item,"type")=="compaction" && field(item,"status")=="completed" {
+                    page.compactions.push(page.through.clone())
+                } else if retention_candidate(item,raw.len()) && parse_iso(field(item,"updatedAt")) is .Some(updated) {
+                    page.steps.push(PendingStep { sequence: page.through.clone(), ready: updated+2*RETENTION_DAY })
+                }
+            }
+        }
+        if page.steps.len()+page.compactions.len()>=16 || std.sys.Clock.now()-start>=10000000 { break }
+    }
+    page
+}
+
+priv fn retention_candidate(step: std.json.DocNode, size: u64) -> bool {
+    let kind = field(step,"type")
+    let status = field(step,"status")
+    if status=="running" { return size>=4096 && (kind=="command_execution" || kind=="reasoning") }
+    (kind=="command_execution" || kind=="dynamic_tool" || kind=="reasoning") &&
+        (status=="completed" || status=="interrupted" || status=="cancelled")
+}
+
+priv fn index_history(tx: Tx, page: HistoryPage) needs { SQLite } fails { DbError } {
+    if page.steps.len()>0 {
+        run_sql(tx,r#"INSERT OR IGNORE INTO tot_retention_pending(sequence,ready_at)
+            SELECT CAST(value->>'sequence' AS INTEGER),value->>'ready' FROM json_each(?)"#,[std.json.encode(page.steps)])?
+    }
+    for seq in page.compactions {
+        run_sql(tx,r#"INSERT OR IGNORE INTO tot_retention_compactions
+            SELECT i.turn_item_id,i.thread_id,i.provider_thread_id,i.updated_at
+            FROM orchestration_events e JOIN orchestration_v2_projection_turn_items i
+              ON i.turn_item_id=e.payload_json->>'id' AND i.thread_id=e.stream_id
+            WHERE e.sequence=? AND i.type='compaction' AND i.status='completed'
+              AND i.provider_thread_id IS NOT NULL"#,[seq.clone()])?
+    }
+}
+
+// Fork and merge inputs remain readable. An idle provider can have queued
+// work, a pending approval, a runless subagent, or a checkpoint still in flight.
+priv fn history_protected(tx: Tx, thread: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT 1 WHERE
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
+            AND status IN ('preparing','queued','starting','running','waiting'))
+        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_nodes WHERE thread_id=?1 AND run_id IS NULL
+            AND kind='root_turn' AND status IN ('pending','starting','running','waiting'))
+        OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND status IN ('pending','running'))
+        OR EXISTS(SELECT 1 FROM tot_worker_followups WHERE thread_id=?1 AND status='pending')
+        OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=?1 AND status IN ('pending','answering','sent'))
+        OR EXISTS(SELECT 1 FROM tot_codex_starts WHERE thread_id=?1)
+        OR EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=?1)
+        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_context_transfers
+            WHERE source_thread_id=?1 AND (type='fork' OR status='pending'))
+        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_context_transfers
+            WHERE target_thread_id=?1 AND status='pending')
+        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
+            AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.forkedFrom')='object' ELSE 0 END
+            AND json_extract(payload_json,'$.forkedFrom.threadId')=?1)"#,thread,"")?=="1"
+}
+
+// Both ordinal and completion time matter. A command can finish after the
+// provider compacted past its start. A rollback invalidates the boundary.
+priv fn compacted_at(tx: Tx, raw: str) -> Option<i64> needs { SQLite } fails { DbError } {
+    let at = scalar(tx,r#"SELECT b.completed_at FROM tot_retention_compactions b
+        JOIN orchestration_v2_projection_turn_items i ON i.turn_item_id=b.item_id
+        WHERE b.thread_id=?1->>'threadId' AND b.provider_thread_id=?1->>'providerThreadId'
+          AND b.completed_at>=?1->>'updatedAt'
+          AND i.thread_id=b.thread_id AND i.provider_thread_id=b.provider_thread_id
+          AND i.ordinal>?1->>'ordinal' AND i.type='compaction' AND i.status='completed'
+          AND i.updated_at=b.completed_at AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.run_id=i.run_id
+                AND r.status IN ('rolled_back','failed','cancelled','interrupted'))
+        ORDER BY b.completed_at LIMIT 1"#,raw,"")?
+    parse_iso(at)
+}
+
+// Preserve short commands and their exit codes so context handoff and the
+// activity list still make sense. Never take an unfiltered prefix of a secret.
+// Retain required fields on old records so previous readers can still replay them.
+priv fn trim_step(tx: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT CASE ?1->>'type'
+        WHEN 'reasoning' THEN json_set(json_remove(?1,'$.summary','$.content','$.reasoning'),
+            '$.text','','$.outputExpired',json('true'))
+        WHEN 'command_execution' THEN json_set(json_remove(
+            CASE WHEN length(?1->>'input')>4096 THEN json_set(?1,'$.input','') ELSE ?1 END,'$.output'),
+            '$.outputOmitted',json('true'),'$.outputExpired',json('true'))
+        WHEN 'dynamic_tool' THEN json_set(json_remove(?1,'$.output'),'$.input',json('{}'),'$.outputExpired',json('true'))
+        END
+        WHERE ?1->>'outputExpired' IS NOT 1 AND ?1->>'outputIndicatesFailure' IS NOT 1
+          AND coalesce(?1->>'exitCode',0)=0 AND ?1->>'attemptFailureSource' IS NULL
+          AND ?1->>'failure' IS NULL AND ?1->>'error' IS NULL AND ?1->>'$.output.isError' IS NOT 1
+          AND ?1->>'inlineWorkOutput' IS NOT 1 AND coalesce(?1->'attachments','[]') IN ('[]','null')
+          AND (?1->>'type'!='dynamic_tool' OR (?1->>'$.input.show' IS NOT 1
+            AND instr(lower(?1),'htmlrender')=0 AND instr(lower(?1),'t3mcpapp')=0
+            AND instr(lower(?1),'viewedimagepath')=0 AND instr(lower(?1),'sentmessage')=0
+            AND lower(?1->>'toolName') NOT LIKE '%delegate_task'
+            AND lower(?1->>'toolName') NOT LIKE '%send_to_user'
+            AND lower(?1->>'toolName') NOT LIKE '%t3_widget_set'
+            AND lower(?1->>'toolName') NOT LIKE '%html_render%'
+            AND lower(?1->>'toolName') NOT LIKE '%image%'
+            AND lower(?1->>'toolName') NOT LIKE '%preview_recording_stop%'))"#,raw,"")?
+}
+
+priv struct RetentionEdit {
+    sequence: str, retry: i64 = 0, thread: str = "", item: str = "",
+    original: str = "", replacement: str = ""
+}
+
+priv fn plan_retention(tx: Tx, seq: str, now: i64) -> RetentionEdit needs { SQLite } fails { DbError } {
+    let skip = RetentionEdit { sequence: seq.clone() }
+    let raw = scalar(tx,r#"SELECT payload_json FROM orchestration_events WHERE sequence=?1
+        AND aggregate_kind='thread' AND application_event_version=2 AND event_type='turn-item.updated'
+        AND stream_id=payload_json->>'threadId'"#,seq,"")?
+    let .Ok(doc) = try std.json.Doc.parse(raw) else { return skip }
+    let step = doc.root()
+    let thread = field(step,"threadId")
+    let item = field(step,"id")
+    let kind = field(step,"type")
+    if thread=="" || item=="" || !retention_candidate(step,raw.len()) { return skip }
+    let earlier = field(step,"status")=="running"
+    let .Some(updated) = parse_iso(field(step,"updatedAt")) else { return skip }
+    let earliest = updated+2*RETENTION_DAY
+    if earliest>now { return RetentionEdit { sequence: seq.clone(), retry: earliest } }
+    let details = scalar(tx,r#"SELECT json_object('updated',updated_at,'busy',payload_json->>'activeRunId','worker',CASE
+        WHEN payload_json->>'$.lineage.relationshipToParent'='subagent'
+          OR json_type(payload_json,'$.delegatedFrom')='object' THEN 'yes' ELSE 'no' END)
+        FROM orchestration_v2_projection_threads WHERE thread_id=? AND deleted_at IS NULL
+          AND coalesce(payload_json->>'historyOrigin','native')='native'
+          AND payload_json->>'$.lineage.sideChat' IS NOT 1 AND payload_json->>'forkedFrom' IS NULL"#,thread,"")?
+    let retry = RetentionEdit { sequence: seq.clone(), retry: now+RETENTION_INTERVAL }
+    let .Ok(meta) = try std.json.Doc.parse(details) else { return skip }
+    let .Some(last) = parse_iso(field(meta.root(),"updated")) else { return skip }
+    let days = if field(meta.root(),"worker")=="yes" { 2i64 } else { 30i64 }
+    let idle = std.num.max(last,updated)+days*RETENTION_DAY
+    if idle>now {
+        let due = if !earlier && kind!="reasoning" && raw.len()>=4096 {
+            // A new compaction cannot qualify until two days from now.
+            std.num.min(idle,(compacted_at(tx,raw)? ?? now)+2*RETENTION_DAY)
+        } else { idle }
+        if due>now { return RetentionEdit { sequence: seq.clone(), retry: due } }
+    }
+    if field(meta.root(),"busy")!="" || history_protected(tx,thread)? { return retry }
+    // A running snapshot may repeat a large command or reasoning text. Only
+    // retire that event after the same step finished successfully. Its current
+    // projection belongs to the final event, which has its own queue entry.
+    if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items i
+        WHERE i.turn_item_id=?1 AND i.thread_id=?2 AND (i.payload_json=?3 AND ?4='false' OR
+          (?4='true' AND i.type=?3->>'type' AND i.run_id=?3->>'runId' AND i.ordinal=?3->>'ordinal'
+            AND i.provider_thread_id IS ?3->>'providerThreadId' AND i.updated_at>=?3->>'updatedAt'
+            AND i.status='completed' AND coalesce(i.payload_json->>'exitCode',0)=0
+            AND i.payload_json->>'failure' IS NULL AND i.payload_json->>'attemptFailureSource' IS NULL
+            AND i.payload_json->>'outputIndicatesFailure' IS NOT 1))
+          AND (i.run_id IS NULL OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id=i.thread_id AND r.run_id=i.run_id AND r.status IN ('completed','interrupted','cancelled')))"#,
+        [item.clone(),thread.clone(),raw.clone(),"$earlier"],"")?!="1" { return skip }
+    let replacement = trim_step(tx,raw)?
+    if replacement=="" || replacement.len()>=raw.len() { return skip }
+    RetentionEdit { sequence: seq.clone(), thread, item: if earlier { "" } else { item }, original: raw, replacement }
+}
+
+priv fn retire_step(tx: Tx, edit: RetentionEdit) needs { SQLite } fails { DbError } {
+    if edit.retry>0 {
+        run_sql(tx,"UPDATE tot_retention_pending SET ready_at=? WHERE sequence=?",["${edit.retry}",edit.sequence.clone()])?
+        return
+    }
+    if edit.replacement!="" {
+        let event = first(tx,r#"UPDATE orchestration_events SET payload_json=?1
+            WHERE sequence=?2 AND stream_id=?3 AND payload_json=?4 RETURNING sequence"#,
+            [edit.replacement.clone(),edit.sequence.clone(),edit.thread.clone(),edit.original.clone()],"")?
+        if event!=edit.sequence { fail DbError { code: 5 } }
+        if edit.item!="" {
+            let item = first(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json=?1
+                WHERE turn_item_id=?2 AND thread_id=?3 AND payload_json=?4 RETURNING turn_item_id"#,
+                [edit.replacement.clone(),edit.item.clone(),edit.thread.clone(),edit.original.clone()],"")?
+            if item!=edit.item { fail DbError { code: 5 } }
+        }
+    }
+    run_sql(tx,"DELETE FROM tot_retention_pending WHERE sequence=?",[edit.sequence.clone()])?
+}
+
+priv struct RetentionBatch {
+    version: str, target: str, page: Option<HistoryPage> = .None, edits: Vec<RetentionEdit>
+}
+
+priv fn next_retention_batch(tx: Tx, now: i64) -> Option<RetentionBatch>
+    needs { SQLite, std.sys.Clock } fails { DbError } {
+    if !retention_enabled(tx)? { return .None }
+    let manual = first(tx,"SELECT requested FROM tot_retention_state WHERE id=1",[],"0")?=="1"
+    if !manual {
+        let last = std.num.parse_i64(first(tx,"SELECT completed_at FROM tot_retention_state WHERE id=1",[],"0")?) ?? 0
+        if now>=last && now-last<RETENTION_INTERVAL { return .None }
+        if history_used_bytes(tx)?<1073741824 { return .None }
+    }
+    let version = first(tx,"PRAGMA data_version",[],"")?
+    // Pin a finite tail. A busy chat cannot keep extending this pass.
+    let after = first(tx,"SELECT through_sequence FROM tot_retention_state WHERE id=1",[],"0")?
+    let target = first(tx,"SELECT target FROM tot_retention_state WHERE id=1 AND target>0",[],"")?
+    if target=="" { target=first(tx,"SELECT sequence FROM orchestration_events ORDER BY sequence DESC LIMIT 1",[],"0")? }
+    if after!=target {
+        let page = history_page(tx,after,target)?
+        if page.through!=after { return .Some(RetentionBatch { version, target, page: .Some(page), edits: [] }) }
+    }
+    let rows = statement(tx,r#"SELECT sequence FROM tot_retention_pending
+        WHERE ready_at<=CAST(? AS INTEGER) ORDER BY ready_at,sequence LIMIT 8"#,["$now"])?
+    defer { let _ = SQLite.finish(rows) }
+    let edits: Vec<RetentionEdit> = []
+    let start = std.sys.Clock.now()
+    let bytes = 0u64
+    while next_row(rows)? {
+        let edit = plan_retention(tx,column(rows,0)?,now)?
+        bytes+=edit.original.len()
+        edits.push(edit)
+        if bytes>=262144 || std.sys.Clock.now()-start>=10000000 { break }
+    }
+    .Some(RetentionBatch { version, target, edits })
+}
+
+// Plan on a reader snapshot. BEGIN IMMEDIATE refreshes this connection's
+// data_version before the comparison. If anything changed (including a
+// newly active run, fork, rollback or preference), discard the whole plan.
+priv fn commit_retention(tx: Tx, batch: RetentionBatch, now: i64) -> bool needs { SQLite } fails { DbError } {
+    if !retention_enabled(tx)? { return false }
+    if first(tx,"PRAGMA data_version",[],"")?!=batch.version { return true }
+    if batch.page is .Some(page) {
+        index_history(tx,page)?
+        run_sql(tx,r#"INSERT INTO tot_retention_state(id,through_sequence,target) VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET through_sequence=excluded.through_sequence,target=excluded.target"#,
+            [page.through.clone(),batch.target.clone()])?
+        return true
+    }
+    if batch.edits.len()==0 {
+        run_sql(tx,r#"INSERT INTO tot_retention_state(id,completed_at) VALUES(1,?)
+            ON CONFLICT(id) DO UPDATE SET completed_at=excluded.completed_at,target=0,requested=0"#,["$now"])?
+        return false
+    }
+    for edit in batch.edits { retire_step(tx,edit)? }
+    true
+}
+
+priv layer RetentionAdmission: SQLite needs { SQLite } {
+    fn wait_for_writer() -> bool { false }
+    ..
+}
+
+fn history_retention_tick(db: u64, now: i64) -> bool
+    needs { SQLite, std.sys.Clock } fails { DbError } {
+    let batch = transaction(db,false,|mut tx: Tx| { next_retention_batch(tx,now)? })?
+    let .Some(work) = batch else { return false }
+    provide { RetentionAdmission } {
+        try { transaction(db,true,|mut tx: Tx| { commit_retention(tx,work,now)? })? }
+        catch {
+            DbError { code } => {
+                if code==WRITER_PENDING || storage_contention(code) { return true }
+                fail DbError { code }
+            }
+        }
+    }
+}

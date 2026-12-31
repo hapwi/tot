@@ -40,7 +40,7 @@ When Tot finds an update, an **Updates available** icon appears beside Settings 
 
 Rune downloads the exact release assets using short-lived URLs from the connected host, verifies their sizes and checksums, and stages them beside the installed app. On Mac it also checks the bundle identifier, architecture and version. A Developer ID installation requires the expected team signature and a successful Gatekeeper assessment. Linux installs using the managed launcher update the original AppImage. If the app reports a manual installation is required, use the matching installer from the stable release.
 
-A paired desktop updates its own app. The hosting desktop also stages the matching Blood release, waits for work to finish, snapshots both databases and verifies the new process. See [the host lifecycle](app-host-lifecycle.md).
+A paired desktop updates its own app. The hosting desktop also stages the matching Blood release, waits for work to finish, snapshots the host database and verifies the new process. See [the host lifecycle](app-host-lifecycle.md).
 
 ## Choose a host or connect to an existing Tot
 
@@ -89,32 +89,9 @@ bun run desktop:rune:install
 
 The standalone client writes its archive and checksums under `out/install-rune/<target>`. Its Mac bundle identifier is `com.hapwi.tot.rune`. Production Tot uses `com.hapwi.tot` so existing installations can update in place.
 
-## Linux display and media
+## Linux display
 
-The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
-
-Tot embeds the Work browser on X11, XWayland, and supported native Wayland sessions. Tot still selects X11 when the launch environment provides a reachable `DISPLAY`. On native Wayland, Tot checks whether the compositor and graphics driver can display the embedded browser. If the check fails or the session advertises a touchscreen at startup, Work uses a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
-
-Click a page in the embedded browser to give it keyboard focus. Moving the pointer away does not give focus back to Tot. Click a Tot control or press **Ctrl+E** to leave the Work area.
-
-To select X11 explicitly, start Tot from your desktop session with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop`. The launcher must inherit a working `DISPLAY`, and the override fails if X11 is unavailable. Use `TOT_RUNE_WINDOW_BACKEND=wayland` to select native Wayland instead. This does not override the embedded browser's capability check.
-
-See [Linux browser embedding](linux-browser-embedding.md) for the platform limits and native test procedure.
-
-If an X post or another site cannot play video in Tot on Linux, run
-`tot-desktop --check-browser-media`, or pass the same flag directly to the AppImage.
-The check uses a temporary registry and reports reference H.264/AAC components without
-launching Tot or installing anything. AppImages that include the media payload use their own
-probe. Other AppImages use the distro's `gst-inspect-1.0` (`gstreamer1.0-tools` on Debian or Ubuntu).
-
-AppImages without the optional media payload use host codecs. In that case, use your distro's
-matching versions of `gst-plugins-good` and `gst-libav` on Arch, or
-`gstreamer1.0-plugins-good` and `gstreamer1.0-libav` on Debian or Ubuntu. For local packaging
-and the support boundary, see [Linux browser media](linux-browser-media.md).
-
-The check does not guarantee playback. Compare a known local H.264/AAC MP4, or use
-**Open externally** on the Browser toolbar for the same post. Site format, network access,
-sign-in and [X's playback settings](https://help.x.com/en/using-x/x-videos) can still matter.
+The Linux app embeds Chromium through CEF. To select the display backend explicitly, start Tot with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop` or `TOT_RUNE_WINDOW_BACKEND=wayland tot-desktop`.
 
 Desktop packages are built on [GitHub Actions](release-policy.md#development-and-delivery). For local testing, use [Tot Dev](development.md#run-tot-dev).
 

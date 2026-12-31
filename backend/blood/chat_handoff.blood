@@ -552,13 +552,13 @@ fn recover_chat_handoff(host: Tx, tx: Tx) needs { SQLite, std.sys.Random } fails
     }
 }
 
-fn startup_reconcile(db: u64, execution: u64, environment: str)
+fn startup_reconcile(db: u64, execution: u64, environment: str, resumed: bool)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     recover_local_starts(execution)?
     transaction(db, true, |mut host: Tx| -> () {
         transaction(execution, true, |mut tx: Tx| -> () {
             recover_chat_handoff(host, tx)?
-            sync_run_usage(host, tx, "")?
+            sync_startup_usage(host,tx,environment,resumed)?
         })?
     })?
     let root = scalar(Tx { db: execution }, "SELECT thread_id FROM tot_chat_origin WHERE environment_id=?", environment, "")?

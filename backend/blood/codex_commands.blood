@@ -20,15 +20,18 @@ fn codex_tool_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.js
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let native = attr(item,"id")
     if native == "" { return }
+    let compacted = attr(item,"type")=="contextCompaction" && method=="item/completed"
     let status = match attr(item,"status") {
+        "" if compacted => "completed",
         "completed" => "completed",
         "declined" => "cancelled",
         "failed" => "failed",
         "inProgress" => "running",
         _ => return
     }
+    if compacted && status!="completed" { return }
     let file = attr(item,"type") == "fileChange"
-    let kind = if file { "file_change" } else { "command_execution" }
+    let kind = if compacted { "compaction" } else if file { "file_change" } else { "command_execution" }
     let run = active_codex_run(tx,plan,started)?
     let suffix = "provider:codex:native-item:${provider_component(native)}"
     let id = "turn-item:$suffix"
@@ -41,12 +44,12 @@ fn codex_tool_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.js
         if attr(old,"status") != "running" || method == "item/started" { return }
     }
     let raw = std.json.encode(item)
-    let fields = if file { file_fields(tx,raw)? } else { command_fields(tx,id,raw,previous)? }
+    let fields = if compacted { "{}" } else if file { file_fields(tx,raw)? } else { command_fields(tx,id,raw,previous)? }
     if fields == "" { return }
     let now = worker_now(tx)?
     let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
-    let record = native_item_node(tx,plan,run,suffix,turn,native,"tool_call",status,since,now)?
+    let record = native_item_node(tx,plan,run,suffix,turn,native,if compacted { "compaction" } else { "tool_call" },status,since,now)?
     let data = first(tx,r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
         '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
         '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
@@ -54,7 +57,7 @@ fn codex_tool_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.js
         [record.clone(),id.clone(),now.clone(),kind,fields],"")?
     let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,plan.driver,now)?
     let _ = emit_thread(tx,cmd,"turn-item.updated",data,plan.instance,plan.driver,now)?
-    if file { return }
+    if file || compacted { return }
     if status == "running" {
         run_sql(tx,"INSERT INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
             [id,plan.thread.clone(),plan.run.clone()])?

@@ -492,7 +492,9 @@ struct WorkerThreadView: View {
                 let provider = agent?.driverKind ?? worker.driverKind
                 let detail = [agent?.projectTitle ?? worker.projectTitle, agent?.model ?? worker.model,
                               agent?.reasoning?.label ?? worker.reasoningLabel].compactMap { $0 }
-                if !detail.isEmpty {
+                if let startup = store.providerStartup(for: worker.threadId) {
+                    Text("\(startup)…").font(.tot(.caption2)).foregroundStyle(theme.mutedForeground).lineLimit(1)
+                } else if !detail.isEmpty {
                     HStack(spacing: 5) {
                         if let provider { ProviderMark(driver: provider, size: 12).accessibilityHidden(true) }
                         Text(detail.joined(separator: " · ")).lineLimit(1).truncationMode(.middle)
@@ -502,7 +504,7 @@ struct WorkerThreadView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            .accessibilityValue(workerIsWorking ? "Working" : "")
+            .accessibilityValue(store.providerStartup(for: worker.threadId) ?? (workerIsWorking ? "Working" : ""))
             .accessibilityIdentifier("tot.worker-thread.header")
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -1043,6 +1045,7 @@ struct WorkerThreadView: View {
                     } else if let fetched {
                         let note = switch fetched.state {
                         case "hidden": isCommand ? "Output hidden" : "Tool payload hidden"
+                        case "expired": "Output removed by history cleanup"
                         case "empty": "No output"
                         case "waiting": "Waiting for output…"
                         default: inputText.isEmpty ? "No additional detail recorded" : "No output recorded"

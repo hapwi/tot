@@ -65,3 +65,41 @@ test "flight tasks retain active blockers and discard stale assessments and merg
         assert flight_tasks(tx,"[]")? == "[]"
     }
 }
+
+test "flight tasks preserve unmarked owners, tied siblings and standalone evidence" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES
+            ('root','app','main','Original','','completed','1','1'),
+            ('z','app','main','Follow up','','completed','2','2'),
+            ('a','app','main','Sibling','','completed','2','3'),
+            ('control','app','main','Control','','completed','3','4'),
+            ('identity','app','main','Named','','completed','1','1'),
+            ('progress','app','main','Progress','','completed','1','1'),
+            ('goal','app','main','Goal','','completed','1','1'),
+            ('retained','app','main','Question','','completed','1','1')"#,[])?
+        save_setting(tx,"request-owner:z",r#"{"ownerRequestId":"root"}"#)?
+        save_setting(tx,"request-association:z",std.json.encode("identity"))?
+        save_setting(tx,"request-association:a",std.json.encode("root"))?
+        save_setting(tx,"workers:z",r#"[{"threadId":"t","status":"waiting"}]"#)?
+        save_setting(tx,"work-kind:control",std.json.encode("request-control"))?
+        save_setting(tx,"workers:control",r#"[{"threadId":"c","status":"running"}]"#)?
+        save_setting(tx,"task-identity:identity",r#"{"title":"Named"}"#)?
+        save_setting(tx,"request-progress:progress",r#"{"version":1}"#)?
+        save_setting(tx,"goal:goal",r#"{"version":1}"#)?
+        save_setting(tx,"chat-session:s",r#"{"epoch":1,"threadId":"t"}"#)?
+        save_setting(tx,"chat-retained-request:retained",r#"{"retained":true,"retention":"explicit",
+            "sessionId":"s","epoch":1,"threadId":"t","status":"blocked"}"#)?
+        let history = summary_tasks(tx,"[]",true)?
+        assert scalar(tx,"SELECT json_group_array(value->>'id') FROM json_each(?)",history,"")? ==
+            r#"["goal","identity","progress","retained","root"]"#
+        let tasks = flight_tasks(tx,"[]")?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1)=2 AND ?1->>'$[0].state'='blocked'
+            AND ?1->>'$[1].title'='Original' AND ?1->>'$[1].state'='working'
+            AND ?1->'$[1].workIds'='["root","z","a"]' AND ?1->>'$[1].updatedAt'='3'"#,tasks,"")?=="1"
+    }
+}

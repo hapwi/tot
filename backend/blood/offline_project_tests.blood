@@ -50,3 +50,32 @@ fn offline_http(h: HandoffHost, path: str, body: str, headers: [str], expected: 
     assert raw.ends_with("$expected")
     wh_json(raw[0..raw.len()-3])?
 }
+
+// Settings reads personas without the project catalog. The rows, their order and
+// the access checks must match the full read.
+fn offline_persona_view(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let origin = "Origin: ${h.origin}"
+    let view = "/api/act-as?view=personas"
+    assert offline_http(h,view,"",[origin.clone()],200)? == wh_json(r#"{"personas":[]}"#)?
+    for (id,name) in [("view-zed","Zed"),("view-able","Able")] {
+        let _ = offline_http(h,"/api/act-as","{\"action\":\"save\",\"id\":\"$id\",\"name\":\"$name\",\"instructions\":\"Help.\"}",[origin.clone()],200)?
+    }
+    let full = offline_http(h,"/api/act-as","",[origin.clone()],200)?
+    let rows = full.get("personas")?
+    assert rows.len()==2 && full.get("projectBots")?.len()==2
+    assert offline_http(h,view,"",[origin.clone()],200)? == wh_json("{\"personas\":${std.json.encode(rows)}}")?
+    // Other scopes, an unknown view and startup still read every project.
+    for path in ["$view&inFlight=1","$view&settledProject=missing","/api/act-as?view=other"] {
+        let other = offline_http(h,path,"",[origin.clone()],200)?
+        assert other.get("projectBots")?==full.get("projectBots")? && other.get("personas")?==rows
+        assert other.get_view("unfinishedWork").is_some()==path.contains("inFlight")
+    }
+    let startup = offline_http(h,view,"",[origin.clone(),"X-Tot-Startup: 1"],200)?
+    assert startup.get("projectBots")?==full.get("projectBots")?
+    let wrong = offline_http(h,view,"",[origin.clone(),"X-Tot-Instance: other"],401)?
+    assert attr(wrong,"error")=="Wrong Tot instance."
+    for id in ["view-zed","view-able"] {
+        let _ = offline_http(h,"/api/act-as","{\"action\":\"delete\",\"id\":\"$id\"}",[origin.clone()],200)?
+    }
+    assert offline_http(h,view,"",[origin],200)?.get("personas")?.len()==0
+}

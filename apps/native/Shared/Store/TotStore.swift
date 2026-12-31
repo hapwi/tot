@@ -927,6 +927,11 @@ final class TotStore {
         if mainSend?.id == id { mainSend?.receipt = .unconfirmed }
     }
 
+    func providerStartup(for thread: String?) -> String? {
+        guard phase == "Connected", !restoredSnapshot, let thread else { return nil }
+        return state?.providerStartup[thread]
+    }
+
     func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil) -> ComposerActivity {
         let hasDrawer = channel == nil || channel?.projectId != nil
         guard phase == "Connected", !restoredSnapshot else {
@@ -974,6 +979,9 @@ final class TotStore {
         let queued = channel?.projectId != nil && thread?.queued == true
         let starting = thread?.starting == true && thread?.needsInput != true
         let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : queued ? .queued : starting ? .starting : nil)
+        let blocked = channel == nil ? mainSendBlocked : thread?.needsInput == true
+        let startup = blocked || reply == .queued || reply == .unconfirmed ? nil :
+            providerStartup(for: channel == nil ? state?.coordinator?.session?.threadId : root)
         let waiting: ComposerActivity.Work?
         if !activityCatalogCurrent && (channel == nil || channel?.projectId != nil || root != nil) {
             waiting = .unavailable
@@ -983,7 +991,7 @@ final class TotStore {
             if snoozed > 0 { waiting = .snoozed(snoozed) }
             else { waiting = hasOtherFlightItems ? .inFlight : nil }
         } else { waiting = nil }
-        return ComposerActivity(reply: reply, waiting: waiting, workers: runningWorkers, children: children)
+        return ComposerActivity(reply: startup == nil ? reply : .starting, startup: startup, waiting: waiting, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }

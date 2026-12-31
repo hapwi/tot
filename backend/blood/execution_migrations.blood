@@ -797,12 +797,17 @@ fn require_v2_store(tx: Tx) needs { SQLite } fails { DbError } {
     }
 }
 
-fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
+fn migrate_execution(db: u64, resumed: bool) needs { SQLite } fails { DbError, std.Malformed } {
     check_db(SQLite.exec(db, "PRAGMA busy_timeout=3000"))?
     transaction(db, true, |mut tx: Tx| -> () {
         require_v2_store(tx)?
         let blood_state = check_blood_execution_version(tx)?
         let ts_state = check_and_reconcile_ts_ledger(tx)?
+        // Blood v1 recorded its schema version in the same transaction as
+        // both legacy backfills. Only a verified local reopen can rely on it.
+        // Always run current DDL, clear the quit guard and check both ledgers.
+        let needs_backfill = !resumed || blood_state.schema_version!=1 ||
+            (ts_state.has_ledger && ts_state.latest_id!=TS_LATEST_KNOWN_MIGRATION_ID)
         init_v2_event_log(tx)?
         run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)", [])?
         run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_quit_guard(stopping INTEGER PRIMARY KEY)", [])?
@@ -810,7 +815,7 @@ fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } 
         init_v2_projects(tx)?
         let migrate_bindings = !table_exists(tx, "orchestration_v2_projection_provider_session_bindings")?
         let migrate_positions = !table_exists(tx, "orchestration_v2_turn_item_positions")?
-        upgrade_pre_foundation_v2_tables(tx)?
+        if needs_backfill { upgrade_pre_foundation_v2_tables(tx)? }
         let staged_outbox = stage_legacy_outbox(tx)?
         exec_sql(tx, THREAD_SCHEMA)?
         exec_sql(tx, RUN_SCHEMA)?
@@ -839,8 +844,9 @@ fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } 
             run_sql(tx,"DROP TABLE tot_capped_revisions",[])?
         }
         exec_sql(tx, FOLLOWUP_SCHEMA)?
+        exec_sql(tx, HISTORY_RETENTION_SCHEMA)?
         upgrade_legacy_blood_tables(tx)?
-        migrate_legacy_v2_events_and_receipts(tx)?
+        if needs_backfill { migrate_legacy_v2_events_and_receipts(tx)? }
         if migrate_positions {
             run_sql(tx, r#"INSERT OR IGNORE INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
                 SELECT

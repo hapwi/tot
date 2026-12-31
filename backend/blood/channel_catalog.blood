@@ -102,19 +102,73 @@ fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { D
 }
 
 struct Sidebar {
-    version: Option<ViewVersion>, env: str, entries: str, inventory: str, compact: str, revision: str, latest_reply: str
+    version: Option<SidebarVersion>, env: str, entries: str, inventory: str, compact: str, revision: str, latest_reply: str
 }
 
-priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
-    -> Sidebar needs { SQLite } fails { DbError, std.json.Bad } {
-    let version=view_version(tx)
-    if version.is_some() {
-        let saved=std.sync.Shared.with_mutex(state,|mut shared: HostChanges| -> Option<Sidebar> {
-            if shared.sidebar is .Some(row) && row.version==version && row.env==env { return .Some(row.clone()) }
-            .None
-        })
-        if saved is .Some(row) { return row.clone() }
+priv struct SidebarRows { entries: str, inventory: str, compact: str }
+
+priv const BY_PIN: str = "pin DESC,p.value->>'lastActivityAtMs' DESC,p.value->>'name' COLLATE NOCASE,p.value->>'id'"
+
+priv struct PinnedRow { at: u64, pin: str, changed: bool }
+
+// This must match the pin test in channel_entry and, for the sidebar, the
+// project order in channel_workers.
+priv fn pinned_rows(host: Tx, rows: str, pins: str, order: str) -> Vec<PinnedRow> needs { SQLite } fails { DbError } {
+    let found: Vec<PinnedRow> = []
+    let list = statement(host,"SELECT p.key,CASE WHEN p.value->>'projectId' IN (SELECT value FROM json_each(?2)) THEN 'true' ELSE 'false' END pin,p.value->'pinned' FROM json_each(?1) p ORDER BY $order",[rows.clone(),pins.clone()])?
+    defer { let _ = SQLite.finish(list) }
+    while next_row(list)? {
+        let pin = column(list,1)?
+        found.push(PinnedRow { at: std.num.parse_u64(column(list,0)?) ?? std.u64.MAX, pin: pin.clone(), changed: column(list,2)?!=pin })
     }
+    found
+}
+
+// Move whole rows as saved text, so finished workers are never read again.
+priv fn repinned_list(host: Tx, list: std.json.DocNode, order: Vec<PinnedRow>) -> str needs { SQLite } fails { DbError } {
+    let rows: Vec<str> = []
+    let each = list.elems()
+    while each.next(list) is .Some(row) { rows.push(raw_json(row)?) }
+    if rows.len()!=order.len() { fail DbError { code: 20 } }
+    let moved: Vec<str> = []
+    for place in order {
+        if place.at>=rows.len() { fail DbError { code: 20 } }
+        let row = rows[place.at].clone()
+        moved.push(if place.changed { first(host,"SELECT json_set(?,'$.pinned',json(?))",[row,place.pin.clone()],"")? } else { row })
+    }
+    "[${std.text.join(moved,",")}]"
+}
+
+priv fn raw_json(node: std.json.DocNode) -> str fails { DbError } {
+    let .Ok(raw) = try std.text.from_utf8_slice(node.raw_bytes()) else { fail DbError { code: 20 } }
+    raw
+}
+
+priv fn json_member(node: std.json.DocNode, name: str) -> std.json.DocNode fails { DbError } {
+    let .Some(found) = node.get(name) else { fail DbError { code: 20 } }
+    found
+}
+
+// Only pins changed since these rows were saved. Rebuild them on any failure.
+priv fn repinned(host: Tx, saved: Sidebar) -> Option<SidebarRows> needs { SQLite } {
+    try {
+        let pins = setting(host,"project-pins:${saved.env}","[]")?
+        let list = std.json.Doc.parse(saved.entries)?
+        let full = std.json.Doc.parse(saved.inventory)?
+        let small = std.json.Doc.parse(saved.compact)?
+        let bots = json_member(small.root(),"projectBots")?
+        let active = raw_json(json_member(small.root(),"activityWorkers")?)?
+        // Both inventories list projects in the same order.
+        let order = pinned_rows(host,raw_json(bots)?,pins,BY_PIN)?
+        let entries = repinned_list(host,list.root(),pinned_rows(host,saved.entries,pins,"p.key")?)?
+        let inventory = repinned_list(host,json_member(full.root(),"projectBots")?,order)?
+        let compact = repinned_list(host,bots,order)?
+        .Some(SidebarRows { entries, inventory: "{\"activityWorkers\":$active,\"projectBots\":$inventory}",
+            compact: "{\"activityWorkers\":$active,\"projectBots\":$compact}" })
+    } catch { DbError { .. } => .None, std.json.Bad { .. } => .None }
+}
+
+priv fn sidebar_rows(host: Tx, tx: Tx, env: str) -> SidebarRows needs { SQLite } fails { DbError, std.json.Bad } {
     let entries = if env=="" { "[]" } else { channel_entries(host,tx,env)? }
     let main = if env=="" { "" } else { chat_owner(host,tx)? }
     let root = if main == "" { "" } else { scalar(host,"SELECT ?->>'threadId'",main,"")? }
@@ -129,7 +183,28 @@ priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.
         scalar(host,r#"SELECT json_set(?1,'$.projectBots',json((SELECT
             json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?1,'$.projectBots'))))"#,inventory,"")?
     }
-    let row=Sidebar { version, env: env.clone(), entries, revision: digest("$env\n$inventory"), inventory, compact,
+    SidebarRows { entries, inventory, compact }
+}
+
+priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
+    -> Sidebar needs { SQLite } fails { DbError, std.json.Bad } {
+    let version=sidebar_version(tx)
+    let moved: Option<SidebarRows> = .None
+    if version is .Some(now) {
+        let saved=std.sync.Shared.with_mutex(state,|mut shared: HostChanges| -> Option<Sidebar> {
+            if shared.sidebar is .Some(row) && row.env==env && row.version is .Some(then) && then.rows==now.rows {
+                return .Some(row.clone())
+            }
+            .None
+        })
+        if saved is .Some(row) {
+            if row.version==version { return row.clone() }
+            moved=repinned(host,row)
+        }
+    }
+    let rows = if moved is .Some(kept) { kept.clone() } else { sidebar_rows(host,tx,env)? }
+    let row=Sidebar { version, env: env.clone(), entries: rows.entries.clone(), revision: digest("$env\n${rows.inventory}"),
+        inventory: rows.inventory.clone(), compact: rows.compact.clone(),
         latest_reply: latest_reply_id(host)? }
     if version.is_some() {
         std.sync.Shared.with_mutex(state,|mut shared: HostChanges| { shared.sidebar=.Some(row.clone()) })
@@ -164,11 +239,13 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool, know
         w.end_object()
         return json_text_response(200,w.finish())
     }
+    // Startup is transient and changes independently of the saved worker inventory.
+    let startup_phases = if env=="" { "{}" } else { provider_startup_phases(tx)? }
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.inlineChatWindow',json('true'),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
-        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,
+        '$.latestReplyId',nullif(?5,''),'$.workerRevision',?6,'$.providerStartup',json(?7),
         '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4))"#,
-        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone()],"")?
+        ["$now",env.clone(),inventory,personas_json,snapshot.latest_reply.clone(),snapshot.revision.clone(),startup_phases],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }

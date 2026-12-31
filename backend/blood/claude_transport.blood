@@ -910,7 +910,8 @@ fn execute_claude(
     fallbacks: ProviderFallbacks,
     host_home: str,
     path_env: str,
-    base_env: [(str, str)]
+    base_env: [(str, str)],
+    pool: std.sync.Mutex<ProviderSessions>
 ) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
@@ -976,16 +977,22 @@ fn execute_claude(
     let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
     if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
 
-    let child = codex_spawn(cmd)?
-    defer std.sys.IoChild.abort(move child)
-    let wire = codex_wire()
-    wire.startup_db = db
-    wire.startup_effect = claim.id.clone()
-    wire.poll = true
+    let key = provider_session_key(tx,plan,spec,false,attachments_dir)?
+    let live = match reuse_provider_session(pool,db,claim,plan,key)? {
+        .Some(existing) => move existing,
+        .None => ProviderSession { key, child: codex_spawn(cmd)? }
+    }
+    errdefer close_provider_session(move live)
+    live.wire.startup_db = db
+    live.wire.startup_effect = claim.id.clone()
+    live.wire.poll = true
     let deadline = std.sys.Clock.now() + 120_000_000_000
 
     let append_sys = if main || project_lead { coordinator_instructions(plan.thread) } else { "" }
-    claude_initialize(mut child, mut wire, has_tot_tools, append_sys, deadline)?
+    if live.native=="" {
+        claude_initialize(mut live.child, mut live.wire, has_tot_tools, append_sys, deadline)?
+        live.native = session_id.clone()
+    }
 
     let user_frame = claude_user_message_json(tx, plan, files.prompt, compiled.prompt_effort)?
     // Delivery boundary commit before writing the prompt to stdin.
@@ -997,18 +1004,19 @@ fn execute_claude(
         }
         commit_codex_running(db, claim, plan, session_id)?
     }
-    wire.poll = false
-    wire.startup_db = 0
-    wire.startup_effect = ""
+    live.wire.poll = false
+    live.wire.startup_db = 0
+    live.wire.startup_effect = ""
 
     let provider_turn_id = "provider-turn:provider:claudeAgent:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
-    codex_send(mut child, user_frame, deadline)?
+    codex_send(mut live.child, user_frame, deadline)?
 
     let started = CodexStarted {
         native_thread: session_id,
         native_turn: "",
         provider_turn: provider_turn_id
     }
-    let _ = claude_stream(db, plan, started, compiled, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000)?
+    let status = claude_stream(db, plan, started, compiled, mut live.child, mut live.wire, std.sys.Clock.now() + 3_600_000_000_000)?
+    finish_provider_session(pool,move live,status)
 }

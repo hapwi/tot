@@ -1,0 +1,123 @@
+namespace tot
+
+const TURN_PHOTO_A: str = "aaaaaaaa-1111-4111-8111-111111111111"
+const TURN_PHOTO_B: str = "bbbbbbbb-2222-4222-8222-222222222222"
+
+priv fn turn_photo_message(tx: Tx, session: std.json.Value, id: str, photos: bool)
+    needs { SQLite, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, http.Rejected } {
+    if photos {
+        let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','')",[std.json.encode(session)],"")?
+        for (photo,name) in [(TURN_PHOTO_A,"first.pdf"),(TURN_PHOTO_B,"second.pdf")] {
+            let meta = first(tx,"SELECT json_object('id',?,'type','file','name',?,'mimeType','application/pdf','sizeBytes',4)",
+                [photo.clone(),name.clone()],"")?
+            store_photo(tx,photo,owner,meta,false,b"data")?
+        }
+    }
+    // The chosen order differs from both upload and ID order.
+    let ids = if photos { "[\"$TURN_PHOTO_B\",\"$TURN_PHOTO_A\"]" } else { "[]" }
+    let req = updates_test_post("/api/message",35u32,"{\"id\":\"$id\",\"text\":\"look\",\"photos\":$ids,\"orderedDelivery\":true}","")?
+    assert submit_chat(tx.db,req,"http://127.0.0.1:4317","instance",true)?.status==202
+}
+
+// Every edit is applied to one valid message and then undone.
+priv fn turn_photo_faults() -> Vec<str> {
+    [
+        "UPDATE tot_photos SET position=position+10 WHERE message_id=?1; UPDATE tot_photos SET position=11-position WHERE message_id=?1",
+        "UPDATE tot_photos SET meta=replace(meta,'second.pdf','changed.pdf') WHERE message_id=?1 AND position=0",
+        "UPDATE tot_photos SET meta='{' WHERE message_id=?1 AND position=1",
+        "DELETE FROM tot_photos WHERE message_id=?1 AND position=1",
+        "UPDATE tot_photos SET thread_id='elsewhere' WHERE message_id=?1 AND thread_id!='other'",
+        "UPDATE tot_photos SET message_id='other' WHERE message_id=?1 AND position=0",
+        "INSERT INTO tot_photos SELECT 'extra','o',0,'{\"id\":\"extra\"}','x',thread_id,message_id,2 FROM orchestration_v2_projection_messages WHERE message_id=?1"
+    ]
+}
+
+priv fn turn_photo_edit(tx: Tx, edit: str, message: str) needs { SQLite } fails { DbError } {
+    for part in edit.split("; ") { run_sql(tx,part,[message.clone()])? }
+}
+
+priv fn unrelated_turn_photos(tx: Tx, thread: str, message: str) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_photos VALUES('broken','o',0,'{','x','other','other-message',0),
+        ('same-thread','o',0,'{','x',?1,'older-message',0),('same-message','o',0,'{','x','other',?2,0),
+        ('draft','o',0,'{','x',NULL,NULL,NULL)"#,[thread.clone(),message.clone()])?
+}
+
+test "a turn starts only with its own files, in order, despite damaged files elsewhere" {
+    provide { std.sys.Host, SQLite.Blood } {
+        for photos in [true,false] {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            let session = bg_test_setup(tx,tx)?
+            turn_photo_message(tx,session,"initial-message-01",photos)?
+            let .Some(job) = claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,60000,false)? else { assert false; return }
+            let plan = load_codex_start(tx,job)?
+            assert plan.message=="initial-message-01" && plan.text.contains("look")
+            unrelated_turn_photos(tx,plan.thread,plan.message)?
+            assert std.json.encode(load_codex_start(tx,job)?)==std.json.encode(plan)
+            for fault in turn_photo_faults() {
+                if !photos && !fault.starts_with("INSERT") { continue }
+                check_db(SQLite.exec(db,"SAVEPOINT fault"))?
+                turn_photo_edit(tx,fault,plan.message)?
+                let rejected: Option<CodexStart> = try load_codex_start(tx,job)
+                assert rejected.is_none()
+                check_db(SQLite.exec(db,"ROLLBACK TO fault"))?
+                check_db(SQLite.exec(db,"RELEASE fault"))?
+            }
+            assert std.json.encode(load_codex_start(tx,job)?)==std.json.encode(plan)
+        }
+    }
+}
+
+test "a queued message is promoted only with its own files, in order, despite damaged files elsewhere" {
+    provide { std.sys.Host, SQLite.Blood } {
+        for photos in [true,false] {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            let session = bg_test_setup(tx,tx)?
+            let context = turn_photo_queue(tx,session,photos)?
+            let thread = attr(session,"threadId")
+            let message = "follow-up-message-1"
+            unrelated_turn_photos(tx,thread,message)?
+            for fault in turn_photo_faults() {
+                if !photos && !fault.starts_with("INSERT") { continue }
+                check_db(SQLite.exec(db,"SAVEPOINT fault"))?
+                turn_photo_edit(tx,fault,message)?
+                let _: Option<()> = try promote_codex_queue(tx,thread,context,worker_now(tx)?)
+                assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?",message,"")?=="queued"
+                assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")?=="1"
+                check_db(SQLite.exec(db,"ROLLBACK TO fault"))?
+                check_db(SQLite.exec(db,"RELEASE fault"))?
+            }
+            promote_codex_queue(tx,thread,context,worker_now(tx)?)?
+            assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")?=="0"
+            let .Some(next) = claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,60000,false)? else { assert false; return }
+            assert load_codex_start(tx,next)?.message==message
+        }
+    }
+}
+
+// Finish one turn, queue a follow-up behind its checkpoint, then complete the
+// checkpoint without promoting so each caller can choose the stored files.
+priv fn turn_photo_queue(tx: Tx, session: std.json.Value, photos: bool) -> Capture
+    needs { std.sys.Host, SQLite } fails { DbError, std.json.Bad, std.os.Errno, http.Rejected, CodexError } {
+    turn_photo_message(tx,session,"initial-message-01",false)?
+    let .Some(job) = claim_effect(tx.db,"worker","provider-turn.start",worker_now(tx)?,60000,false)? else { fail DbError { code: 19 } }
+    let plan = load_codex_start(tx,job)?
+    commit_codex_running(tx.db,job,plan,"native")?
+    commit_codex_turn(tx.db,job,plan,"native-turn")?
+    settle_codex(tx,plan,CodexStarted { native_thread: "native", native_turn: "native-turn" },"completed","null")?
+    turn_photo_message(tx,session,"follow-up-message-1",photos)?
+    let .Some(capture) = claim_effect(tx.db,"worker","checkpoint.capture",worker_now(tx)?,60000,false)? else { fail DbError { code: 19 } }
+    let context = std.json.decode<Capture>(capture_context(tx,capture)?)?
+    run_sql(tx,"UPDATE tot_codex_queue SET runtime_mode='held'||runtime_mode",[])?
+    capture_checkpoint(tx.db,capture)?
+    assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")?=="1"
+    run_sql(tx,"UPDATE tot_codex_queue SET runtime_mode=substr(runtime_mode,5)",[])?
+    context
+}

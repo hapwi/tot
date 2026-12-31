@@ -58,6 +58,8 @@ priv fn run() needs { std.sys.Host }
     if !args.contains("app-server") { fail NotFound {} }
     let root = std.path.parent(std.sys.Process.self_path()?)?
     let log = "$root/codex.jsonl"
+    let process = uuid()?
+    let loaded = ""
     std.sys.Fs.make_dir_all("$root/threads")?
     let frames = Map.new<str, std.json.Value>()
     for line in FRAMES.lines() {
@@ -96,6 +98,10 @@ priv fn run() needs { std.sys.Host }
                 let model = r#"{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","description":"Offline","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"low"},{"reasoningEffort":"medium","description":"medium"},{"reasoningEffort":"high","description":"high"}],"inputModalities":["text","image"]}"#
                 send("{\"id\":$id,\"result\":{\"data\":[$model],\"nextCursor\":null}}")?
             }
+            "thread/loaded/list" => {
+                let ids = if std.sys.Fs.exists("$root/unload")? { "[]" } else { "[\"$loaded\"]" }
+                send("{\"id\":$id,\"result\":{\"data\":$ids,\"nextCursor\":null}}")?
+            }
             "thread/start" | "thread/resume" => {
                 if thread == "" { thread = uuid()? }
                 let path = "$root/threads/$thread"
@@ -107,6 +113,18 @@ priv fn run() needs { std.sys.Host }
                     continue
                 }
                 std.sys.Fs.close(move std.sys.Fs.open(path,.Append)?)?
+                loaded = thread.clone()
+                if std.sys.Fs.exists("$root/wait-for-mcp")? {
+                    for name in ["one","two"] {
+                        send("{\"method\":\"mcpServer/startupStatus/updated\",\"params\":{\"threadId\":\"$thread\",\"name\":\"$name\",\"status\":\"starting\"}}")?
+                    }
+                    send("{\"method\":\"mcpServer/startupStatus/updated\",\"params\":{\"threadId\":\"$thread\",\"name\":\"one\",\"status\":\"ready\"}}")?
+                    for _ in 0..200 {
+                        if !std.sys.Fs.exists("$root/wait-for-mcp")? { break }
+                        std.sys.Clock.sleep(std.time.millis(50))
+                    }
+                    send("{\"method\":\"mcpServer/startupStatus/updated\",\"params\":{\"threadId\":\"$thread\",\"name\":\"two\",\"status\":\"ready\"}}")?
+                }
                 let start = set_field(frames.get("thread/start")?,"id",id)
                 send(std.json.encode(start).replace(recorded_thread,thread).replace(recorded_cwd,std.json.encode(cwd)))?
             }
@@ -119,7 +137,8 @@ priv fn run() needs { std.sys.Host }
                 fixture_io.append(history,std.json.encode(words))?
                 let count = std.sys.Fs.read_text(history)?.lines().len()
                 let model = params.get("model") ?? .Null
-                fixture_io.append(log,"{\"event\":\"turn\",\"thread\":\"$thread\",\"count\":$count,\"text\":${std.json.encode(words)},\"model\":$model}")?
+                let effort = params.get("effort") ?? .Null
+                fixture_io.append(log,"{\"event\":\"turn\",\"thread\":\"$thread\",\"count\":$count,\"text\":${std.json.encode(words)},\"model\":$model,\"process\":\"$process\",\"effort\":$effort}")?
                 let turn = uuid()?
                 let message = "msg_${turn.replace("-","")}"
                 let cues = words.split("[Historical ")
@@ -137,6 +156,12 @@ priv fn run() needs { std.sys.Host }
                     if label == "turn/completed" { p = set_field(p,"turn",set_field(p.get("turn")?,"items",std.json.decode<std.json.Value>("[]")?)) }
                     send(std.json.encode(set_field(frame,"params",p)))?
                     if label != "turn/started" { continue }
+                    if words.contains("CHECK_TURN_STARTED") {
+                        for _ in 0..200 {
+                            if !std.sys.Fs.exists("$root/wait-for-reply")? { break }
+                            std.sys.Clock.sleep(std.time.millis(50))
+                        }
+                    }
                     if words.contains("HOLD") { break }
                     if words.contains("TOOL::") {
                         let bytes = std.bytes.of_str(words[words.find("TOOL::")?+6..words.len()])

@@ -149,12 +149,13 @@ pub fn active_thread_working(
     }
 }
 
-pub(crate) struct ComposerActivity {
+pub(crate) struct ComposerActivity<'a> {
+    pub startup: Option<&'a str>,
     pub reply: Option<crate::host::SendPhase>,
     pub workers: Option<usize>,
 }
 
-impl ComposerActivity {
+impl ComposerActivity<'_> {
     pub fn has_workers(&self) -> bool {
         self.workers.is_some_and(|count| count > 0)
     }
@@ -185,7 +186,7 @@ impl ComposerActivity {
     }
 }
 
-pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
+pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity<'_> {
     let catalog = &s.catalog;
     let decisions = &s.decisions;
     let catalog_current = s.catalog_error.is_none();
@@ -236,15 +237,24 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
     } else {
         s.main_send_phase()
     };
+    let startup_thread = match page {
+        Page::Main if !coordinator_needs_attention(decisions) =>
+            s.activity.coordinator_session().and_then(|session| session.thread_id.as_deref()),
+        _ => thread.filter(|id| decisions.live_attention_for_thread(id).is_none()),
+    };
+    let startup = startup_thread
+        .filter(|_| catalog_current && catalog.activity_workers_current != Some(false))
+        .and_then(|id| catalog.provider_startup.get(id)).map(String::as_str);
     let reply = match phase {
         phase @ Some(SendPhase::Queued | SendPhase::Unconfirmed) => phase,
+        _ if startup.is_some() => Some(SendPhase::Starting),
         _ if working || phase == Some(SendPhase::Working) => Some(SendPhase::Working),
         Some(SendPhase::Starting) => Some(SendPhase::Starting),
         Some(SendPhase::Sending | SendPhase::Received) if s.main_send_optimistically_working() =>
             Some(SendPhase::Working),
         _ => None,
     };
-    ComposerActivity { reply, workers }
+    ComposerActivity { reply, workers, startup }
 }
 
 /// Visual parameters that determine whether the cached spinner raster needs repainting.

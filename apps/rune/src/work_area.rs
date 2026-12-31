@@ -850,7 +850,7 @@ impl WorkAreaState {
         self.wake = Some(wake);
     }
 
-    /// True ONLY when the native embedded WebKit browser should be visible inside the window.
+    /// True ONLY when the embedded browser should be visible inside the window.
     /// Returns false when viewing Launcher, Project tools, Simulator, or any picker.
     pub fn is_browser_visible(&self) -> bool {
         self.picker.is_none()

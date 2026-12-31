@@ -1248,6 +1248,7 @@ pub(super) fn direct_cdn_client() -> Result<Client, String> {
     // zero credential leakage; no cookies or Authorization headers are ever sent.
     Client::builder()
         .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15 * 60))
         .build()
         .map_err(|e| e.to_string())
@@ -1271,6 +1272,7 @@ fn sanitize_error_urls(msg: &str) -> String {
 }
 
 struct AssetTarget<'a> {
+    cdn: &'a Client,
     name: &'a str,
     destination: &'a Path,
     max_bytes: u64,
@@ -1283,12 +1285,11 @@ fn download_asset_to_file(
     client: &DesktopClient,
     version: &str,
     snapshot: Option<&Snapshot>,
-    AssetTarget { name, destination, max_bytes, test_cdn_origin }: AssetTarget<'_>,
+    AssetTarget { cdn, name, destination, max_bytes, test_cdn_origin }: AssetTarget<'_>,
     progress: &DownloadProgressTracker,
     on_progress: Option<&dyn Fn(u64, u64)>,
     seed: Option<blocks::Seed<'_>>,
 ) -> Result<(String, u64), String> {
-    let cdn = direct_cdn_client()?;
     'download: for attempt in 0..2 {
         progress.check_cancelled()?;
         let ticket: DownloadTicket = if let Some(snapshot) = snapshot {
@@ -1297,7 +1298,7 @@ fn download_asset_to_file(
                 name: asset.name.clone(),
                 size: asset.size,
                 digest: Some(format!("sha256:{}", asset.sha256)),
-                url: snapshot.download_url(&cdn, name, Duration::from_secs(12))?.into(),
+                url: snapshot.download_url(cdn, name, Duration::from_secs(12))?.into(),
             }
         } else {
             client.resolve_desktop_update_ticket(version, name)?
@@ -2307,11 +2308,15 @@ pub(super) fn stage_desktop_update(
         let checksums_path = work.join(&names.checksums);
         let archive_path = work.join(&names.archive);
 
+        // Reuse unauthenticated connections across metadata, range requests
+        // and payloads. Never pass the credentialed host client to the CDN.
+        let cdn = direct_cdn_client()?;
         let manifest_download = || download_asset_to_file(
             client,
             version,
             snapshot,
             AssetTarget {
+                    cdn: &cdn,
                     name: &names.manifest,
                     destination: &manifest_path,
                     max_bytes: MAX_METADATA_BYTES,
@@ -2330,6 +2335,7 @@ pub(super) fn stage_desktop_update(
                 let manifest = scope.spawn(manifest_download);
                 let checksums = download_asset_to_file(
                     client, version, None, AssetTarget {
+                            cdn: &cdn,
                             name: &names.checksums,
                             destination: &checksums_path,
                             max_bytes: MAX_METADATA_BYTES,
@@ -2392,7 +2398,7 @@ pub(super) fn stage_desktop_update(
         let map = blocks::parse(&manifest_text);
         let archive_cache = env.work_dir.join("verified-archive.zip");
         if matches!(env.target, InstallTarget::LinuxAppImage { .. }) {
-            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, map.as_ref(), &work, &stage_dir, prepare_host, progress);
+            return stage_appimage(client, &cdn, env, version, snapshot, stable_return, &manifest, map.as_ref(), &work, &stage_dir, prepare_host, progress);
         }
 
         progress.set(0, DownloadStage::Authorizing);
@@ -2401,6 +2407,7 @@ pub(super) fn stage_desktop_update(
             version,
             snapshot,
             AssetTarget {
+                    cdn: &cdn,
                     name: &names.archive,
                     destination: &archive_path,
                     max_bytes: MAX_ARCHIVE_BYTES,
@@ -2507,6 +2514,7 @@ pub(super) fn stage_desktop_update(
 #[allow(clippy::too_many_arguments)]
 fn stage_appimage(
     client: &DesktopClient,
+    cdn: &Client,
     env: &ClientUpdateEnvironment,
     version: &str,
     snapshot: Option<&Snapshot>,
@@ -2532,6 +2540,7 @@ fn stage_appimage(
         version,
         snapshot,
         AssetTarget {
+                cdn,
                 name: &name,
                 destination: &staged,
                 max_bytes: MAX_ARCHIVE_BYTES,
@@ -2565,7 +2574,10 @@ fn stage_appimage(
     }
 
     progress.set(100, DownloadStage::Unpacking);
-    let unpack = if prepare_host { stage_dir.to_path_buf() } else { work.join("appimage-verify") };
+    // The managed launcher can adopt the verified tree even on a paired
+    // desktop. Keep it beside the image so the swap helper can rename it.
+    let managed = matches!(env.target, InstallTarget::LinuxAppImage { launcher: Some(_), .. });
+    let unpack = if prepare_host || managed { stage_dir.to_path_buf() } else { work.join("appimage-verify") };
     create_private_dir(&unpack)?;
     let status = Command::new(&staged)
         .arg("--appimage-extract")
@@ -2681,7 +2693,7 @@ if [ "$mode" = "appimage" ]; then
     relaunch "$@"
     exit 1
   fi
-  # Host updates already unpacked and verified this image. Publish that tree
+  # Managed updates already unpacked and verified this image. Publish that tree
   # atomically in the managed launcher's cache before it checks for AppRun.
   # MD5 is the AppImage runtime's directory key only. Never copy a partial
   # tree across filesystems or replace an existing launcher's cache.

@@ -1,5 +1,5 @@
-// This mode enlarges the original playing element in the same WebKit page.
-// It does not capture or copy a video stream, or create a second WebKit session.
+// This mode enlarges the original playing element in the same browser page.
+// It does not capture or copy a video stream, or create a second browser session.
 (() => {
   const key = "__tot_floating_video__";
   window[key]?.();

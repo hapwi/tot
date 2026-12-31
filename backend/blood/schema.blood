@@ -112,4 +112,47 @@ CREATE TABLE IF NOT EXISTS worker_wakes (
 CREATE INDEX IF NOT EXISTS worker_wakes_phase ON worker_wakes(phase, next_attempt_at);
 CREATE INDEX IF NOT EXISTS worker_wakes_work ON worker_wakes(work_id);
 CREATE INDEX IF NOT EXISTS worker_wakes_run ON worker_wakes(run_id);
+CREATE TABLE IF NOT EXISTS tot_active_requests (
+      kind TEXT NOT NULL,
+      key TEXT NOT NULL,
+      PRIMARY KEY(kind, key)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS tot_active_review_ins AFTER INSERT ON settings
+      WHEN new.key GLOB 'chat-request-review:*' BEGIN
+        DELETE FROM tot_active_requests WHERE kind='review' AND key=new.key;
+        INSERT OR IGNORE INTO tot_active_requests(kind,key)
+          SELECT 'review',new.key WHERE CASE WHEN json_valid(new.value)
+            THEN json_extract(new.value,'$.phase')!='sent' ELSE 0 END;
+      END;
+CREATE TRIGGER IF NOT EXISTS tot_active_review_upd AFTER UPDATE OF key, value ON settings
+      WHEN old.key GLOB 'chat-request-review:*' OR new.key GLOB 'chat-request-review:*' BEGIN
+        DELETE FROM tot_active_requests WHERE kind='review' AND key IN (old.key,new.key);
+        INSERT OR IGNORE INTO tot_active_requests(kind,key)
+          SELECT 'review',new.key WHERE new.key GLOB 'chat-request-review:*' AND CASE WHEN json_valid(new.value)
+            THEN json_extract(new.value,'$.phase')!='sent' ELSE 0 END;
+      END;
+CREATE TRIGGER IF NOT EXISTS tot_active_review_del AFTER DELETE ON settings
+      WHEN old.key GLOB 'chat-request-review:*' BEGIN
+        DELETE FROM tot_active_requests WHERE kind='review' AND key=old.key;
+      END;
+CREATE TRIGGER IF NOT EXISTS tot_active_retained_ins AFTER INSERT ON settings
+      WHEN new.key GLOB 'chat-retained-request:*' BEGIN
+        DELETE FROM tot_active_requests WHERE kind='retained' AND key=new.key;
+        INSERT OR IGNORE INTO tot_active_requests(kind,key)
+          SELECT 'retained',new.key WHERE CASE WHEN json_valid(new.value)
+            THEN json_extract(new.value,'$.retained')=1
+              AND json_extract(new.value,'$.status') IN ('pending','blocked') ELSE 0 END;
+      END;
+CREATE TRIGGER IF NOT EXISTS tot_active_retained_upd AFTER UPDATE OF key, value ON settings
+      WHEN old.key GLOB 'chat-retained-request:*' OR new.key GLOB 'chat-retained-request:*' BEGIN
+        DELETE FROM tot_active_requests WHERE kind='retained' AND key IN (old.key,new.key);
+        INSERT OR IGNORE INTO tot_active_requests(kind,key)
+          SELECT 'retained',new.key WHERE new.key GLOB 'chat-retained-request:*' AND CASE WHEN json_valid(new.value)
+            THEN json_extract(new.value,'$.retained')=1
+              AND json_extract(new.value,'$.status') IN ('pending','blocked') ELSE 0 END;
+      END;
+CREATE TRIGGER IF NOT EXISTS tot_active_retained_del AFTER DELETE ON settings
+      WHEN old.key GLOB 'chat-retained-request:*' BEGIN
+        DELETE FROM tot_active_requests WHERE kind='retained' AND key=old.key;
+      END;
 "###

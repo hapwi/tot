@@ -256,7 +256,7 @@ enum WorkerOutcome {
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WorkerDetailState {
-    Visible, Hidden, Empty, Waiting,
+    Visible, Hidden, Empty, Waiting, Expired,
     #[default]
     Unavailable,
     #[serde(other)]

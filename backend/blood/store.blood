@@ -88,8 +88,21 @@ fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     check_db(SQLite.exec(session_store(Tx { db })?.db, "CREATE TABLE invitations(hash TEXT PRIMARY KEY, expires INTEGER, grant_json TEXT NOT NULL)"))?
     transaction(db, true, |mut tx: Tx| -> () {
         check_host_reader(tx)?
+        let seed_active = first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_active_requests'",[],"")?==""
         provide { std.mem.Arena } {
             check_db(SQLite.exec(tx.db, SCHEMA))?
+        }
+        if seed_active {
+            // Seed only the two request key ranges once so idle polls never rescan historical reviews or requests.
+            run_sql(tx,r#"INSERT OR IGNORE INTO tot_active_requests(kind,key)
+                SELECT 'review',key FROM settings
+                WHERE key>='chat-request-review:' AND key<'chat-request-review;'
+                  AND CASE WHEN json_valid(value) THEN json_extract(value,'$.phase')!='sent' ELSE 0 END"#,[])?
+            run_sql(tx,r#"INSERT OR IGNORE INTO tot_active_requests(kind,key)
+                SELECT 'retained',key FROM settings
+                WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
+                  AND CASE WHEN json_valid(value) THEN json_extract(value,'$.retained')=1
+                    AND json_extract(value,'$.status') IN ('pending','blocked') ELSE 0 END"#,[])?
         }
         init_photo_archive(tx.db)?
         init_routines(tx.db)?
@@ -101,7 +114,11 @@ fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             schema_version INTEGER NOT NULL, min_reader_version INTEGER NOT NULL)"#,[])?
         run_sql(tx,"INSERT INTO tot_host_schema(singleton,schema_version,min_reader_version) SELECT 1,1,1 WHERE NOT EXISTS (SELECT 1 FROM tot_host_schema)",[])?
-        check_db(SQLite.exec(tx.db, "INSERT OR IGNORE INTO worker_wakes(key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*'; DELETE FROM settings WHERE key GLOB 'worker-wake:*'"))?
+        // Only older installations still have wakes here. Probe the key
+        // range before running the two migration statements.
+        if first(tx,"SELECT 1 FROM settings WHERE key>='worker-wake:' AND key<'worker-wake;' LIMIT 1",[],"")?=="1" {
+            check_db(SQLite.exec(tx.db, "INSERT OR IGNORE INTO worker_wakes(key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*'; DELETE FROM settings WHERE key GLOB 'worker-wake:*'"))?
+        }
     })?
 }
 

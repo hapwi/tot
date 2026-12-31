@@ -2,6 +2,11 @@ import SwiftUI
 
 struct ConversationView: View {
     @Environment(\.scenePhase) private var scene
+    private var viewedThread: String? {
+        guard scene == .active, store.phase == "Connected", !store.restoredSnapshot else { return nil }
+        return store.state?.coordinator?.session?.threadId
+    }
+
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var lastVisibleRow: String?
     @State private var restoredReadingKey: String?
@@ -250,6 +255,9 @@ struct ConversationView: View {
                         }
                     }
                 }
+            }
+            .task(id: viewedThread) {
+                if let viewedThread { await store.api?.viewMainThread(viewedThread) }
             }
             .task(id: rows.isEmpty ? nil : (readingKey ?? "") + (store.phase == "Connected" && !store.restoredSnapshot ? ".live" : ".cached")) {
                 guard !rows.isEmpty else { return }

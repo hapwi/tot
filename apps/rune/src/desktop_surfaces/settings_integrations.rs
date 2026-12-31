@@ -1650,28 +1650,16 @@ pub fn settings_browser_body<S: 'static>(
     mut body: El,
 ) -> El {
     let cap = crate::browser::capability();
-    let chromium = crate::browser_engine::chromium_requested();
     let (status_badge, status_detail, is_ok) = match cap {
         Capability::Embedded => (
             "Ready",
-            if chromium { "Chromium · Work area" } else { "WebKit · Work area" }.to_owned(),
-            true,
-        ),
-        Capability::NativeWindow => (
-            "Ready",
-            "WebKit · Separate window on Wayland".into(),
+            "Chromium · Work area".to_owned(),
             true,
         ),
         Capability::Unsupported(reason) => ("Unavailable", reason, false),
     };
 
-    let sign_in_detail = if chromium {
-        "Choose “Open site in default browser” for passkeys or your password manager. Sign-in there does not sign you into Tot’s browser."
-    } else if cfg!(target_os = "linux") {
-        "Passkeys and security keys are not supported in this browser. Use your default browser for those. Only supported Linux setups offer Tot’s own saved-password controls in private sign-in tabs."
-    } else {
-        "Passkeys and security keys for third-party sites are not available in this build. Use your default browser for those."
-    };
+    let sign_in_detail = "Choose “Open site in default browser” for passkeys or your password manager. Sign-in there does not sign you into Tot’s browser.";
 
     let fact = |title: &str, note: &str| list_row(col().w_full().gap(2.)
         .child(txt(title, LABEL, c.text).w_full().wrap())

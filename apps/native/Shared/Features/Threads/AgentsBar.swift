@@ -24,6 +24,7 @@ struct ComposerActivity {
         var running: Bool { if case .running = self { return true }; return false }
     }
     var reply: Reply? = nil
+    var startup: String? = nil
     var waiting: Work? = nil
     var workers: [WorkerReference] = []
     var children: [ConversationWindow.Child] = []
@@ -58,7 +59,10 @@ struct AgentsBar: View {
                             .layoutPriority(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
                     }
                     if let reply = activity.reply {
-                        if reply == .working, channel == nil, threadId == nil {
+                        if let startup = activity.startup {
+                            statusCard("\(startup)…", running: true)
+                                .accessibilityIdentifier("tot.composer-activity.reply")
+                        } else if reply == .working, channel == nil, threadId == nil {
                             // Main chat: the live step, or a playful word while it only thinks.
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 card(StatusWords.phrase(step: store.coordinatorStep.step,

@@ -8,6 +8,7 @@ struct BackendState: Decodable, Sendable {
     let rev: Int64?
     let instanceId: String
     let personasRevision: String?
+    let providerStartup: [String: String]
     let messages: [ChatMessage]
     let history: History?
     let preferences: Preferences
@@ -33,7 +34,7 @@ struct BackendState: Decodable, Sendable {
     let routineRuns: [ConversationRoutineRun]
 
     private enum Key: String, CodingKey {
-        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, cursor, hasOlder, preferences, work, coordinator, pendingInputs, browserSignIns, service, agents, hapstack, routineRuns
+        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, providerStartup, messages, history, cursor, hasOlder, preferences, work, coordinator, pendingInputs, browserSignIns, service, agents, hapstack, routineRuns
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +44,7 @@ struct BackendState: Decodable, Sendable {
         rev = try container.decodeIfPresent(Int64.self, forKey: .rev)
         instanceId = try container.decode(String.self, forKey: .instanceId)
         personasRevision = try? container.decodeIfPresent(String.self, forKey: .personasRevision)
+        providerStartup = (try? container.decode([String: String].self, forKey: .providerStartup)) ?? [:]
         messages = try container.decode([Lossy<ChatMessage>].self, forKey: .messages).compactMap(\.value)
         preferences = try container.decode(Preferences.self, forKey: .preferences)
         // Older hosts return the public paging fields directly on the state object.

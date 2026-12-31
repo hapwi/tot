@@ -181,8 +181,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
             AND t.payload_json->'modelSelection'=r.payload_json->'modelSelection'
             AND (r.ordinal>1 OR (r.run_id=child.run_id AND m.message_id=child.binding->>'messageId'
               AND e.command_id='delegate:'||m.message_id AND m.payload_json->>'senderThreadId'=child.parent_thread))))
-          AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
-            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
+          AND m.role='user' AND m.payload_json->'attachments'=(SELECT json_group_array(json(photos.meta) ORDER BY photos.position) FROM tot_photos photos
+            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id)
           AND ((wake.run_id IS NULL AND m.context_ok AND t.thread_id NOT GLOB 'tot-p*:*')
             OR (wake.thread_id=t.thread_id AND wake.message_id=m.message_id AND wake.command=e.command_id
               AND t.thread_id GLOB 'tot-p*:*' AND t.interaction_mode='default' AND r.ordinal>1
@@ -259,7 +259,7 @@ priv fn codex_policy(mode: str, lead: bool=false) -> str fails { CodexError } {
     }
 }
 
-fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> CodexStarted
+fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64, loaded: str = "") -> CodexStarted
     needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let plan = load_codex_start(tx,claim)?
@@ -276,38 +276,45 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         let models = codex_models(tx,mut child,mut wire,deadline)?
         if !model_audio(tx,models,plan.model)? { fail CodexError { reason: "model does not accept audio" } }
     }
-    let request = first(tx,r#"SELECT json_object('cwd',?1,'model',?2,'approvalPolicy',?3->>'approvalPolicy',
-        'approvalsReviewer',?3->>'approvalsReviewer','sandbox',CASE ?3->>'$.sandboxPolicy.type' WHEN 'readOnly' THEN 'read-only'
-          WHEN 'workspaceWrite' THEN 'workspace-write' ELSE 'danger-full-access' END,
-        'config',json_object('tools.update_plan.enabled',json('true'),'mcp_optional_startup_grace_ms',10000))"#,
-        [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
-    if plan.thread.starts_with("tot-chat:") || direct_bot_thread(plan.thread) {
-        request = first(tx,"SELECT json_set(?,'$.developerInstructions',?)",[request,coordinator_instructions(plan.thread)],"")?
-    }
-    if plan.thread.starts_with("tot-chat:") && plan.native == "" {
-        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,main_tools(tx)?)?)?],"")?
-    }
-    if direct_bot_thread(plan.thread) && plan.native == "" {
-        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,direct_tools(tx,plan.thread)?)?)?],"")?
-    }
-    if !direct && plan.native=="" && scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
-        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,worker_tools())?)?],"")?
-    }
-    let method = "thread/start"
-    if plan.native != "" {
-        method = "thread/resume"
-        request = first(tx,"SELECT json_set(?,'$.threadId',?)",[request,plan.native.clone()],"")?
-    }
-    let params = std.json.decode<std.json.Value>(request)?
     if direct && authorized_codex_mode(db,claim,plan)?!=mode { fail CodexError { reason: "Chat access changed before thread open." } }
     if !direct && plan.native!="" && !verify_delegation(tx,plan)? {
         fail CodexError { reason: "Worker continuation access changed before thread resume." }
     }
-    let opened = codex_call(mut child,mut wire,method,params,deadline)?
-    let native = attr(opened.get("thread") ?? std.json.Value.Null,"id")
+    let native = if loaded != "" {
+        if loaded != plan.native { fail CodexError { reason: "loaded thread changed" } }
+        loaded.clone()
+    } else {
+        let request = first(tx,r#"SELECT json_object('cwd',?1,'model',?2,'approvalPolicy',?3->>'approvalPolicy',
+            'approvalsReviewer',?3->>'approvalsReviewer','sandbox',CASE ?3->>'$.sandboxPolicy.type' WHEN 'readOnly' THEN 'read-only'
+              WHEN 'workspaceWrite' THEN 'workspace-write' ELSE 'danger-full-access' END,
+            'config',json_object('tools.update_plan.enabled',json('true'),'mcp_optional_startup_grace_ms',10000))"#,
+            [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
+        if plan.thread.starts_with("tot-chat:") || direct_bot_thread(plan.thread) {
+            request = first(tx,"SELECT json_set(?,'$.developerInstructions',?)",[request,coordinator_instructions(plan.thread)],"")?
+        }
+        if plan.thread.starts_with("tot-chat:") && plan.native == "" {
+            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,main_tools(tx)?)?)?],"")?
+        }
+        if direct_bot_thread(plan.thread) && plan.native == "" {
+            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,direct_tools(tx,plan.thread)?)?)?],"")?
+        }
+        if !direct && plan.native=="" && scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
+            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,worker_tools())?)?],"")?
+        }
+        let method = "thread/start"
+        if plan.native != "" {
+            method = "thread/resume"
+            provider_startup_progress(mut wire,"resume")?
+            request = first(tx,"SELECT json_set(?,'$.threadId',?)",[request,plan.native.clone()],"")?
+        }
+        let params = std.json.decode<std.json.Value>(request)?
+        let opened = codex_call(mut child,mut wire,method,params,deadline)?
+        attr(opened.get("thread") ?? std.json.Value.Null,"id")
+    }
     if native == "" || (plan.native != "" && native != plan.native) {
         fail CodexError { reason: "native thread mismatch" }
     }
+    wire.startup_native = native.clone()
     // No transaction spans a pipe read. Recheck cancellation and policy before delivery.
 
     let turn = first(tx,r#"SELECT json_set(?1,'$.threadId',?2,'$.cwd',?3,'$.model',?4,'$.summary','detailed',
@@ -334,11 +341,14 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         commit_codex_running(db,claim,plan,native)?
     }
     wire.poll = false
-    wire.startup_db = 0
-    wire.startup_effect = ""
     let reply = codex_call(mut child,mut wire,"turn/start",payload,deadline)?
     let turn_id = attr(reply.get("turn") ?? std.json.Value.Null,"id")
     if turn_id == "" { fail CodexError { reason: "missing native turn" } }
     commit_codex_turn(db,claim,plan,turn_id)?
+    wire.startup_db = 0
+    wire.startup_effect = ""
+    wire.startup_phase = ""
+    wire.startup_native = ""
+    wire.starting_servers = Set.new<str>()
     CodexStarted { native_thread: native, native_turn: turn_id.clone(), provider_turn: "provider-turn:provider:codex:native-turn:${provider_component(turn_id)}" }
 }

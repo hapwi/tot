@@ -112,11 +112,12 @@ impl Strip {
 pub(super) struct BloodOrb {
     depth: Vec<f32>,
     seam: Strip,
+    overhang: Strip,
     fall: Strip,
     corner: Strip,
     since: Cell<Option<f64>>,
     layout: Cell<Option<Frame>>,
-    done: Cell<bool>,
+    settled: Cell<bool>,
 }
 
 impl BloodOrb {
@@ -139,14 +140,17 @@ impl BloodOrb {
             rise: motion.rise as f32,
             ..Frame::default()
         };
-        if let (Some(since), Some(mut frame)) = (self.since.get(), self.layout.get())
-            && !self.done.get()
-        {
+        if let (Some(since), Some(mut frame)) = (self.since.get(), self.layout.get()) {
             frame.time = (motion.clock - since) as f32;
-            let wet = self.seam.paint(frame, &mut self.depth);
-            let falling = self.fall.paint(frame.fall(), &mut self.depth);
-            let corner = self.corner.paint(frame.corner(), &mut self.depth);
-            self.done.set(!wet && !falling && !corner);
+            if !self.settled.get() {
+                let falling = self.fall.paint(frame.fall(), &mut self.depth);
+                let corner = self.corner.paint(frame.corner(), &mut self.depth);
+                self.settled.set(!falling && !corner);
+            }
+            if let Some(strip) = frame.overhang() {
+                self.overhang.paint(strip, &mut self.depth);
+            }
+            self.seam.paint(frame.seam(self.settled.get()), &mut self.depth);
         }
         orb.render(&mut self.depth, mark) == 1
     }
@@ -154,8 +158,9 @@ impl BloodOrb {
     fn deactivate(&self) {
         if self.since.take().is_some() {
             self.layout.set(None);
-            self.done.set(false);
+            self.settled.set(false);
             self.seam.clear();
+            self.overhang.clear();
             self.fall.clear();
             self.corner.clear();
         }
@@ -163,6 +168,24 @@ impl BloodOrb {
 }
 
 impl Frame {
+    // After the splashes dry, upload only the narrow wet edge.
+    fn seam(mut self, settled: bool) -> Self {
+        if settled {
+            self.height = (22. * self.scale).ceil() as u32;
+        }
+        self
+    }
+
+    fn overhang(self) -> Option<Self> {
+        // Leave the orb, label and trailing controls clear on narrow rails.
+        (self.width as f32 >= 208. * self.scale).then(|| Self {
+            layer: 4,
+            width: (80. * self.scale).round() as u32,
+            height: (16. * self.scale).ceil() as u32,
+            ..self
+        })
+    }
+
     fn fall(self) -> Self {
         Self {
             layer: 2,
@@ -186,6 +209,10 @@ impl OrbController {
         self.blood.is_some()
     }
 
+    pub(crate) fn sidebar_settled(&self) -> bool {
+        self.blood.as_ref().is_some_and(|blood| blood.settled.get())
+    }
+
     pub(crate) fn toggle_blood_mode(&mut self) {
         self.blood = self.blood.is_none().then(BloodOrb::default);
         self.paint(self.effective_mood);
@@ -197,13 +224,10 @@ impl OrbController {
         active: bool,
         floor: f32,
         icon_inset: f32,
-    ) -> Option<[El; 3]> {
+    ) -> Option<Vec<El>> {
         let blood = self.blood.as_ref()?;
         if !active || self.system_reduced_motion.get() {
             blood.deactivate();
-            return None;
-        }
-        if blood.done.get() {
             return None;
         }
         let [x, y, width, height] = cx.window_layout("main")?;
@@ -233,12 +257,17 @@ impl OrbController {
         if blood.since.get().is_none() {
             blood.since.set(Some(self.motion.clock));
         }
-        let corner = frame.corner();
-        let right = left + (frame.width - corner.width) as f32 / scale;
-        Some([
-            blood.seam.view("dev-button-seep", left, top, frame),
-            blood.fall.view("dev-button-fall", left, top, frame.fall()),
-            blood.corner.view("dev-button-corner", right, top, corner),
-        ])
+        let settled = blood.settled.get();
+        let mut layers = vec![blood.seam.view("dev-button-seep", left, top, frame.seam(settled))];
+        if let Some(strip) = frame.overhang() {
+            layers.push(blood.overhang.view("dev-button-overhang", x + width - 80., y - 4., strip));
+        }
+        if !settled {
+            let corner = frame.corner();
+            let right = left + (frame.width - corner.width) as f32 / scale;
+            layers.push(blood.fall.view("dev-button-fall", left, top, frame.fall()));
+            layers.push(blood.corner.view("dev-button-corner", right, top, corner));
+        }
+        Some(layers)
     }
 }

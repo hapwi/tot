@@ -37,6 +37,11 @@ test "live snapshot uses verified current runs and public activity with stable r
             AND ?1->>'$.activity[2].title'='Run command' AND ?1->>'$.activity[2].workId'='steer'"#,frame,"")?=="1"
         run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
         assert live_snapshot(tx,tx)?==r#"{"type":"snapshot","threadId":"tot-chat:s","runs":[],"replies":[],"activity":[]}"#
+        // The ordinal is unchanged, but the unfinished run still needs its final projection.
+        assert setting(tx,"chat-unfinished:s","")?==r#"["run"]"#
+        sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
+        assert setting(tx,"chat-unfinished:s","")?=="[]"
+        assert attr(stored_json(tx,"chat-session:s")?,"state")=="idle"
         run_sql(tx,"UPDATE tot_chat_origin SET epoch='stale'",[])?
         assert live_snapshot(tx,tx)?==""
     }
