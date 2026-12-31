@@ -14,6 +14,15 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
     env
 }
 
+// Apply defaults to the owned app-server process, including resume. Explicit
+// instance arguments come last. Tot skills and granted apps travel separately.
+fn codex_conversation_args(thread: str, configured: str) -> str {
+    if thread.starts_with("tot-persona:") { return configured.clone() }
+    let defaults = "-c features.skill_catalog_deltas=true -c features.defer_image_generation=true"
+    if !thread.starts_with("tot-chat:") { defaults.push(" -c features.plugins=false") }
+    "$defaults $configured"
+}
+
 priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbacks, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState, pool: std.sync.Mutex<ProviderSessions>)
     needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
@@ -52,7 +61,8 @@ priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbac
     if !spec.enabled { fail CodexError { reason: "Provider instance is disabled." } }
     if spec.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
     let cmd = {
-        let command = codex_launch_command_with_env(spec.binary,plan.cwd,spec.home_path,spec.launch_args,spec.env_json,host_home,base_env)?
+        let args = codex_conversation_args(plan.thread,spec.launch_args)
+        let command = codex_launch_command_with_env(spec.binary,plan.cwd,spec.home_path,args,spec.env_json,host_home,base_env)?
         // Tot supplies its own revision through tot_skills. Override just this
         // plugin for the child, leaving the user's Codex configuration intact.
         std.sys.arg(mut command,"-c")

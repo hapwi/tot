@@ -12,6 +12,7 @@
 - Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
+- Main keeps Codex plugins available. Project leads and managed threads start with a smaller catalog by default. Supported Codex versions send skill changes incrementally and load image generation tools on demand.
 - Tot now receives project reports with the original request and wakes the lead for review automatically. This saves coordination calls while keeping corrections in the same thread.
 - Codex loads optional Tot tools as needed. Context details show uncached input and separate Tot's instructions and tool definitions from provider estimates when identifiable.
 - Project leads explicitly request edit or inspection access for new threads. A finished run now shows whether its result was accepted, blocked or still unverified when a lead checks its status.

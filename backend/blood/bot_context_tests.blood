@@ -1,5 +1,20 @@
 namespace tot
 
+test "Codex role defaults keep Main plugins, send skill changes and respect provider overrides" {
+    let args = "--profile 'work profile' -c features.plugins=true -c features.skill_catalog_deltas=false"
+    let main = codex_conversation_args("tot-chat:home","")
+    assert !main.contains("features.plugins=")
+    assert main.contains("features.skill_catalog_deltas=true") && main.contains("features.defer_image_generation=true")
+    assert codex_conversation_args("tot-persona:other",args)==args
+    for thread in ["tot-project-bot:lead","managed-thread"] {
+        let defaults = codex_conversation_args(thread,"")
+        assert defaults.contains("features.plugins=false") && defaults.contains("features.skill_catalog_deltas=true")
+        let tokens = tokenize_cli_args(codex_conversation_args(thread,args))
+        assert tokens[tokens.len()-5]=="work profile" && tokens[tokens.len()-3]=="features.plugins=true"
+        assert tokens[tokens.len()-1]=="features.skill_catalog_deltas=false"
+    }
+}
+
 test "project context is read selectively by the owning lead" {
     provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bot-context", |dir: str| -> () { wh_case(dir,"bot_context")? })?
