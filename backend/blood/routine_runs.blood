@@ -124,13 +124,15 @@ priv fn project_available(host: Tx, tx: Tx, run: std.json.Value) -> bool needs {
 }
 
 // Read-only check on every idle poll. Take the write locks only for real work.
+// The engine uses a partial index only when a query names it. Without the name,
+// each poll reads the whole run history.
 fn routine_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     if first(tx,"SELECT 1 FROM tot_quit_guard",[],"")? != "" { return false }
     if first(host,r#"SELECT 1 FROM tot_routines t WHERE value->>'deletedAt' IS NULL AND value->>'enabled'=1
         AND value->>'nextRunAt'<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-        AND NOT EXISTS(SELECT 1 FROM tot_routine_runs r WHERE r.routine_id=t.id AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')) LIMIT 1"#,
+        AND NOT EXISTS(SELECT 1 FROM tot_routine_runs r INDEXED BY tot_routine_unfinished WHERE r.routine_id=t.id AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')) LIMIT 1"#,
         [],"")? != "" { return true }
-    let rows = statement(host,"SELECT value FROM tot_routine_runs WHERE json_extract(value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')",[])?
+    let rows = statement(host,"SELECT value FROM tot_routine_runs INDEXED BY tot_routine_unfinished WHERE json_extract(value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')",[])?
     defer { let _ = SQLite.finish(rows) }
     let checked = false
     let ready = false
@@ -201,7 +203,7 @@ fn run_routines(host: Tx, tx: Tx, session: std.json.Value, ready: bool, now: i64
     let started = false
     let checks = 0u64
     let ids: Vec<str> = Vec.new()
-    let rows = statement(host,r#"SELECT id FROM tot_routines t WHERE value->>'deletedAt' IS NULL OR EXISTS(SELECT 1 FROM tot_routine_runs r
+    let rows = statement(host,r#"SELECT id FROM tot_routines t WHERE value->>'deletedAt' IS NULL OR EXISTS(SELECT 1 FROM tot_routine_runs r INDEXED BY tot_routine_unfinished
         WHERE r.routine_id=t.id AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped'))
         ORDER BY CASE WHEN value->>'$.schedule.type'='file_watch' THEN coalesce(value->>'nextRunAt','Z') ELSE '' END,rowid"#,[])?
     try { while next_row(rows)? { ids.push(column(rows,0)?) } } catch { DbError { code } => { let _ = SQLite.finish(rows); fail DbError { code } } }
