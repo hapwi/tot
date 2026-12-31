@@ -69,6 +69,7 @@
 - Review keeps same-named projects separate, opens the first pull request directly and fetches current results when you refresh. Narrow worker views lead with the current activity.
 - Disconnecting an iPhone or losing access clears that host’s conversation and worker history, including delayed saves. A revoked connection keeps its unsent draft for re-pairing.
 - Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
+- iPhone alerts keep working on hosts with very long routine histories, and Tot no longer rechecks every finished routine run every few seconds when nothing has changed.
 - Correcting a host clock backward no longer strands accepted work. Delayed retries keep their wait, and active work keeps its original owner.
 - Reopen a closed Work area tab from the launcher or with Ctrl+Shift+T (⇧⌘T on Mac). Project files reopen from their original checkout. The project picker reuses unchanged lists and loads visible rows as you scroll. Home and End jump across long lists.
 - Tool timeouts now cover input, output and exit. Commands that stop reading or close their output early no longer hold up project checks past their deadline.

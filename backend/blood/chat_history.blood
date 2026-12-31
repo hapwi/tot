@@ -446,7 +446,7 @@ fn chat_page(host: Tx, tx: Tx, req: http.Request, thread: str) -> http.Response 
     json_text_response(200,move page)
 }
 
-priv fn state_version(tx: Tx) -> str needs { SQLite } fails { DbError } {
+fn state_version(tx: Tx) -> str needs { SQLite } fails { DbError } {
     let local = SQLite.total_changes(tx.db)
     let external = first(tx,"PRAGMA data_version",[],"")?
     "$local:$external"
