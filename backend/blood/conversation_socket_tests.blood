@@ -102,6 +102,109 @@ test "conversation limits use only current scoped readings" {
     }
 }
 
+// Restores one chunk as the phone does. Each entity family keeps its own base.
+priv fn restore_appends(tx: Tx, chunk: str, mut held: Vec<str>, mut appended: u64) -> str needs { SQLite } fails { DbError } {
+    let out = chunk.clone()
+    let count = std.text.parse_i64(scalar(tx,"SELECT json_array_length(?,'$.values')",chunk,"")?) ?? 0i64
+    for i in 0i64..count {
+        let value = scalar(tx,"SELECT ?->'$.values[$i]'",chunk,"")?
+        let family = scalar(tx,"SELECT ?->>'$.event.type'",value,"")?
+        if scalar(tx,"SELECT ?->>'$.event.payload.role'",value,"")?!="assistant" { continue }
+        let slot = if family=="message.updated" { 0u64 } else { 3u64 }
+        let id = scalar(tx,"SELECT ?->>'$.event.payload.id'",value,"")?
+        let text = scalar(tx,"SELECT ?->>'$.event.payload.text'",value,"")?
+        let base = scalar(tx,"SELECT ?->>'textBase'",value,"")?
+        if base!="" {
+            assert held[slot]==id && base=="${held[slot+1].len()}" &&
+                held[slot+2]==scalar(tx,"SELECT ?->>'textBaseSequence'",value,"")?
+            text="${held[slot+1]}$text"
+            appended+=1
+            out=first(tx,"SELECT json_remove(json_set(?1,'$.values[$i].event.payload.text',?2),'$.values[$i].textBase','$.values[$i].textBaseSequence')",[out.clone(),text.clone()],"")?
+        }
+        held[slot]=id
+        held[slot+1]=text
+        held[slot+2]=scalar(tx,"SELECT ?->>'sequence'",value,"")?
+    }
+    out
+}
+
+test "text appends restore the exact plain stream across Unicode, edits, mixed events, pacing and resets" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let t = Tx { db: SQLite.open(":memory:") }
+        defer { let _ = SQLite.close(t.db) }
+        initialize(t.db)?
+        init_execution(t.db)?
+        pending_owner_fixture(t)?
+        run_sql(t,"DELETE FROM orchestration_events",[])?
+        let binding = r#"{"threadId":"tot-chat:s"}"#
+        let plain = new_conversation(http.ConnId { slot: 0,gen: 1 },"",binding,0)
+        let c = new_conversation(http.ConnId { slot: 1,gen: 1 },"",binding,0)
+        plain.input=masked_client(r#"{"_tag":"Request","id":"1","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s","afterSequence":0}}"#)
+        c.input=masked_client(r#"{"_tag":"Request","id":"1","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s","afterSequence":0,"acceptTextAppends":true}}"#)
+        assert conversation_frames(t,t,mut plain,"instance",1200,false)? && conversation_frames(t,t,mut c,"instance",1200,false)?
+        assert c.appends && !plain.appends
+        let held: Vec<str> = ["","","","","",""]
+        let appended = 0u64
+        let version = 0u64
+        // Growth splits a combining mark, an emoji sequence and a CRLF. Then an
+        // edit, a shorter text, a user row, a second reply, NUL and a final row.
+        let steps: Vec<(str,str,str)> = [
+            ("a","e","true"),("a","e\u{301} \"q\\u0041\" 👩","true"),("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r","true"),
+            ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整","true"),("user","hello","false"),
+            ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整🌍","true"),("a","edited","true"),("a","EDITED","true"),("a","edit","true"),
+            ("a","edit more <tot-facts>secret","true"),("a","edit more","false"),
+            ("b","second","true"),("b","second\u{0}x","true"),("b","second\u{0}xy","true"),("b","second\u{0}xyz","false")]
+        for (id,text,streaming) in steps {
+            for kind in ["message.updated","turn-item.updated"] {
+                if id=="user" && kind!="message.updated" { continue }
+                run_sql(t,r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
+                    event_type,occurred_at,actor_kind,payload_json,metadata_json,application_event_version)
+                    VALUES('g'||?1,'thread','tot-chat:s',?1,?2,'now','server',json_object('id',CASE ?2 WHEN 'message.updated' THEN ?3 ELSE 'item-'||?3 END,
+                        'messageId',?3,'nodeId','node','runId','run','role',CASE ?3 WHEN 'user' THEN 'user' ELSE 'assistant' END,
+                        'createdBy',CASE ?3 WHEN 'user' THEN 'user' ELSE 'agent' END,'type','assistant_message','text',?4,'streaming',json(?5),
+                        'status',CASE ?5 WHEN 'true' THEN 'running' ELSE 'completed' END),'{}',2)"#,
+                    ["$version",kind.clone(),id.clone(),text.clone(),streaming.clone()])?
+                version+=1
+            }
+            let tail = std.text.parse_i64(first(t,"SELECT max(sequence) FROM orchestration_events",[],"")?) ?? 0i64
+            assert conversation_replay(t,"tot-chat:s",mut plain,tail)? && conversation_replay(t,"tot-chat:s",mut c,tail)?
+            assert c.after==tail && c.awaiting
+            // An unacknowledged chunk holds the stream and its text base.
+            let sent = c.output.len()
+            conversation_refresh(t,t,mut c)?
+            assert c.output.len()==sent
+            assert restore_appends(t,socket_text(c.output),mut held,mut appended)?==socket_text(plain.output)
+            assert !socket_text(plain.output).contains("textBase") && !socket_text(c.output).contains("secret")
+            c.output.clear()
+            plain.output.clear()
+            c.input=masked_client(r#"{"_tag":"Ack","requestId":"1"}"#)
+            assert conversation_frames(t,t,mut c,"instance",1200,false)? && !c.awaiting
+        }
+        assert appended==12
+        // Catch-up is untouched, and nothing carries over from the old text.
+        let tail = c.after
+        c.after=0
+        plain.after=0
+        c.through=tail
+        plain.through=tail
+        assert conversation_replay(t,"tot-chat:s",mut plain,tail)? && conversation_replay(t,"tot-chat:s",mut c,tail)?
+        assert socket_text(c.output)==socket_text(plain.output) && socket_text(c.output).contains("synchronized")
+        // A snapshot and a new subscription each start from whole text.
+        c.sent_item=SentReply { id: "item-b", text: "stale" }
+        c.output.clear()
+        c.awaiting=false
+        c.after=-1
+        conversation_refresh(t,t,mut c)?
+        assert socket_text(c.output).contains("\"snapshot\"") && c.sent_item.text==""
+        c.sent_message=SentReply { id: "b", text: "stale" }
+        c.input=masked_client(r#"{"_tag":"Interrupt","requestId":"1"}"#)
+        assert conversation_frames(t,t,mut c,"instance",1200,false)?
+        c.input=masked_client(r#"{"_tag":"Request","id":"2","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s"}}"#)
+        assert conversation_frames(t,t,mut c,"instance",1200,false)?
+        assert c.subscription=="\"2\"" && c.sent_message.text=="" && !c.appends
+    }
+}
+
 test "native socket dispatch commits once and uses a durable receipt for retries" {
     provide { SQLite.Blood, std.sys.Host } {
         let db = SQLite.open(":memory:")
@@ -314,109 +417,6 @@ test "catch-up sends one copy of a growing reply and keeps every other event in 
         assert scalar(t,r#"SELECT count(*) FROM (SELECT payload_json->>'id' id,max(sequence) newest FROM orchestration_events
             WHERE sequence>1 GROUP BY event_type,1) log WHERE NOT EXISTS (SELECT 1 FROM json_each(?,'$.values')
                 WHERE value->>'sequence'=log.newest AND value->>'$.event.payload.id'=log.id)"#,replay,"")?=="0"
-    }
-}
-
-// Restores one chunk as the phone does. Each entity family keeps its own base.
-priv fn restore_appends(tx: Tx, chunk: str, mut held: Vec<str>, mut appended: u64) -> str needs { SQLite } fails { DbError } {
-    let out = chunk.clone()
-    let count = std.text.parse_i64(scalar(tx,"SELECT json_array_length(?,'$.values')",chunk,"")?) ?? 0i64
-    for i in 0i64..count {
-        let value = scalar(tx,"SELECT ?->'$.values[$i]'",chunk,"")?
-        let family = scalar(tx,"SELECT ?->>'$.event.type'",value,"")?
-        if scalar(tx,"SELECT ?->>'$.event.payload.role'",value,"")?!="assistant" { continue }
-        let slot = if family=="message.updated" { 0u64 } else { 3u64 }
-        let id = scalar(tx,"SELECT ?->>'$.event.payload.id'",value,"")?
-        let text = scalar(tx,"SELECT ?->>'$.event.payload.text'",value,"")?
-        let base = scalar(tx,"SELECT ?->>'textBase'",value,"")?
-        if base!="" {
-            assert held[slot]==id && base=="${held[slot+1].len()}" &&
-                held[slot+2]==scalar(tx,"SELECT ?->>'textBaseSequence'",value,"")?
-            text="${held[slot+1]}$text"
-            appended+=1
-            out=first(tx,"SELECT json_remove(json_set(?1,'$.values[$i].event.payload.text',?2),'$.values[$i].textBase','$.values[$i].textBaseSequence')",[out.clone(),text.clone()],"")?
-        }
-        held[slot]=id
-        held[slot+1]=text
-        held[slot+2]=scalar(tx,"SELECT ?->>'sequence'",value,"")?
-    }
-    out
-}
-
-test "text appends restore the exact plain stream across Unicode, edits, mixed events, pacing and resets" {
-    provide { SQLite.Blood, std.sys.Host } {
-        let t = Tx { db: SQLite.open(":memory:") }
-        defer { let _ = SQLite.close(t.db) }
-        initialize(t.db)?
-        init_execution(t.db)?
-        pending_owner_fixture(t)?
-        run_sql(t,"DELETE FROM orchestration_events",[])?
-        let binding = r#"{"threadId":"tot-chat:s"}"#
-        let plain = new_conversation(http.ConnId { slot: 0,gen: 1 },"",binding,0)
-        let c = new_conversation(http.ConnId { slot: 1,gen: 1 },"",binding,0)
-        plain.input=masked_client(r#"{"_tag":"Request","id":"1","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s","afterSequence":0}}"#)
-        c.input=masked_client(r#"{"_tag":"Request","id":"1","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s","afterSequence":0,"acceptTextAppends":true}}"#)
-        assert conversation_frames(t,t,mut plain,"instance",1200,false)? && conversation_frames(t,t,mut c,"instance",1200,false)?
-        assert c.appends && !plain.appends
-        let held: Vec<str> = ["","","","","",""]
-        let appended = 0u64
-        let version = 0u64
-        // Growth splits a combining mark, an emoji sequence and a CRLF. Then an
-        // edit, a shorter text, a user row, a second reply, NUL and a final row.
-        let steps: Vec<(str,str,str)> = [
-            ("a","e","true"),("a","e\u{301} \"q\\u0041\" 👩","true"),("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r","true"),
-            ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整","true"),("user","hello","false"),
-            ("a","e\u{301} \"q\\u0041\" 👩\u{200D}💻\r\n完整🌍","true"),("a","edited","true"),("a","EDITED","true"),("a","edit","true"),
-            ("a","edit more <tot-facts>secret","true"),("a","edit more","false"),
-            ("b","second","true"),("b","second\u{0}x","true"),("b","second\u{0}xy","true"),("b","second\u{0}xyz","false")]
-        for (id,text,streaming) in steps {
-            for kind in ["message.updated","turn-item.updated"] {
-                if id=="user" && kind!="message.updated" { continue }
-                run_sql(t,r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
-                    event_type,occurred_at,actor_kind,payload_json,metadata_json,application_event_version)
-                    VALUES('g'||?1,'thread','tot-chat:s',?1,?2,'now','server',json_object('id',CASE ?2 WHEN 'message.updated' THEN ?3 ELSE 'item-'||?3 END,
-                        'messageId',?3,'nodeId','node','runId','run','role',CASE ?3 WHEN 'user' THEN 'user' ELSE 'assistant' END,
-                        'createdBy',CASE ?3 WHEN 'user' THEN 'user' ELSE 'agent' END,'type','assistant_message','text',?4,'streaming',json(?5),
-                        'status',CASE ?5 WHEN 'true' THEN 'running' ELSE 'completed' END),'{}',2)"#,
-                    ["$version",kind.clone(),id.clone(),text.clone(),streaming.clone()])?
-                version+=1
-            }
-            let tail = std.text.parse_i64(first(t,"SELECT max(sequence) FROM orchestration_events",[],"")?) ?? 0i64
-            assert conversation_replay(t,"tot-chat:s",mut plain,tail)? && conversation_replay(t,"tot-chat:s",mut c,tail)?
-            assert c.after==tail && c.awaiting
-            // An unacknowledged chunk holds the stream and its text base.
-            let sent = c.output.len()
-            conversation_refresh(t,t,mut c)?
-            assert c.output.len()==sent
-            assert restore_appends(t,socket_text(c.output),mut held,mut appended)?==socket_text(plain.output)
-            assert !socket_text(plain.output).contains("textBase") && !socket_text(c.output).contains("secret")
-            c.output.clear()
-            plain.output.clear()
-            c.input=masked_client(r#"{"_tag":"Ack","requestId":"1"}"#)
-            assert conversation_frames(t,t,mut c,"instance",1200,false)? && !c.awaiting
-        }
-        assert appended==12
-        // Catch-up is untouched, and nothing carries over from the old text.
-        let tail = c.after
-        c.after=0
-        plain.after=0
-        c.through=tail
-        plain.through=tail
-        assert conversation_replay(t,"tot-chat:s",mut plain,tail)? && conversation_replay(t,"tot-chat:s",mut c,tail)?
-        assert socket_text(c.output)==socket_text(plain.output) && socket_text(c.output).contains("synchronized")
-        // A snapshot and a new subscription each start from whole text.
-        c.sent_item=SentReply { id: "item-b", text: "stale" }
-        c.output.clear()
-        c.awaiting=false
-        c.after=-1
-        conversation_refresh(t,t,mut c)?
-        assert socket_text(c.output).contains("\"snapshot\"") && c.sent_item.text==""
-        c.sent_message=SentReply { id: "b", text: "stale" }
-        c.input=masked_client(r#"{"_tag":"Interrupt","requestId":"1"}"#)
-        assert conversation_frames(t,t,mut c,"instance",1200,false)?
-        c.input=masked_client(r#"{"_tag":"Request","id":"2","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s"}}"#)
-        assert conversation_frames(t,t,mut c,"instance",1200,false)?
-        assert c.subscription=="\"2\"" && c.sent_message.text=="" && !c.appends
     }
 }
 
