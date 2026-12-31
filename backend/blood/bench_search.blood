@@ -8,7 +8,36 @@ priv struct SearchLine { path: str, line: u64, text: str }
 
 @derive(std.Json)
 priv struct SearchPage {
-    matches: Vec<SearchLine>, cursor: str, scanned: u64, total: u64, skipped: u64
+    matches: Vec<SearchLine>, cursor: str, scanned: u64, total: u64, skipped: u64,
+    // Windows consumed by this request, and the cursor of the last one.
+    windows: u64, position: str
+}
+
+const SEARCH_WINDOWS: u64 = 8
+const SEARCH_BUDGET: u64 = 500_000_000
+
+// Git groups names by folder. Check each run's folder once, then only the
+// file name. The result matches checking every full path with
+// bench_checked_path and keeping those it leaves unchanged.
+priv fn search_allowed(names: [str], denied: regex.Matcher) -> Vec<str> {
+    let paths: Vec<str> = []
+    let folder = ""
+    let allowed = true
+    for path in names {
+        if path=="" || !bench_relative(path) { continue }
+        let cut = std.text.rfind(path,"/") ?? path.len()
+        let nested = cut<path.len()
+        let parent = if nested { path[0..cut] } else { "" }
+        if parent!=folder {
+            folder = parent.clone()
+            allowed = bench_checked_path(folder,denied)==.Some(folder.clone())
+        }
+        if !allowed { continue }
+        let name = if nested { path[cut+1..path.len()] } else { path }
+        if name=="" || name=="." || name==".." || regex.is_match(denied,name) { continue }
+        paths.push(path.clone())
+    }
+    paths
 }
 
 priv fn search_paths(root: str, denied: regex.Matcher) -> Option<Vec<str>> needs { std.sys.Fs, WorkspaceFiles, std.sys.Process } {
@@ -17,9 +46,7 @@ priv fn search_paths(root: str, denied: regex.Matcher) -> Option<Vec<str>> needs
         // Ask Git only for names. Never use git grep or external text
         // converters to read data outside the pinned preview path.
         let .Some(names) = bench_run_limited(root,["ls-files","--cached","--others","--exclude-standard","--deduplicate","-z"],false,16*1024*1024) else { return .None }
-        for path in names.split("\0") {
-            if path!="" && bench_checked_path(path,denied)==.Some(path.clone()) { paths.push(path.clone()) }
-        }
+        paths = search_allowed(names.split("\0"),denied)
     } else {
         let dirs: Vec<str> = [""]
         let i = 0u64
@@ -52,7 +79,7 @@ priv fn search_expression(query: str, pattern: bool, sensitive: bool) -> str {
 }
 
 priv fn bench_search(req: http.Request, workspace: str) -> http.Response
-    needs { std.sys.Process, std.sys.Fs, WorkspaceFiles } fails { std.json.Bad } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, WorkspaceFiles } fails { std.json.Bad } {
     let selected = std.json.decode<std.json.Value>(workspace)?
     let root = attr(selected,"root")
     let query = query_arg(req,"q","")
@@ -83,12 +110,27 @@ priv fn bench_search(req: http.Request, workspace: str) -> http.Response
         pinned = parts[3].clone()
         if start>=paths.len() || skip>1048576 || (skip==0)!=(pinned=="") { return denied(400,"Invalid search position.") }
     }
-    let result = SearchPage { matches:[],cursor:"",scanned:start,total:paths.len(),skipped:0 }
+    // A client may accept several empty windows in one response, so a sparse
+    // search lists the checkout once. Window boundaries never move. The time
+    // budget keeps progress and abandoned requests close to one window.
+    let allowed = std.text.parse_u64(query_arg(req,"windows","1")) ?? 1u64
+    if allowed>SEARCH_WINDOWS { allowed = SEARCH_WINDOWS }
+    let result = SearchPage { matches:[],cursor:"",scanned:start,total:paths.len(),skipped:0,windows:1,position:cursor }
+    let deadline = std.sys.Clock.now()+SEARCH_BUDGET
+    let base = start
     let bytes = 0u64
     for i in start..paths.len() {
-        if i-start>=800 || bytes>=16*1024*1024 {
-            result.cursor = "$prefix:$i:0:"
-            break
+        if i-base>=800 || bytes>=16*1024*1024 {
+            let next = "$prefix:$i:0:"
+            if result.matches.len()!=0 || result.windows>=allowed || std.sys.Clock.now()>=deadline {
+                result.cursor = next
+                break
+            }
+            result.windows+=1
+            result.position = next
+            result.skipped = 0
+            base = i
+            bytes = 0
         }
         let path = paths[i]
         let file = "$root/$path"

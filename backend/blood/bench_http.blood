@@ -1,7 +1,7 @@
 namespace tot
 
 fn bench_http(host: Tx, tx: Tx, req: http.Request, instance: str) -> http.Response
-    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let route = req.route_id()
     if route==67 {
         if query_arg(req,"view","")=="readiness" {

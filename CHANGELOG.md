@@ -47,6 +47,7 @@
 - Respond to a running terminal from desktop or iPhone, including prompts and interrupts. Input follows the selected process and turns off while output is frozen.
 - Draft comments on either side of a pull request diff and post them together after checking the revision. A new push keeps your notes and blocks posting to outdated lines.
 - Search an entire checkout from Files with Ctrl+Shift+F, narrow by case, whole word or pattern, and jump directly to a matching line.
+- Searching file contents in large projects from desktop is much faster, especially when a match is deep in the project or missing. Update both the desktop app and its host for the full improvement.
 - Watched pull requests keep updating during long replies. Tot reports edited comments, new commits and interruptions in monitoring, then delivers the changes together when the conversation is free.
 - Ask Tot to list or configure MCP servers for the host or one project. Review changes before saving, supply secrets privately and choose which conversations can use a connection in Apps.
 - Open iOS simulators and Android emulators from a conversation. Watch and control the device on desktop, request screenshots and close a session without turning off the device.
