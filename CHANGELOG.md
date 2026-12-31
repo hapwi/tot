@@ -6,6 +6,7 @@
 - In Blood mode, a bead rolls over the top of the Tot chat button and a thin wet edge lingers around the sides after the sidebar drips dry.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - The project sidebar refreshes much faster in large workspaces after you stash a prompt, edit your custom style or refresh pull requests.
+- Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
 - iPhone Settings loads personas with much less data when your projects have many finished workers, so Personas opens sooner on slow connections.
