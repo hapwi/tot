@@ -7,10 +7,10 @@ const GRAVITY: f32 = 1390.0
 
 // The edge runs from (8,14) to (width-8,14), with 8pt rounded corners.
 // Clip the liquid to the outside after shading to keep its curved profile.
-fn outside(f: Frame, px: f32, py: f32) -> f32 {
+fn edge_distance(f: Frame, px: f32, py: f32) -> f32 {
     let side = std.f32.min(px,f.width.to_f32()/f.scale-px)
     let radius = std.f32.sqrt(sq(std.f32.max(0.0,16.0-side))+sq(std.f32.max(0.0,py-6.0)))
-    unit(0.5+(radius-8.0)*f.scale)
+    radius-8.0
 }
 
 // A shallow lens can spread a long way along the seam without growing
@@ -35,13 +35,24 @@ priv fn seam(f: Frame, mut depth: [f32], mut dirty: Dirty) {
     let t = f.time
     let fill = smooth(t/1.18)
     let spread = smooth((t-0.27)/1.6)
+    // Curl around the lower corners before spreading along the underside.
+    pool(f,mut depth,mut dirty,12.8,7.5,6.7*fill,8.1*fill,2.4*fill)
+    pool(f,mut depth,mut dirty,48.0,12.1,29.0*spread,3.0*spread,1.8*spread)
     let drain = smooth((t-1.15)/1.28) + 0.58*smooth((t-3.1)/2.8)
     let r = fill*(8.1-2.65*drain)
     pool(f,mut depth,mut dirty,25.0,11.9,7.0+9.1*fill,r+1.1,0.85*r)
     pool(f,mut depth,mut dirty,42.0,11.8,6.0+16.0*spread,1.9+spread*(5.3-1.45*drain),3.5*spread)
     let far = smooth((t-0.65)/2.16)
+    pool(f,mut depth,mut dirty,w-13.3,8.8,6.8*far,7.0*far,2.3*far)
+    pool(f,mut depth,mut dirty,w-44.0,12.0,25.0*far,2.8*far,1.6*far)
     let draw = smooth((t-CORNER_DRIP+0.9)/1.15)
     pool(f,mut depth,mut dirty,w-32.0,11.95,6.0+(14.0-3.0*draw)*far,(6.6-1.55*draw)*far,4.25*far)
+
+    // Once the stream drains, a small bead slowly gathers and recedes.
+    let rest = smooth((t-7.0)/6.0)
+    let swell = 0.5+0.5*std.f32.sin(t*0.43)
+    pool(f,mut depth,mut dirty,33.0,15.0,3.0*rest,(2.3+3.3*swell)*rest,2.5*rest)
+    pool(f,mut depth,mut dirty,w-24.0,15.1,2.3*rest,(2.8+std.f32.sin(t*0.32))*rest,2.0*rest)
 }
 
 // A tapered arc between two wet surfaces. Sample densely enough that the
@@ -83,7 +94,7 @@ priv fn path(f: Frame, y: f32) -> f32 {
 fn trail(f: Frame, mut depth: [f32], mut dirty: Dirty) {
     seam(f,mut depth,mut dirty)
     let t = f.time
-    let wet = smooth((t-0.32)/0.95)
+    let wet = smooth((t-0.32)/0.95)*(1.0-smooth((t-16.0)/7.8))
     if wet<=0.0 { return }
     let speed = 0.064*smooth((t-0.32)/1.17) + 0.766*smooth((t-0.9)/4.03)
         + 0.17*smooth((t-3.85)/(RELEASE-3.85))

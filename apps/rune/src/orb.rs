@@ -1215,6 +1215,14 @@ mod tests {
             });
             rt.frame(0.05);
             crate::tests::capture_surface(&mut rt, "dev-sidebar-paint", 1920, 1360);
+            rt.update(|s, _| {
+                s.orb.motion.clock += 28.;
+                s.orb.paint(OrbMood::Idle);
+            });
+            crate::tests::settle(&mut rt);
+            assert!(crate::tests::find(&rt, "dev-button-seep").is_some());
+            assert!(crate::tests::find(&rt, "dev-button-fall").is_none());
+            assert!(crate::tests::find(&rt, "dev-button-corner").is_none());
             crate::tests::press(&mut rt, "open-personas");
             crate::tests::settle(&mut rt);
             assert!(rt.state.show_personas);
@@ -1225,12 +1233,6 @@ mod tests {
             crate::tests::settle(&mut rt);
             assert!(!rt.state.show_personas && matches!(rt.state.page, crate::Page::Main));
             assert!(crate::tests::find(&rt, "dev-button-seep").is_some());
-            rt.update(|s, _| {
-                s.orb.motion.clock += 28.;
-                s.orb.paint(OrbMood::Idle);
-            });
-            crate::tests::settle(&mut rt);
-            assert!(crate::tests::find(&rt, "dev-button-seep").is_none());
             crate::tests::press(&mut rt, "blood-mode");
             assert!(!rt.state.orb.blood_mode());
         }
