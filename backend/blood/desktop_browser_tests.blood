@@ -9,7 +9,7 @@ test "Rune browser tickets are single use, origin scoped and superseded on regis
         initialize(db)?
         desktop_browser_init(host)?
         let endpoint = "http://127.0.0.1:4317"
-        let input = std.json.decode<std.json.Value>(r#"{"instanceId":"11111111-1111-4111-8111-111111111111","hosting":true,"engine":"rune-webkit"}"#)?
+        let input = std.json.decode<std.json.Value>(r#"{"instanceId":"11111111-1111-4111-8111-111111111111","hosting":true,"engine":"rune-chromium"}"#)?
         assert desktop_register(host,input,"other","token",endpoint,1)?==""
         let first_reg = desktop_register(host,input,"local","",endpoint,1)?
         let second = desktop_register(host,input,"local","",endpoint,2)?
@@ -41,7 +41,7 @@ test "Rune sign-in requires the current run, binding and confirmation from the s
         desktop_browser_init(host)?
         run_sql(host,"CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,run_id TEXT,status TEXT)",[])?
         run_sql(host,"INSERT INTO orchestration_v2_projection_runs VALUES('t','r','running')",[])?
-        run_sql(session_store(host)?,"INSERT INTO desktop_clients(id,engine,channel) VALUES('client','rune-webkit','one')",[])?
+        run_sql(session_store(host)?,"INSERT INTO desktop_clients(id,engine,channel) VALUES('client','rune-chromium','one')",[])?
         run_sql(session_store(host)?,"INSERT INTO desktop_tabs VALUES('client','t','tab','local','tot',5)",[])?
         let url = "https://example.invalid/login"
         assert desktop_signin_request(host,host,"client","t","other","tab",url,100)?==""
@@ -77,7 +77,7 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
         run_sql(host,"INSERT INTO orchestration_v2_projection_runs VALUES('t','r','running')",[])?
         save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
         save_setting(host,"work-client:w",first(session_store(host)?,"SELECT json_object('bootId',id,'clientId','window','environmentId','env','nativePreview',json('true'),'pendingBrowser',json_object('id','client','deviceId','local')) FROM window_boot",[],"")?)?
-        run_sql(session_store(host)?,"INSERT INTO desktop_clients(id,device,engine,channel) VALUES('client','local','rune-webkit','one')",[])?
+        run_sql(session_store(host)?,"INSERT INTO desktop_clients(id,device,engine,channel) VALUES('client','local','rune-chromium','one')",[])?
         let now = window_now(host)?
         run_sql(host,"INSERT INTO tot_windows(client,device,environment,token_hash,expires,data) VALUES('window','local','env','hash',?,json_object('bootId',?,'pendingBrowserId','client'))",["${now+30000}",first(session_store(host)?,"SELECT id FROM window_boot",[],"")?])?
         let plan = CodexStart { thread: "tot-chat:s", run: "r", message: "w", instance: "codex",

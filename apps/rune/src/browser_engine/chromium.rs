@@ -213,7 +213,7 @@ impl Engine {
         let dirs = rune::dirs::AppDirs::rooted(root, "tot.smoke");
         let (send, events) = mpsc::channel();
         let chromium = Self::new(None, Outbox { send, wake: Arc::new(|| {}) }, dirs).unwrap();
-        super::Engine { events, imp: None, chromium: Some(chromium) }
+        super::Engine { events, chromium: Some(chromium) }
     }
 
     #[cfg(test)]
@@ -797,10 +797,6 @@ impl Engine {
                 }
                 self.out.post(Event::Floated { id, active });
             }
-            #[cfg(target_os = "linux")]
-            Cmd::Password { .. } => self.out.post(Event::Notice(
-                "Saved password access requires the system browser.".into(),
-            )),
         }
     }
     fn with_tab(&self, id: u64, f: impl FnOnce(&mut BrowserHost, u64)) {
@@ -1859,7 +1855,7 @@ fn cef_managed_smoke() {
         document.title = 'Scaled input';
     "#, Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Scaled input");
-    crate::browser::scaled_page_input(super::Engine { events, imp: None, chromium: Some(e) }, id);
+    crate::browser::scaled_page_input(super::Engine { events, chromium: Some(e) }, id);
 }
 
 #[cfg(test)]

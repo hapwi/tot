@@ -66,6 +66,7 @@ pub(super) enum Incoming {
 
 impl Channel {
     pub fn start(host: Host, hosting: bool, wake: Option<rune::Waker>) -> Option<Self> {
+        if !crate::browser_engine::chromium_requested() { return None; }
         let (dispatch, incoming) = sync_channel(QUEUE_LIMIT);
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();

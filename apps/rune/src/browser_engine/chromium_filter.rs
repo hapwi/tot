@@ -5,7 +5,7 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 pub(super) fn prepare(root: &Path, sites: &[String]) -> Result<StartupExtensionSpec> {
-    let directory = root.join(super::filter::identifier(sites));
+    let directory = root.join(identifier(sites));
     fs::create_dir_all(root)?;
     let manifest=json!({
         "manifest_version":3,"name":"Tot Content Filter","version":"1.0",
@@ -46,4 +46,17 @@ pub(super) fn prepare(root: &Path, sites: &[String]) -> Result<StartupExtensionS
     })();
     let _ = fs::remove_dir_all(staging);
     result
+}
+
+const ID: &str = "tot-domain-filter-v1-20261122";
+
+fn identifier(sites: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    if sites.is_empty() { return ID.into() }
+    use std::fmt::Write;
+    let mut id = format!("{ID}-sites-v1-");
+    for byte in Sha256::digest(sites.join("\n").as_bytes()) {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
 }

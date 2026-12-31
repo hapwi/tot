@@ -143,7 +143,7 @@ impl Device {
 impl Browser {
     pub fn start_device_browser(&mut self, host: Host, hosting_here: bool, wake: Option<rune::Waker>) {
         if self.device.channel.is_none()
-            && matches!(capability(), Capability::Embedded | Capability::NativeWindow)
+            && matches!(capability(), Capability::Embedded)
             && !rune::is_headless()
         {
             self.device.channel = Channel::start(host, hosting_here, wake);
@@ -249,7 +249,6 @@ impl Browser {
                 return changed;
             }
             Some("open" | "release-control" | "close") => {}
-            // This WebKit transport never consumes CDP, injected JS, or Chromium pointer frames.
             _ => return false,
         }
         let Some(key) = Key::from_json(message) else { return false; };
@@ -445,7 +444,7 @@ impl Browser {
     }
     pub(super) fn parked_viewport_size(&self, width: u16, height: u16) -> [i32; 2] {
         // GTK's Wayland allocations take logical units. Wry's embedded bounds take pixels.
-        let scale = if capability() == Capability::NativeWindow { 1. } else { self.scale };
+        let scale = self.scale;
         [(f32::from(width) * scale).round() as i32, (f32::from(height) * scale).round() as i32]
     }
 
