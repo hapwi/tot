@@ -101,13 +101,13 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
                 [active.clone(),active_native.clone(),catalog.clone()],"")?==""
         // A failed turn left no settled native state. Return to the last good
         // one, or start fresh, and carry over what it missed.
-        let failed = direct && scalar(tx,r#"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued'
-            AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1"#,thread,"")? == "failed"
-        let bot_turn = (thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:")) &&
+        let latest = if direct { scalar(tx,r#"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued'
+            AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1"#,thread,"")? } else { "" }
+        let bot_turn = latest=="completed" && (thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:")) &&
             attr(cmd,"createdBy")=="user" && cmd.get_view("scheduledTaskId").is_none() &&
             !attr(cmd,"text").trim_start().starts_with("/") &&
             scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")?==""
-        let switching = stale_tools || failed || (direct || source != "") &&
+        let switching = stale_tools || latest=="failed" || (direct || source != "") &&
             (active == "" || active_inst != adapter.instance || active_native == "" || uncertain_handoff ||
               (source != "" && scalar(tx,"SELECT ?->>'fresh'",source,"")? == "yes"))
         let input = if switching || bot_turn { handoff_demand(tx,cmd,snapshot)? } else { HandoffInput {} }

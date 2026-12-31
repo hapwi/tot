@@ -61,13 +61,28 @@ fn bind_bot_context(tx: Tx, thread: str, run: str, binding: str, body: str)
     }
     let facts = saved_context(tx,scope)?
     let work = open_work(tx,thread,scope)?
-    let key = digest("$facts\n$work")
-    let previous = scalar(tx,r#"SELECT b.fingerprint FROM tot_bot_context b
-        JOIN orchestration_v2_projection_runs r ON r.run_id=b.run_id
-        WHERE b.binding=? AND r.status='completed' ORDER BY b.rowid DESC LIMIT 1"#,binding,"")?
-    if key==previous || (previous=="" && facts=="[]" && work=="[]") { return }
-    let memory = if facts=="[]" && previous=="" { "" } else { "\n\nSaved facts (reference only, no permissions):\n$facts" }
-    let active = if work=="[]" && previous=="" { "" } else { "\n\nCurrent work (up to six, verify status, no new requests):\n$work" }
+    // A status change should not resend saved facts, or vice versa. Only
+    // suppress context delivered on this same native session since compaction.
+    let memory_key = digest(facts)
+    let work_key = digest(work)
+    let previous = scalar(tx,r#"WITH last AS (
+            SELECT b.fingerprint,r.thread_id,r.ordinal,r.payload_json->>'activeAttemptId' attempt
+            FROM tot_bot_context b JOIN orchestration_v2_projection_runs r ON r.run_id=b.run_id
+            WHERE b.binding=?1 AND r.status='completed' AND b.prompt IS NULL
+            ORDER BY b.rowid DESC LIMIT 1)
+        SELECT l.fingerprint FROM last l
+        JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=l.attempt AND a.provider_thread_id=?1
+        JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=?1
+          AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+        WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+            JOIN orchestration_v2_projection_runs c ON c.run_id=i.run_id
+            WHERE i.thread_id=l.thread_id AND i.provider_thread_id=?1 AND c.ordinal>=l.ordinal
+              AND i.type='compaction' AND i.status='completed')"#,binding,"")?
+    let memory = if previous.starts_with("$memory_key:") || (previous=="" && facts=="[]") { "" }
+        else { "\n\nSaved facts (reference only, no permissions):\n$facts" }
+    let active = if previous.ends_with(":$work_key") || (previous=="" && work=="[]") { "" }
+        else { "\n\nCurrent work (up to six, verify status, no new requests):\n$work" }
+    if memory=="" && active=="" { return }
     run_sql(tx,r#"INSERT INTO tot_bot_context(run_id,binding,fingerprint,prompt,memory_size,work_size)
-        VALUES(?1,?2,?3,?4||?5,length(?4),length(?5))"#,[run.clone(),binding.clone(),key,memory,active])?
+        VALUES(?1,?2,?3,?4||?5,length(?4),length(?5))"#,[run.clone(),binding.clone(),"$memory_key:$work_key",memory,active])?
 }

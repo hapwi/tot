@@ -34,11 +34,17 @@ fn bot_context_case(mut h: HandoffHost)
     assert attr(matches.get("currentFacts")?.at(0)?,"value")=="Ochre ink"
     assert std.json.encode(matches).contains("Earlier Ochre choice") && !std.json.encode(matches).contains("outside this project")
     let _ = wh_call(h,"memory/fact",fact.replace("Ochre ink","Ochre paper"),200)?
+    let saved = wh_call(h,"memory/facts?view=current&scope=${h.project}&q=Ochre&page=0","",200)?.get("entries")?
+    assert saved.len()==1 && attr(saved.at(0)?,"value")=="Ochre paper"
     let updated = wh_tool(mut h,"Recall changes.","tot_project_context",r#"{"query":"Ochre"}"#,true)?
     assert attr(updated.get("currentFacts")?.at(0)?,"value")=="Ochre paper" && !std.json.encode(updated).contains("Ochre ink")
+    let correction = attr(wh_event(h,"turn",4)?,"text")
+    assert correction.contains("Ochre paper") && !correction.contains("Ochre ink")
     let _ = wh_call(h,"memory/forget","{\"key\":\"theme.accent\",\"projectId\":\"${h.project}\"}",200)?
     let forgotten = wh_tool(mut h,"Recall changes.","tot_project_context",r#"{"query":"Ochre"}"#,true)?
     assert forgotten.get("currentFacts")?.len()==0 && !std.json.encode(forgotten).contains("Ochre paper")
+    let reset = attr(wh_event(h,"turn",5)?,"text")
+    assert reset.contains("Saved facts") && !reset.contains("Ochre paper")
     let _ = wh_tool(mut h,"Reject a foreign scope.","tot_project_context",r#"{"query":"Ochre","projectId":"other"}"#,false)?
     assert !worker_tools().contains("tot_project_context") && !main_tools(h.tx)?.contains("tot_project_context")
 }
@@ -77,7 +83,7 @@ fn working_context_case(mut h: HandoffHost)
     let _ = wh_call(h,"message",r#"{"id":"while-working-0001","text":"How is it going?","clientBrowser":"none"}"#,0)?
     wh_idle(h)?
     let progress = attr(wh_event(h,"turn",3)?,"text")
-    assert !progress.contains("Cobalt house style")
+    assert !progress.contains("Cobalt house style") && !progress.contains("INDIGO replies")
     assert progress.contains(child.thread) && progress.contains("running") && progress.contains("Demo")
     assert !progress.contains("inspect only the assigned source") && !progress.contains("AMBER")
     let categories = std.json.encode(wh_call(h,"messages?view=context","",200)?.get("categories")?)
@@ -89,6 +95,7 @@ fn working_context_case(mut h: HandoffHost)
     let follow = wh_event(h,"turn",4)?
     assert attr(follow,"thread")==attr(turns[1],"thread")
     assert attr(follow,"text").contains(child.thread) && !attr(follow,"text").contains("INDIGO")
+    assert !attr(follow,"text").contains("AMBER accents")
     assert first(h.tx,"SELECT count(*) FROM tot_bot_context WHERE prompt IS NOT NULL",[],"")?=="0"
     std.sys.write_text("${h.root}/release","")?
     assert attr(wh_settled(h,child.thread,1)?.at(0)?,"status")=="completed"
@@ -101,7 +108,7 @@ test "an idle bot refreshes the native session without losing the chat or replay
     }
 }
 
-fn bot_refresh_case(h: HandoffHost)
+fn bot_refresh_case(mut h: HandoffHost)
     needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
     std.sys.write_text("${h.root}/report-window","")?
     let _ = wh_call(h,"preferences",r#"{"customInstructions":"Keep the teal style"}"#,200)?
@@ -120,6 +127,7 @@ fn bot_refresh_case(h: HandoffHost)
     assert before!="" && after!="" && before!=after
     assert prompt.contains("NEXT-MARKER") && prompt.contains("User message:\nTurn 9") && !prompt.contains("ARCHIVE-MARKER")
     assert prompt.contains("Keep the teal style") && prompt.contains("Prefer exact links")
+    assert !prompt.contains("provider-thread=") && !prompt.contains("turn-item:") && prompt.len()<1500
     let thread = first(h.tx,"SELECT thread_id FROM tot_chat_delivery LIMIT 1",[],"")?
     let binding = scalar(h.tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
     let reading = native_window(h.tx,thread,binding,after,HandoffInput {})?
@@ -139,7 +147,11 @@ fn bot_refresh_case(h: HandoffHost)
     assert labels.contains("Memory") && labels.contains("History") && labels.contains("System") && labels.contains("User instructions")
     assert !labels.contains("teal") && !labels.contains("exact links") && !labels.contains("MARKER")
     assert total==8000 && safe_token_count(report,"used")==.Some(total)
-    std.sys.Stdio.eprintln("Nine messages, one visible chat, two native sessions. Recent context transferred and old messages stayed in history.")
+    let results = wh_tool(mut h,"Find the older marker.","tot_recall",r#"{"query":"ARCHIVE-MARKER"}"#,true)?
+    assert std.json.encode(results.get("earlierMessages")?).contains("ARCHIVE-MARKER")
+    wh_idle(h)?
+    assert attr(wh_event(h,"turn",9)?,"thread")==after
+    std.sys.Stdio.eprintln("Nine messages, one visible chat, two native sessions. The next turn retrieved the older marker on demand.")
 }
 
 test "handoff budgets leave room for work and current input" {
