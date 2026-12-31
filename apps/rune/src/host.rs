@@ -3,6 +3,7 @@ mod history;
 pub(crate) mod chat_updates;
 pub(crate) mod work_window;
 pub(crate) mod stash;
+mod upload;
 pub use history::{HistoryCursor, HistoryPage, SendPhase};
 pub(crate) use history::HistoryError;
 use crate::transcript::{Attachment, Message, ThreadItem};
@@ -1498,7 +1499,7 @@ impl Host {
     }
     /// Uploads one local file's bytes to the host's draft attachment store (`/api/photos`, the
     /// web and iPhone composers' route) and returns its record. Nothing is sent yet.
-    pub fn upload_attachment(&self, path: &std::path::Path) -> Result<Attachment, String> {
+    pub fn upload_attachment(&self, path: &std::path::Path, cancelled: &std::sync::atomic::AtomicBool) -> Result<Attachment, String> {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1510,23 +1511,7 @@ impl Host {
             .len();
         check_attachment_size(&name, mime, size)?;
         let bytes = std::fs::read(path).map_err(|_| format!("Couldn’t read {name}."))?;
-        self.upload_attachment_bytes(&name, mime, bytes)
-    }
-    pub(crate) fn upload_attachment_bytes(&self, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Attachment, String> {
-        check_attachment_size(name, mime, bytes.len() as u64)?;
-        let record: Attachment = self.execute(
-            self.client
-                .post(self.origin.join("/api/photos").unwrap())
-                .timeout(Duration::from_secs(300))
-                .header("x-tot-request", "1")
-                .header("content-type", mime)
-                .header("x-tot-file-name", encode_uri_component(name))
-                .body(bytes),
-        )?;
-        if record.id.is_empty() {
-            return Err("The host did not confirm this attachment.".into());
-        }
-        Ok(record)
+        self.upload_until(&name, mime, bytes, cancelled)
     }
     /// Copies a sent attachment into a new draft upload without moving its bytes through this
     /// device. `None` means the host cannot copy it, so download and upload it instead.

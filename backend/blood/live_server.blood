@@ -402,7 +402,7 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
 
 fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u16, instance: str, release: str, hostname: str, leased: bool, control: LeaseInput, public_origin: str,
     jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool,
-    pool: std.sync.Mutex<ProviderSessions>)
+    pool: std.sync.Mutex<ProviderSessions>, uploads: std.sync.Shared<std.sync.Mutex<UploadStage>>)
     needs { http.App, SQLite, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, DbError } {
     let endpoint = "http://127.0.0.1:$port"
     let state = std.sync.Shared.new_mutex(Subscribers { pipes: Vec.new(), conversations: Vec.new(), clients: Vec.new(), revision: 1, intake: Vec.new() })
@@ -464,6 +464,8 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u1
                 if (wait ?? 101)>100 { wait=.Some(100) }
             }
             if (wait ?? 51)>50 && std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.pipes.len()>0 || !subs.intake.is_empty() }) { wait=.Some(50) }
+            // An abandoned upload must give its memory back on a quiet host.
+            if sweep_uploads(uploads,std.sys.Clock.now()) && (wait ?? 5001)>5000 { wait=.Some(5000) }
             reactor.wait_until(before,wait)?
             let now = dates.now()
             reactor.dispatch_stream_service_sockets(sockets,router,now)?

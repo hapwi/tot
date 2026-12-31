@@ -74,7 +74,8 @@ struct SlowConfig {
 // Open the worker's SQLite handle lazily on its first job so cold startup
 // never pays for five idle database connections and page caches up front.
 fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>,
-    changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>, cfg: SlowConfig)
+    changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>,
+    uploads: std.sync.Shared<std.sync.Mutex<UploadStage>>, cfg: SlowConfig)
     needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     let .Ok(first_job) = try jobs.recv() else { return }
     let db = SQLite.open_runtime()
@@ -97,7 +98,7 @@ fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<Sl
         }
     }
     let _ = SQLite.changes(db)
-    provide { Host(changes, inbox, db, cfg.usage_ready, cfg.port, cfg.executable.clone(), cfg.claude_executable.clone(), cfg.opencode_executable.clone(), cfg.grok_executable.clone(), cfg.pi_executable.clone(), cfg.antigravity_executable.clone(), cfg.instance.clone(), cfg.gateway_key.clone(), cfg.home.clone(), cfg.codex_home.clone(), cfg.release.clone(), cfg.hostname.clone(), cfg.public_origin.clone()) } {
+    provide { Host(changes, inbox, uploads, db, cfg.usage_ready, cfg.port, cfg.executable.clone(), cfg.claude_executable.clone(), cfg.opencode_executable.clone(), cfg.grok_executable.clone(), cfg.pi_executable.clone(), cfg.antigravity_executable.clone(), cfg.instance.clone(), cfg.gateway_key.clone(), cfg.home.clone(), cfg.codex_home.clone(), cfg.release.clone(), cfg.hostname.clone(), cfg.public_origin.clone()) } {
         handle_slow_job(move first_job,replies,db,cfg.instance,cfg.port,cfg.public_origin)
         serve_slow(jobs,replies,db,cfg.instance,cfg.port,cfg.public_origin)
     }

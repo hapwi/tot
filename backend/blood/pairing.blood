@@ -296,7 +296,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                         else if action == "proof" { "chat:write" } else { "read" })
                 },
                 383 | 52 | 54 | 55 | 160 | 363 => d.scopes.contains("approvals:answer"),
-                386 | 382 | 332 | 2 | 109 | 21 | 22 | 32 | 35 | 106 | 38 | 40 | 41 | 62 | 64 | 65 | 136 | 137 | 138 | 139 => d.scopes.contains("chat:write"),
+                386 | 382 | 332 | 2 | 109 | 21 | 22 | 32 | 35 | 106 | 38 | 492 | 40 | 41 | 62 | 64 | 65 | 136 | 137 | 138 | 139 => d.scopes.contains("chat:write"),
                 493 => d.scopes.contains("read") && d.scopes.contains("chat:write"),
                 28 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }

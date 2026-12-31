@@ -18,16 +18,26 @@ fn wav_bytes(bytes: [u8]) -> bool {
     bytes.len > 44 && std.enc.hex_str(bytes[0..4]) == "52494646" && std.enc.hex_str(bytes[8..12]) == "57415645"
 }
 
-// Every pending attachment passes the same checks, whether its bytes arrive
-// from the device or already belong to a sent message.
-priv fn save_upload(tx: Tx, owner: str, label: str, mime: str, bytes: [u8]) -> http.Response
+fn photo_owner(host: Tx, tx: Tx, device: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let session = chat_owner(host,tx)?
+    if session == "" { return "" }
+    first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2)",[session,device.clone()],"")?
+}
+
+fn upload_refused(mime: str, size: u64) -> Option<http.Response> {
+    if !upload_mime(mime) { return .Some(denied(415,"Invalid attachment type.")) }
+    if size == 0 || size > 52428800 || (mime.starts_with("image/") && size > 10485760) {
+        return .Some(denied(413,"Choose an image up to 10 MiB or a file up to 50 MiB."))
+    }
+    .None
+}
+
+// Every pending attachment passes the same checks, however its bytes arrive.
+fn save_upload(tx: Tx, owner: str, label: str, mime: str, bytes: [u8]) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let size = bytes.len
-    if !upload_mime(mime) { return denied(415,"Invalid attachment type.") }
+    if upload_refused(mime,size) is .Some(rejected) { return rejected }
     let image = mime.starts_with("image/")
-    if size == 0 || size > 52428800 || (image && size > 10485760) {
-        return denied(413,"Choose an image up to 10 MiB or a file up to 50 MiB.")
-    }
     if image && !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
     if mime == "audio/wav" && !wav_bytes(bytes) { return denied(415,"Invalid WAV recording.") }
     let name = std.text.replace(std.text.replace(label.trim(),"/","_"),"\\","_")
@@ -82,9 +92,8 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
         if next_row(archived)? { return resumable(req,"a",attachment_response(req,archived)?) }
     }
     transaction(execution,req.route_id()!=39,|mut tx: Tx| -> http.Response {
-        let session = chat_owner(host,tx)?
-        if session == "" { return denied(409,"Reconnect to the original Tot Chat session.") }
-        let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2)",[session,device.clone()],"")?
+        let owner = photo_owner(host,tx,device)?
+        if owner == "" { return denied(409,"Reconnect to the original Tot Chat session.") }
         if req.route_id() == 38 {
             let name = ""
             let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {

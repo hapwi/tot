@@ -1,0 +1,136 @@
+namespace tot
+
+priv fn part_post(origin: str, dir: str, query: str, bytes: [u8], mime: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    device_part(origin,dir,query,bytes,mime,"","")?
+}
+
+priv fn device_part(origin: str, dir: str, query: str, bytes: [u8], mime: str, instance: str, token: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.write("$dir/part",bytes.to_vec())?
+    let curl = std.sys.command("curl")
+    if token!="" {
+        for arg in ["-H","X-Tot-Instance: $instance","-H","Authorization: Bearer $token"] { std.sys.arg(mut curl,arg) }
+    }
+    for arg in ["-sS","--max-time","5","--noproxy","*","-H","Origin: $origin","-H","X-Tot-Request: 1","-H","Content-Type: $mime",
+        "-H","X-Tot-File-Name: long%20file.bin","--data-binary","@$dir/part","-w","|%{http_code}","$origin/api/photos/part?$query"] {
+        std.sys.arg(mut curl,arg)
+    }
+    std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+}
+
+test "an upload in parts resumes, stores once and refuses bad input" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-photo-parts", |dir: str| -> () {
+            let payload = std.bytes.Bytes.new()
+            for i in 0u64..3000 { payload.push_byte((i*7%251).to_u8()) }
+            let all = payload.view_of()
+            let bin = "application/octet-stream"
+            let key = "3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9e11"
+            let other = "3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9e12"
+            {
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                assert part_post(origin,dir,"id=$key&offset=0&total=3000",all[0..1000],bin)?.ends_with("|409")
+                let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+                assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+                let db = SQLite.open("$dir/tot.db")
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let at = "id=$key&total=3000&offset"
+                assert part_post(origin,dir,"$at=0",all[0..1000],bin)? == "{\"received\":1000}|200"
+                // A repeated, skipped or empty part changes nothing and says where to continue.
+                assert part_post(origin,dir,"$at=0",all[0..1000],bin)? == "{\"received\":1000}|200"
+                assert part_post(origin,dir,"$at=2000",all[2000..3000],bin)? == "{\"received\":1000}|200"
+                assert part_post(origin,dir,"$at=1000",[],bin)? == "{\"received\":1000}|200"
+                assert part_post(origin,dir,"$at=1000",all[0..2500],bin)?.ends_with("|400")
+                assert part_post(origin,dir,"id=$key&total=2999&offset=1000",all[1000..1100],bin)?.ends_with("|409")
+                assert scalar(tx,"SELECT count(*) FROM tot_photos WHERE 1 OR ?=''","","")? == "0"
+                assert part_post(origin,dir,"$at=1000",all[1000..2000],bin)? == "{\"received\":2000}|200"
+                let saved = part_post(origin,dir,"$at=2000",all[2000..3000],bin)?
+                assert saved.ends_with("|201") && saved.contains("long file.bin")
+                assert part_post(origin,dir,"$at=2000",all[2000..3000],bin)? == saved
+                assert scalar(tx,"SELECT count(*) FROM tot_photos WHERE length(data)=?+0 AND message_id IS NULL","3000","")? == "1"
+                let id = scalar(tx,"SELECT ?->>'id'",saved[0..saved.len()-4].clone(),"")?
+                assert id != "" && id != key
+                let fetch = std.sys.command("curl")
+                for arg in ["--max-time","5","--noproxy","*","-o","$dir/whole","$origin/api/photo?id=$id"] { std.sys.arg(mut fetch,arg) }
+                let _ = std.sys.run_bytes(fetch,10000)?
+                assert std.sys.Fs.read("$dir/whole")? == all.to_vec()
+
+                assert part_post(origin,dir,"id=$other&total=3000&offset=0",all[0..1000],"image/png")?.ends_with("|415")
+                assert part_post(origin,dir,"id=$other&total=10485761&offset=0",all[0..1000],"image/png")?.ends_with("|413")
+                assert part_post(origin,dir,"id=$other&total=52428801&offset=0",all[0..1000],bin)?.ends_with("|413")
+                assert part_post(origin,dir,"id=nope&total=3000&offset=0",all[0..1000],bin)?.ends_with("|400")
+                assert part_post(origin,dir,"id=$other&total=3000&offset=0",all[0..1000],bin)?.ends_with("|200")
+                assert part_post(origin,dir,"id=$other&discard=1",[],bin)?.ends_with("|200")
+                assert part_post(origin,dir,"id=$other&total=3000&offset=1000",[],bin)? == "{\"received\":0}|200"
+                // Unfinished files share a memory limit. Discarding one makes room.
+                assert part_post(origin,dir,"id=$other&total=52428800&offset=0",all,bin)?.ends_with("|200")
+                let second = "3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9e13"
+                let third = "3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9e14"
+                assert part_post(origin,dir,"id=$second&total=52428800&offset=0",all,bin)?.ends_with("|200")
+                assert part_post(origin,dir,"id=$third&total=3000&offset=0",all[0..1000],bin)?.ends_with("|429")
+                assert part_post(origin,dir,"id=$second&discard=1",[],bin)?.ends_with("|200")
+                assert part_post(origin,dir,"id=$third&total=3000&offset=0",all[0..1000],bin)?.ends_with("|200")
+                // Finished files never use up the places for new ones.
+                for n in 0u64..20 {
+                    assert part_post(origin,dir,"id=3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9f${n+10}&total=100&offset=0",all[0..100],bin)?.ends_with("|201")
+                }
+                // A failed save keeps the bytes and stores nothing.
+                let fourth = "3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9e15"
+                run_sql(tx,"CREATE TRIGGER reject_photo BEFORE INSERT ON tot_photos BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
+                assert part_post(origin,dir,"id=$fourth&total=1000&offset=0",all[0..1000],bin)?.ends_with("|503")
+                run_sql(tx,"DROP TRIGGER reject_photo",[])?
+                assert part_post(origin,dir,"id=$fourth&total=1000&offset=0",[],bin)?.ends_with("|201")
+                assert scalar(tx,"SELECT count(*) FROM tot_photos WHERE length(data)=?+0","1000","")? == "1"
+
+                // A paired device needs permission to write, and cannot see another device's upload.
+                let instance = stored_json(tx,"pairing:instanceId")?.as_str() ?? ""
+                let reader = secret()?
+                let writer = secret()?
+                let shared = "3f0c7a52-9b1e-4d53-8a5e-0c2f6b7d9e16"
+                let part = "id=$shared&total=3000&offset"
+                save_setting(tx,"pairing:devices",first(tx,r#"SELECT json_array(
+                    json_object('instanceId',?1,'deviceId','reader','endpoint',?2,'origin',?2,'label','test','deviceLabel','test','createdAt',1,'revokedAt',NULL,'expiresAt',NULL,
+                        'invitationId',NULL,'tokenHash',?3,'scopes',json_array('read')),
+                    json_object('instanceId',?1,'deviceId','writer','endpoint',?2,'origin',?2,'label','test','deviceLabel','test','createdAt',1,'revokedAt',NULL,'expiresAt',NULL,
+                        'invitationId',NULL,'tokenHash',?4,'scopes',json_array('read','chat:write')))"#,
+                    [instance.clone(),origin.clone(),digest(reader),digest(writer)],"")?)?
+                assert part_post(origin,dir,"$part=0",all[0..1000],bin)?.ends_with("|200")
+                assert device_part(origin,dir,"$part=1000",all[1000..3000],bin,instance,reader)?.ends_with("|403")
+                assert device_part(origin,dir,"$part=1000",all[1000..3000],bin,instance,writer)? == "{\"received\":0}|200"
+                assert device_part(origin,dir,"id=$shared&discard=1",[],bin,instance,writer)?.ends_with("|200")
+                assert part_post(origin,dir,"$part=1000",[],bin)? == "{\"received\":1000}|200"
+                assert device_part(origin,dir,"$part=0",all,bin,instance,writer)?.ends_with("|201")
+            }
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            assert part_post(origin,dir,"id=$other&total=52428800&offset=3000",all,bin)? == "{\"received\":0}|200"
+        })?
+    }
+}
+
+priv fn staged(stage: std.sync.Shared<std.sync.Mutex<UploadStage>>, owner: str, offset: u64, now: u64) -> str {
+    std.sync.Shared.with_mutex(stage,|mut held: UploadStage| -> str {
+        let reply = stage_part(mut held,"key",owner,offset,6,b"abc",now)
+        if reply is .Some(response) { parity_body(response) } else { "complete" }
+    })
+}
+
+test "staged uploads belong to one owner and expire" {
+    provide { std.mem.Arena } {
+        let stage = std.sync.Shared.new_mutex(UploadStage { entries: [] })
+        defer std.sync.Shared.release_mutex(move stage)
+        assert staged(stage,"a",0,1) == "{\"received\":3}"
+        assert staged(stage,"b",3,1) == "{\"received\":0}"
+        assert sweep_uploads(stage,STAGED_IDLE_NS)
+        assert !sweep_uploads(stage,STAGED_IDLE_NS+1)
+        assert staged(stage,"a",3,1) == "{\"received\":0}"
+        assert staged(stage,"a",0,1) == "{\"received\":3}" && staged(stage,"a",3,1) == "complete"
+    }
+}
