@@ -60,6 +60,7 @@
 - Open iOS simulators and Android emulators from a conversation. Watch and control the device on desktop, request screenshots and close a session without turning off the device.
 - Preview private charts and interactive HTML in chat. Check the layout at phone or desktop widths, see missing images and console errors, and expand a saved visual without publishing it.
 - Ask Tot to send files to a conversation or assignment. Interrupted transfers can be retried without posting twice.
+- Reopening saved prompts on desktop skips downloading unchanged prompts and their attachments.
 - Find the browser tabs a conversation can control. Tot can hover, drag, select options, use keyboard shortcuts and scroll individual panels. Chromium asks you to choose any files before it sends them.
 - Ask Tot to clone a repository, find branches and their checkout paths, or continue a shared assignment in a new worktree. Local edits stay in the original folder.
 - Start independent conversations in a project, keep separate drafts on desktop and iPhone, and find, rename or group threads. You can change the model without changing access.
