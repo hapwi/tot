@@ -120,6 +120,7 @@ function fixture(t: test.TestContext) {
       env: {
         ...process.env,
         PATH: `${join(root, "bin")}:${process.env.PATH}`,
+        TOT_RELEASES_TOKEN: "fixture-only", // The fake gh also exercises the Actions token guard.
         RELEASE_FIXTURE: statePath,
         TOT_RELEASE_ID: "42",
         GITHUB_RUN_ID: "123",
