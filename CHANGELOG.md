@@ -4,6 +4,7 @@
 
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - The project sidebar refreshes much faster in large workspaces after you stash a prompt, edit your custom style or refresh pull requests.
+- Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
 - Project chats show a centered “Message from Tot” marker without repeating your message. Tot can finish the current turn and report back when the project replies.

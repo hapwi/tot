@@ -7,8 +7,9 @@ pub struct ChangeCounts {
     pub chat: u64 = 0, pub projects: u64 = 0, pub activity: u64 = 0,
     pub pulls: u64 = 0, pub terminals: u64 = 0, pub updates: u64 = 0,
     pub revision: Option<u64> = .None, pub views: u64 = 0,
-    // Writes that could change the project sidebar.
-    pub sidebar: u64 = 0,
+    // Writes that could change the project sidebar. Pins are counted apart
+    // because they only mark and order its projects.
+    pub sidebar: u64 = 0, pub pins: u64 = 0,
     priv touched: bool = false, priv before: Option<Published> = .None,
     // The schema version when tracking began or after the last counted commit.
     priv schema: Option<u32> = .None,
@@ -82,7 +83,8 @@ priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
     // Window leases and updater heartbeats cannot change a worker or task.
     // Unknown tables must still invalidate derived reads.
     if t.name!="tot_windows" && t.name!="tot_update_ephemeral" { c.views+=1 }
-    if !outside_sidebar(t,row) { c.sidebar+=1 }
+    if t.name=="settings" && (changed_value(t,row,"key") ?? "").starts_with("project-pins:") { c.pins+=1 }
+    else if !outside_sidebar(t,row) { c.sidebar+=1 }
     match t.name {
         "messages" | "tot_chat_delivery" | "tot_chat_origin" | "tot_chat_steers" => c.chat+=1,
         "tot_review_projects" | "tot_review_pulls" => c.pulls+=1,

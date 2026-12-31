@@ -149,7 +149,7 @@ test "live changes observe other connections only after the shared database comm
 }
 
 // A request reads its snapshot before it looks up a derived view.
-priv fn sidebar_seen(tx: Tx) -> Option<ViewVersion> needs { SQLite } fails { DbError } {
+priv fn sidebar_seen(tx: Tx) -> Option<SidebarVersion> needs { SQLite } fails { DbError } {
     let _ = setting(tx,"ui-theme","")?
     sidebar_version(tx)
 }
@@ -214,6 +214,17 @@ test "sidebar version ignores only writes the sidebar never reads" {
                 run_sql(writer,"UPDATE settings SET key=? WHERE key=?",[to.clone(),from.clone()])?
                 assert sidebar_seen(tx)?!=before
             }
+            // A pin is counted apart. Any other relevant row in its commit still counts.
+            for (other_key,same) in [("",true),("ui-theme",true),("preferences",false)] {
+                let .Some(before)=sidebar_seen(tx)? else { assert false; return }
+                run_sql(writer,"BEGIN",[])?
+                save_setting(writer,"project-pins:env","pin-$other_key")?
+                if other_key!="" { save_setting(writer,other_key,"pin-$other_key")? }
+                run_sql(writer,"COMMIT",[])?
+                let .Some(after)=sidebar_seen(tx)? else { assert false; return }
+                assert after.pins!=before.pins && (after.rows==before.rows)==same
+            }
+            save_setting(writer,"project-pins:env","1")?
             quiet=sidebar_seen(tx)?
             run_sql(writer,"BEGIN",[])?
             save_setting(writer,"ui-theme","2")?
@@ -249,6 +260,16 @@ test "sidebar version ignores only writes the sidebar never reads" {
                 if !early { run_sql(writer,"DROP TABLE early",[])? }
                 run_sql(writer,"COMMIT",[])?
                 assert sidebar_seen(tx)?!=quiet
+            }
+            // An update of a whole table counts beside a pin or an ignored row.
+            for (key,role) in [("project-pins:env","user"),("ui-theme","system")] {
+                let .Some(before)=sidebar_seen(tx)? else { assert false; return }
+                run_sql(writer,"BEGIN",[])?
+                save_setting(writer,key,"all-$key")?
+                run_sql(writer,"UPDATE orchestration_v2_projection_messages SET role='$role'",[])?
+                run_sql(writer,"COMMIT",[])?
+                let .Some(after)=sidebar_seen(tx)? else { assert false; return }
+                assert after.rows!=before.rows
             }
             // An untracked writer leaves a gap, whatever it wrote.
             quiet=sidebar_seen(tx)?
