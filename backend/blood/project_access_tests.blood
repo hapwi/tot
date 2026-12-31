@@ -132,7 +132,7 @@ priv fn check_review_policy(host: Tx, tx: Tx, lead: CodexStart)
         'parentRunId',run_id,'dispatch','delegate_task','runtimeMode','approval-required')
         FROM tot_project_chat WHERE run_id=?"#,[lead.run.clone()],"")?
     run_sql(tx,"INSERT INTO tot_delegations VALUES('env',?,?,'job','hash','worker','child',?)",[lead.thread.clone(),lead.run.clone(),owner.clone()])?
-    run_sql(tx,"INSERT INTO tot_review_tasks VALUES('task','child','{}',0,'prompt')",[])?
+    run_sql(tx,r#"INSERT INTO tot_review_tasks VALUES('task','child','{"proof":"execution","criteria":["Check the file"]}',0,'prompt')"#,[])?
     run_sql(tx,"INSERT INTO tot_worker_results SELECT 'child',thread_id,epoch,NULL FROM tot_chat_origin",[])?
     run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex',
         'approval-required','default','worker','now','now',NULL,NULL,
@@ -162,12 +162,23 @@ priv fn check_review_policy(host: Tx, tx: Tx, lead: CodexStart)
     assert chat_access_mode(host)?==lead.mode
     assert review_wake_origin(host,tx,wake,"task")?!=""
     assert !review_wake_authorized(host,tx,wake)?
+    assert review_wake_inspection(host,tx,wake)?==""
     save_setting(host,"acting-for:env:worker:thread",owner)?
     save_run_owner(host,"env","worker","child",owner)?
     assert review_wake_authorized(host,tx,wake)?
     assert checked_codex_mode(host,tx.db,job,wake)?==wake.mode
+    assert review_wake_inspection(host,tx,wake)?==""
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
+        ('edit','worker','child',1,'file_change','completed','now','{"fileName":"a","diffStr":"checked"}'),
+        ('answer','worker','child',2,'assistant_message','completed','now','{"text":"untrusted worker claim"}')"#,[])?
+    let inspection = review_wake_inspection(host,tx,wake)?
+    assert scalar(tx,"SELECT ?->>'$.evidence[0].id'",inspection,"")?=="edit"
+    assert !inspection.contains("untrusted worker claim") && !inspection.contains("workerResult")
+    assert scalar(host,"SELECT value->>'leadRun' FROM settings WHERE key LIKE 'outcome-review:%' AND value->>'action'='inspect' AND value->>'leadRun'=? LIMIT 1",wake.run,"")?==wake.run
     run_sql(tx,"UPDATE tot_review_wakes SET source_run=parent_run",[])?
     assert !review_wake_authorized(host,tx,wake)?
+    assert review_wake_inspection(host,tx,wake)?==""
     run_sql(tx,"UPDATE tot_review_wakes SET source_run='child'",[])?
     let changed = wake.clone()
     changed.mode = if lead.mode=="full-access" { "approval-required" } else { "full-access" }
@@ -181,6 +192,7 @@ priv fn check_review_policy(host: Tx, tx: Tx, lead: CodexStart)
     }
     run_sql(tx,"UPDATE tot_project_grants SET epoch='wrong-session'",[])?
     assert review_wake_origin(host,tx,wake,"task")?==""
+    assert review_wake_inspection(host,tx,wake)?==""
     let revoked: Option<str> = try checked_codex_mode(host,tx.db,job,wake)
     assert revoked.is_none()
 }

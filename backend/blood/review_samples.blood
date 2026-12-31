@@ -31,24 +31,37 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
             AND json_type(payload_json,'$.exitCode') IN ('integer','real')))
         ORDER BY ordinal DESC,turn_item_id DESC"#,[thread.clone(),run.clone()])?
     defer { let _ = SQLite.finish(rows) }
-    let file = ""
+    // Keep the newest excerpt per file. Four files and eight commands fit
+    // the existing twelve-citation limit even for a multi-file change.
+    let files: Vec<str> = []
+    let paths = Set.new<str>()
     let commands: Vec<str> = []
     let seen = 0u64
-    while (file=="" || (commands.len()<8 && seen<128)) && next_row(rows)? {
+    let changes = 0u64
+    while ((files.len()<4 && changes<128) || (commands.len()<8 && seen<128)) && next_row(rows)? {
         let change = column(rows,1)?=="file_change"
-        if (change && file!="") || (!change && (commands.len()>=8 || seen>=128)) { continue }
-        if !change { seen += 1 }
+        if change {
+            if files.len()>=4 || changes>=128 { continue }
+            changes+=1
+        } else {
+            if commands.len()>=8 || seen>=128 { continue }
+            seen+=1
+        }
         let item = std.json.decode<std.json.Value>(column(rows,2)?)?
         let key = if change { "fileName" } else { "input" }
         let .Some(name) = (item.get(key) ?? std.json.Value.Null).as_str() else { continue }
+        if change {
+            if paths.contains(name) { continue }
+            let _ = paths.insert(name.clone())
+        }
         let text = if change { attr(item,"diffStr") } else { attr(item,"output") }
         if change && text=="" { text=attr(item,"newStr") }
         let check = !change && regex.is_match(checks,name)
         if !change && !check && (commands.len()>0 || column(rows,3)?!="1") { continue }
         if (!check && text.trim()=="") || regex.is_match(secrets,name) || regex.is_match(secrets,text) { continue }
         if change {
-            file=first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
-                [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?
+            files.push(first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
+                [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?)
         } else {
             let ok = column(rows,3)?=="1"
             commands.push(first(tx,r#"SELECT json_patch(json_object('command',?1,'exitCode',json(?2),'excerpt',?3,'ordinal',CAST(?5 AS INTEGER)),
@@ -56,10 +69,8 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
                 [reply_excerpt(name,120),column(rows,4)?,review_tail(text),if ok { column(rows,0)? } else { "" },column(rows,5)?],"")?)
         }
     }
-    let result: Vec<str> = Vec.new()
-    if file!="" { result.push(file) }
-    for command in commands { result.push(command.clone()) }
-    "[${std.text.join(result,",")}]"
+    for command in commands { files.push(command.clone()) }
+    "[${std.text.join(files,",")}]"
 }
 
 // Keep the readable final answer intact for old providers and callers. Only

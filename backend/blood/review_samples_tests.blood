@@ -25,14 +25,22 @@ test "review samples choose the latest safe completed evidence from one worker r
             ('final','t','r',12,'assistant_message','completed','now','{"fileName":"e","diffStr":"claim"}'),
             ('secret','t','r',13,'file_change','completed','now',json_object('fileName','e','diffStr',printf('%0600d',1)||' secret=private')),
             ('output','t','r',14,'command_execution','completed','now',json_object('input','test','exitCode',0,'output','token=private '||printf('%0400d',1)))"#,[])?
-        assert review_samples(tx,"t","r")?==r#"[{"id":"file","file":"b","excerpt":"new"},{"command":"bun test","exitCode":0,"excerpt":"passed","ordinal":3,"id":"test"}]"#
+        assert review_samples(tx,"t","r")?==r#"[{"id":"file","file":"b","excerpt":"new"},{"id":"early","file":"a","excerpt":"old"},{"command":"bun test","exitCode":0,"excerpt":"passed","ordinal":3,"id":"test"}]"#
         assert review_samples(tx,"t","missing")?=="[]"
         run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_object(
             'input',printf('%0130d',1),'exitCode',0,'output','start🩸'||printf('%0359d',1)) WHERE turn_item_id='test'"#,[])?
         run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_object(
             'fileName',printf('%0170d',1),'diffStr',printf('%0550d',1),'newStr','ignored') WHERE turn_item_id='file'"#,[])?
         assert scalar(tx,r#"SELECT 1 WHERE length(?1->>'$[0].file')=160 AND length(?1->>'$[0].excerpt')=540
-            AND length(?1->>'$[1].command')=120 AND ?1->>'$[1].excerpt'=printf('%0359d',1)"#,review_samples(tx,"t","r")?,"")?=="1"
+            AND length(?1->>'$[2].command')=120 AND ?1->>'$[2].excerpt'=printf('%0359d',1)"#,review_samples(tx,"t","r")?,"")?=="1"
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            SELECT 'more-'||value,'t','r',20+key,'file_change','completed','now',
+              json_object('fileName',substr(value,1,1),'diffStr',value)
+            FROM json_each('["f","g","h","a1","a2"]')"#,[])?
+        let page = review_samples(tx,"t","r")?
+        assert scalar(tx,"SELECT json_group_array(value->>'id') FROM json_each(?)",page,"")?==
+            r#"["more-a2","more-h","more-g","more-f","test"]"#
     }
 }
 

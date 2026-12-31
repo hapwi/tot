@@ -74,15 +74,21 @@ fn review_wake_origin(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
     record
 }
 
-fn review_wake_authorized(host: Tx, tx: Tx, plan: CodexStart) -> bool
+fn review_wake_target(host: Tx, tx: Tx, plan: CodexStart) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let task = scalar(tx,"SELECT task_id FROM tot_review_wakes WHERE run_id=?",plan.run,"")?
-    if task=="" { return false }
+    if task=="" { return "" }
     let wake = review_wake_origin(host,tx,plan,task)?
-    if wake=="" { return false }
+    if wake=="" { return "" }
     let origin = std.json.decode<std.json.Value>(wake)?
     let page = review_source(host,tx,plan.thread,attr(origin,"parent"),attr(origin,"message"),attr(origin,"binding"),plan.cwd,task)?
-    page!="" && scalar(tx,"SELECT ?->>'runId'",page,"")?==attr(origin,"source")
+    if page=="" || scalar(tx,"SELECT ?->>'runId'",page,"")?!=attr(origin,"source") { return "" }
+    page
+}
+
+fn review_wake_authorized(host: Tx, tx: Tx, plan: CodexStart) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    review_wake_target(host,tx,plan)?!=""
 }
 
 // Only a completed final answer may request an early review. User questions,
@@ -98,7 +104,8 @@ fn lead_question(tx: Tx, thread: str, source: str) -> bool needs { SQLite } fail
 priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let id = "review:${std.Uuid.v4()?.text()}"
-    // The lead gets the worker's answer as tool data only after a scoped inspect.
+    // Keep the durable message free of worker output. Only the authorized
+    // provider prompt can include a transient inspection of execution evidence.
     let raw = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?4,'messageId',?4,
           'attachments',json_array(),'createdBy','agent','creationSource','server',
           'dispatchMode',json_object('type','start_immediately'),

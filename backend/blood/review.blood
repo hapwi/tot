@@ -46,11 +46,62 @@ priv fn review_read(host: Tx, key: str, prior: str, tool: str, call: str, args: 
     save_setting(host,key,next)?
 }
 
-fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str) -> str
+priv fn review_key(tx: Tx, target: str, thread: str) -> str needs { SQLite } fails { DbError } {
+    let path = first(tx,"SELECT json_array(?1->>'environmentId',?2,?1->>'threadId',?1->>'taskId')",
+        [target.clone(),thread.clone()],"")?
+    "outcome-review:$path"
+}
+
+// The review wake has no active provider turn yet. Resolve the exact persisted
+// wake and its grant, then use the same inspection and receipt as a tool read.
+// A decision still needs a live turn, the current result and valid citations.
+fn review_wake_inspection(host: Tx, tx: Tx, plan: CodexStart) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let target = review_wake_target(host,tx,plan)?
+    if target=="" || scalar(tx,"SELECT ?->>'$.plan.proof'",target,"")?!="execution" { return "" }
+    let key = review_key(tx,target,plan.thread)?
+    review_inspect(host,tx,target,key,setting(host,key,"null")?,plan.run,true)?
+}
+
+fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str, preload: bool=false) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let row = std.json.decode<std.json.Value>(target)?
     let run = attr(row,"runId")
     let direct = scalar(tx,"SELECT ?->>'$.plan.proof'",target,"")?=="direct"
+    let samples = if direct { "[]" } else { review_samples(tx,attr(row,"threadId"),run)? }
+    let receipt = first(host,r#"SELECT CASE WHEN ?1->>'runId'=?2 AND
+        (?1->>'leadRun'=?3 OR ?1->>'action'!='inspect') THEN ?1 ELSE json_object(
+        'runId',?2,'action','inspect','leadRun',?3,'reads',json_array(),'directIds',json_array()) END"#,
+        [prior.clone(),run.clone(),lead.clone()],"")?
+    let evidence = first(host,r#"SELECT json_group_array(json(value)) FROM (
+        SELECT value FROM json_each(?1) WHERE json_type(value,'$.id')='text'
+        UNION ALL SELECT json_remove(value,'$.contentHash') FROM json_each(?2,'$.reads')
+        WHERE ?2->>'leadRun'=?3)"#,[samples.clone(),receipt.clone(),lead.clone()],"[]")?
+    let single = first(host,r#"SELECT 1 WHERE ?1->>'$.plan.proof'='execution' AND json_type(?1,'$.plan.context') IS NULL
+        AND json_array_length(?1,'$.plan.criteria')=1 AND json_array_length(?2)=1
+        AND json_array_length(?3)=1 AND ?3->>'$[0].id' IS NOT NULL"#,[target.clone(),evidence.clone(),samples.clone()],"")?=="1"
+    let inspecting = scalar(host,"SELECT ?->>'action'",receipt,"")?=="inspect"
+    let snapshot = ""
+    if preload {
+        // Never put the worker's answer, structured output or raw transcript in
+        // the lead's message. Fall back to explicit inspection for complex runs.
+        if !inspecting || direct || evidence=="[]" || evidence!=samples ||
+           scalar(tx,"SELECT payload_json->'$.output.value' FROM orchestration_v2_projection_runs WHERE run_id=?",attr(row,"runId"),"")?!="" {
+            return ""
+        }
+        snapshot = first(host,r#"SELECT json_set(json_remove(?1,'$.projectId','$.environmentId'),
+            '$.evidence',json(?2),'$.singleEvidence',json(?3),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 THEN 'true' ELSE 'false' END))"#,
+            [target.clone(),evidence.clone(),"$single"],"")?
+        if snapshot=="" || snapshot.len()>6000 || !review_safe(snapshot) { return "" }
+    }
+    if inspecting {
+        let fingerprint = digest(scalar(host,r#"SELECT json_group_array(json_remove(value,'$.id','$.ordinal'))
+            FROM json_each(?)"#,samples,"[]")?)
+        save_setting(host,key,first(host,r#"SELECT json_set(?1,'$.evidenceIds',json_group_array(value->>'id'),'$.singleEvidence',json(?3),'$.sampleHash',?4)
+            FROM json_each(?2)"#,[receipt.clone(),evidence.clone(),"$single",fingerprint],"")?)?
+        save_setting(host,"review-current:$lead",scalar(host,"SELECT ?->'taskId'",target,"")?)?
+    }
+    if preload { return snapshot }
     // A worker's final answer is a claim, never a citable evidence ID.
     let result = first(tx,r#"SELECT json_object('text',substr(body,1,2000),
         'truncated',json(CASE WHEN length(body)>2000 THEN 'true' ELSE 'false' END))
@@ -59,25 +110,6 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
             AND coalesce(payload_json->>'phase','final_answer')='final_answer'
           ORDER BY ordinal DESC LIMIT 1) WHERE body<>''"#,[attr(row,"threadId"),run.clone()],"null")?
     let report = worker_report(tx,result)?
-    let samples = if direct { "[]" } else { review_samples(tx,attr(row,"threadId"),run)? }
-    let receipt = first(host,r#"SELECT CASE WHEN ?1->>'runId'=?2 AND
-        (?1->>'leadRun'=?3 OR ?1->>'action'!='inspect') THEN ?1 ELSE json_object(
-        'runId',?2,'action','inspect','leadRun',?3,'reads',json_array(),'directIds',json_array()) END"#,
-        [prior.clone(),run,lead.clone()],"")?
-    let evidence = first(host,r#"SELECT json_group_array(json(value)) FROM (
-        SELECT value FROM json_each(?1) WHERE json_type(value,'$.id')='text'
-        UNION ALL SELECT json_remove(value,'$.contentHash') FROM json_each(?2,'$.reads')
-        WHERE ?2->>'leadRun'=?3)"#,[samples.clone(),receipt.clone(),lead.clone()],"[]")?
-    let single = first(host,r#"SELECT 1 WHERE ?1->>'$.plan.proof'='execution' AND json_type(?1,'$.plan.context') IS NULL
-        AND json_array_length(?1,'$.plan.criteria')=1 AND json_array_length(?2)=1
-        AND json_array_length(?3)=1 AND ?3->>'$[0].id' IS NOT NULL"#,[target.clone(),evidence.clone(),samples.clone()],"")?=="1"
-    if scalar(host,"SELECT ?->>'action'",receipt,"")?=="inspect" {
-        let fingerprint = digest(scalar(host,r#"SELECT json_group_array(json_remove(value,'$.id','$.ordinal'))
-            FROM json_each(?)"#,samples,"[]")?)
-        save_setting(host,key,first(host,r#"SELECT json_set(?1,'$.evidenceIds',json_group_array(value->>'id'),'$.singleEvidence',json(?3),'$.sampleHash',?4)
-            FROM json_each(?2)"#,[receipt.clone(),evidence.clone(),"$single",fingerprint],"")?)?
-        save_setting(host,"review-current:$lead",scalar(host,"SELECT ?->'taskId'",target,"")?)?
-    }
     first(host,r#"SELECT json_set(json_remove(?1,'$.projectId','$.environmentId'),
         '$.output',json((SELECT payload_json->'$.output.value' FROM orchestration_v2_projection_runs WHERE run_id=?1->>'runId')),
         '$.singleEvidence',json(?6),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 THEN 'true' ELSE 'false' END),'$.decision',?2->>'action','$.evidence',json(?3),'$.workerResult',json(?5),
@@ -183,9 +215,7 @@ fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) ->
         }
     }
     if target=="" { return "" }
-    let path = first(tx,"SELECT json_array(?1->>'environmentId',?2,?1->>'threadId',?1->>'taskId')",
-        [target.clone(),plan.thread.clone()],"")?
-    let key = "outcome-review:$path"
+    let key = review_key(tx,target,plan.thread)?
     let prior = setting(host,key,"null")?
     if tool=="tot_project_review" {
         if attr(args,"action")=="inspect" { return review_inspect(host,tx,target,key,prior,lead)? }
