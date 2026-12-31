@@ -37,6 +37,11 @@ test "revision start reuses the exact completed worker and rolls back failed lin
         run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
             payload_json=json_set(payload_json,'$.status','idle','$.nativeThreadRef',
                 json_object('driver','codex','strength','strong','nativeId','native'))"#,[])?
+        // Record the catalog a native start saves. Without this receipt the
+        // host correctly replaces the provider session before the revision.
+        run_sql(tx,r#"INSERT INTO tot_codex_toolsets(provider_thread_id,native_id,catalog)
+            SELECT provider_thread_id,'native',? FROM orchestration_v2_projection_runs WHERE run_id=?"#,
+            [codex_catalog(tx,"worker","codex")?,source.clone()])?
         run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status='completed',
             payload_json=json_set(payload_json,'$.nativeThreadId','native','$.status','completed')"#,[])?
         run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at='now',

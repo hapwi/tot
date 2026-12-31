@@ -68,6 +68,11 @@ fn bot_context_case(mut h: HandoffHost)
     assert custom.contains("Use the slate palette.") && !custom.contains(DEFAULT_PROJECT_INSTRUCTIONS)
     let _ = wh_tool(mut h,"Continue.","tot_project_context",r#"{"query":"palette"}"#,true)?
     assert !attr(wh_event(h,"turn",8)?,"text").contains("Use the slate palette.")
+    let index = wh_tool(mut h,"What documents are available?","tot_project_context","{}",true)?
+    assert scalar(h.host,r#"SELECT 1 WHERE json_array_length(?1,'$.documents')=1
+        AND ?1->>'$.documents[0].name'='Design notes' AND json_type(?1,'$.documents[0].text') IS NULL"#,
+        std.json.encode(index),"")?=="1"
+    assert attr(index.get("documents")?.at(0)?,"id")==id && !std.json.encode(index).contains("Ochre")
 }
 
 test "main and lead see scoped work while normal threads receive only their assignment" {

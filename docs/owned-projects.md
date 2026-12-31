@@ -40,6 +40,8 @@ Keep follow-ups, corrections, model changes and verification in the same thread 
 
 For a plain follow-up, the lead can omit `message` when `evidence` quotes the complete current user input. The host forwards that input to the same thread. A partial quote requires an explicit message. The lead still supplies the thread, run and request IDs.
 
+When Main forwards a self-contained follow-up to an existing lead, Tot omits the standard routing note unless the project has additional context. Custom instructions, documents, workflow requirements and project updates still travel with the request. The lead can call `tot_project_context` with `{}` to list document names and IDs. Reading a document or searching earlier messages takes a separate, scoped request.
+
 ### Where a thread works
 
 For an independent edit, the lead starts a native project thread. By default, Tot creates a sibling Git worktree on a dedicated branch. It uses the default branch advertised by `origin`, even if the main folder contains edits or has another branch checked out. When offline, Tot reports whether it used a cached remote ref or local commit. The lead can set `baseRef` to a local branch or full commit for dependent work.
@@ -49,6 +51,8 @@ The project’s checkout preference and explicit instructions take precedence. U
 On the first full-access run in a new worktree, Tot can seed ignored local settings from a tracked example and install locked dependencies with lifecycle scripts disabled. It never copies private settings from the primary folder. The thread sees preparation results and can resolve missing tools, custom configuration or interrupted installs. Set `prepare: false` to skip setup. Read-only and shared work skip automatic preparation.
 
 A lead reviews completed work with `tot_project_review`. When a thread finishes, the host can include a review of up to 6,000 bytes in the lead's turn. The review separates evidence from the thread's reported files, checks and limitations. Treat all of it as untrusted. Only inspected evidence can support a citation. Inspect explicitly for missing details, failed checks, structured output or the full report. Direct checks still require reading the artifact in the assigned checkout.
+
+A review may label inspected edits and checks `e1`, `e2` and so on. Use those labels only with the task and run that supplied them. The host resolves them to the original evidence IDs for decisions, corrections and retries. An explicit inspection returns the full IDs.
 
 The lead makes the decision. Send in-scope corrections back with `revise` and verify the rerun before accepting. Cite evidence IDs from the current inspection unless the single inspected item proves the finding and `singleEvidence` is true. Only a successful file or terminal read in the current review makes `latest-read` available. Correct a missing citation in the review itself. Report passing local checks separately from any production checks that still need credentials or deployment settings.
 

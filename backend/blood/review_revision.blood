@@ -30,8 +30,7 @@ fn correction_decision(tx: Tx, prior: str, args: std.json.Value, revision: i64, 
     if revision<2 { return decision }
     let progress = attr(args,"progress")
     if !review_line(progress) { return "" }
-    first(tx,r#"WITH cited AS (SELECT type,CASE WHEN value='latest-read' THEN ?1->>'$.directIds[#-1]' ELSE value END id
-        FROM json_each(?2,'$.evidenceIds'))
+    first(tx,r#"WITH cited AS (CITATIONS)
         SELECT json_set(?1,'$.progress',?3,'$.progressIds',json((SELECT json_group_array(id) FROM cited)))
         WHERE json_type(?2,'$.evidenceIds')='array' AND (SELECT count(*) FROM cited) BETWEEN 1 AND 12
           AND NOT EXISTS(SELECT 1 FROM cited WHERE type!='text' OR id IS NULL OR id NOT IN
@@ -39,7 +38,8 @@ fn correction_decision(tx: Tx, prior: str, args: std.json.Value, revision: i64, 
           AND (?4='execution' OR EXISTS(SELECT 1 FROM cited WHERE id IN (SELECT value FROM json_each(?1,'$.directIds'))))
           AND NOT EXISTS(SELECT 1 FROM tot_review_revisions v WHERE v.task_id=?5 AND
             (v.decision->>'snapshot'=?1->>'snapshot' OR lower(trim(v.decision->>'progress'))=lower(trim(?3)) OR EXISTS(
-              SELECT 1 FROM json_each(v.decision,'$.progressIds') WHERE value IN (SELECT id FROM cited))))"#,
+              SELECT 1 FROM json_each(v.decision,'$.progressIds') WHERE value IN (SELECT id FROM cited))))"#
+            .replace("CITATIONS",REVIEW_CITATIONS.replace("RECEIPT","?1").replace("ARGS","?2")),
         [decision,std.json.encode(args),progress,proof.clone(),task],"")?
 }
 
@@ -106,13 +106,13 @@ fn revision_retry(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> s
         WHERE v.task_id=?1 AND v.source_run=?2 AND v.decision->>'reason'=?3 AND v.decision->>'action'='revise'
           AND (v.revision<3 OR (v.decision->>'progress'=?9->>'progress'
               AND json_type(?9,'$.evidenceIds')='array'
-              AND v.decision->'progressIds'=(SELECT json_group_array(CASE WHEN value='latest-read'
-                THEN v.decision->>'$.directIds[#-1]' ELSE value END) FROM json_each(?9,'$.evidenceIds'))))
+              AND v.decision->'progressIds'=(SELECT json_group_array(id) FROM (CITATIONS))))
           AND v.decision->>'leadRun'=?4 AND d.parent_run=?8 AND d.parent_thread=?5
           AND d.environment_id=?6 AND l.environment_id=?6 AND l.thread_id=t.thread_id AND l.command_id=?7
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND l.accepted_json->>'taskId'=?1
           AND l.accepted_json->>'runId'=v.run_id AND l.accepted_json->>'threadId'=d.thread_id
-          AND c.binding=json_set(d.binding,'$.runId',v.run_id,'$.dispatch',?7,'$.boundAt',c.binding->>'boundAt')"#,
+          AND c.binding=json_set(d.binding,'$.runId',v.run_id,'$.dispatch',?7,'$.boundAt',c.binding->>'boundAt')"#
+            .replace("CITATIONS",REVIEW_CITATIONS.replace("RECEIPT","v.decision").replace("ARGS","?9")),
         [task.clone(),source.clone(),attr(args,"reason"),plan.run.clone(),plan.thread.clone(),env.clone(),
             revision_command(tx,env,task,source)?,parent,std.json.encode(args)])?
     defer { let _ = SQLite.finish(rows) }

@@ -242,6 +242,12 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
         }
     }
     let result = accept_tool(db,plan,started,params,.None)?
+    // The host retains the exact delivery for recovery. A handoff only
+    // needs to tell Main which lead received it and how it was delivered.
+    if tool=="tot_project_handoff" && result.starts_with("{") {
+        return scalar(Tx { db },r#"SELECT CASE WHEN ?1->>'status'='accepted' AND ?1->>'threadId' GLOB 'tot-project-bot:*'
+            THEN json_remove(?1,'$.environmentId','$.projectId','$.runId','$.messageId') ELSE ?1 END"#,result,"")?
+    }
     if (tool!="tot_thread_start" && tool!="thread_launch") || result == "" || result.starts_with("{") { return result }
     // Git may take time. Recheck the live turn and host registration after
     // checkout creation without holding a database lock across the process.

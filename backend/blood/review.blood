@@ -103,6 +103,14 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
             CASE WHEN ?4->>'files' IS NOT NULL THEN json_object('workerClaims',json_remove(?4,'$.text','$.truncated')) ELSE '{}' END)"#,
             [target.clone(),evidence.clone(),"$single",report.clone()],"")?
         if snapshot=="" || snapshot.len()>6000 || !review_safe(snapshot) { return "" }
+        // Only shorten provider IDs after validating the original snapshot.
+        // Bind references to this inspection for exact validation and replay.
+        if scalar(host,r#"SELECT 1 FROM json_each(?) WHERE value->>'id' NOT GLOB 'turn-item:provider:*' LIMIT 1"#,evidence,"")?=="" {
+            receipt = first(host,r#"SELECT json_set(?1,'$.refs',json_group_object('e'||(key+1),value->>'id'))
+                FROM json_each(?2)"#,[receipt.clone(),evidence.clone()],"")?
+            snapshot = scalar(host,r#"SELECT json_set(?1,'$.evidence',json_group_array(json_set(value,'$.id','e'||(key+1)) ORDER BY key))
+                FROM json_each(?1,'$.evidence')"#,snapshot,"")?
+        }
     }
     if inspecting {
         let fingerprint = digest(scalar(host,r#"SELECT json_group_array(json_remove(value,'$.id','$.ordinal'))
@@ -127,6 +135,13 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
 fn review_line(text: str) -> bool {
     text.trim()!="" && units(text)<=400 && review_safe(text)
 }
+
+// Accept, revise and retry must resolve citations identically. Substitute
+// only static SQL expressions. Keep the original type for validation.
+const REVIEW_CITATIONS: str = r#"SELECT c.type,CASE WHEN c.value='latest-read'
+    THEN RECEIPT->>'$.directIds[#-1]' ELSE coalesce(r.value,c.value) END id
+    FROM json_each(ARGS,'$.evidenceIds') c LEFT JOIN json_each(RECEIPT,'$.refs') r
+      ON c.type='text' AND r.key=c.value ORDER BY c.key"#
 
 fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: std.json.Value) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
@@ -166,8 +181,7 @@ fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: s
             if units(finding)>400 { return "Shorten each finding to 400 characters or fewer and retry with the same inspection." }
             if !review_line(finding) { return "" }
         }
-        next=first(host,r#"WITH cited AS (SELECT type,CASE WHEN value='latest-read'
-            THEN ?1->>'$.directIds[#-1]' ELSE value END id FROM json_each(?3,'$.evidenceIds'))
+        next=first(host,r#"WITH cited AS (CITATIONS)
             SELECT json_set(?1,'$.action','accept','$.findings',?3->'findings','$.evidenceIds',
                 json((SELECT json_group_array(id) FROM cited)))
             WHERE json_array_length(?3,'$.findings')=json_array_length(?2,'$.plan.criteria')
@@ -175,7 +189,8 @@ fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: s
               AND NOT EXISTS(SELECT 1 FROM cited WHERE type!='text' OR id IS NULL OR id NOT IN (
                 SELECT value FROM json_each(?1,'$.evidenceIds') UNION SELECT value FROM json_each(?1,'$.directIds')))
               AND (?2->>'$.plan.proof'='execution' OR EXISTS(SELECT 1 FROM cited
-                WHERE id IN (SELECT value FROM json_each(?1,'$.directIds'))))"#,
+                WHERE id IN (SELECT value FROM json_each(?1,'$.directIds'))))"#
+                .replace("CITATIONS",REVIEW_CITATIONS.replace("RECEIPT","?1").replace("ARGS","?3")),
             [prior.clone(),target.clone(),raw],"")?
     }
     if next=="" || (scalar(host,"SELECT ?->>'action'",prior,"")?!="inspect" && next!=prior) { return "" }
