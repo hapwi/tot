@@ -28,6 +28,22 @@ priv fn pool(f: Frame, mut depth: [f32], mut dirty: Dirty, x: f32, y: f32, rx: f
     }
 }
 
+// The top edge sits four points down in its own strip. A low ridge
+// spills over the face, then draws back into a small hanging bead.
+fn overhang(f: Frame, mut depth: [f32], mut dirty: Dirty) {
+    let t = f.time
+    let fill = smooth(t/1.65)
+    let pull = smooth((t-1.2)/2.4)
+    let rest = smooth((t-3.6)/2.3)
+    let reach = 6.6*sq(pull)-rest*(4.0+0.85*std.f32.sin(t*0.49))
+    let x = 31.0+0.55*pull
+    pool(f,mut depth,mut dirty,38.0,4.1,27.0*fill,1.25*fill,1.15*fill)
+    pool(f,mut depth,mut dirty,30.0,4.1,11.0*fill,(2.6-0.65*pull)*fill,2.0*fill)
+    pool(f,mut depth,mut dirty,51.0,4.4,5.2*fill,1.65*fill,1.25*fill)
+    pool(f,mut depth,mut dirty,x,4.7+0.5*reach,1.8*fill,1.8*fill+0.5*reach,1.6*fill)
+    bead(f,mut depth,mut dirty,x,4.7+reach,(2.55-0.52*rest)*fill,1.0+0.25*pull)
+}
+
 // Seep from separate, uneven pockets behind the button. The reservoir
 // feeds the main drop and contracts as the weight pulls away.
 priv fn seam(f: Frame, mut depth: [f32], mut dirty: Dirty) {

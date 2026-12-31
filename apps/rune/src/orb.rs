@@ -1221,6 +1221,7 @@ mod tests {
             });
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "dev-button-seep").is_some());
+            assert!(crate::tests::find(&rt, "dev-button-overhang").is_some());
             assert!(crate::tests::find(&rt, "dev-button-fall").is_none());
             assert!(crate::tests::find(&rt, "dev-button-corner").is_none());
             crate::tests::press(&mut rt, "open-personas");

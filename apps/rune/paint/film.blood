@@ -187,7 +187,7 @@ priv fn shade(f: Frame, depth: [f32], dirty: Dirty, mut rgba: [u8]) {
             let alpha = unit(0.5+d*h_scale*inv_len)
             let dry = 0.0f32
             let light_y = py
-            if !orb {
+            if !orb && f.layer!=4 {
                 if near_button {
                     // The contact shadow follows the same rounded edge as the clip.
                     let distance = edge_distance(f,(x.to_f32()+0.5)*inv_scale,py)
@@ -219,13 +219,14 @@ pub fn render(f: Frame, mut depth: [f32], mut rgba: [u8]) -> u32 {
     let h = f.height.to_u64()
     if w<1 || h<1 || w>8192 || h>8192 || f.scale<=0.0 ||
         depth.len()!=(w+2)*(h+2) || rgba.len()!=4*w*h { return 0 }
-    if f.layer>1 && f.time>=23.8 { return 3 }
+    if (f.layer==2 || f.layer==3) && f.time>=23.8 { return 3 }
     if (f.layer==2 && f.time<FIRST_DRIP) || (f.layer==3 && f.time<CORNER_DRIP) { return 2 }
     for value in mut rgba { value = 0 }
     for value in mut depth { value = -1024.0 }
     let dirty = Dirty.empty(w,h)
     if f.layer==0 { marble(f,mut depth,mut dirty) }
     else if f.layer==1 { trail(f,mut depth,mut dirty) }
+    else if f.layer==4 { overhang(f,mut depth,mut dirty) }
     else { falling(f,mut depth,mut dirty) }
     shade(f,depth,dirty,mut rgba)
     1

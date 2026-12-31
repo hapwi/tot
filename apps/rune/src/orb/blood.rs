@@ -112,6 +112,7 @@ impl Strip {
 pub(super) struct BloodOrb {
     depth: Vec<f32>,
     seam: Strip,
+    overhang: Strip,
     fall: Strip,
     corner: Strip,
     since: Cell<Option<f64>>,
@@ -146,6 +147,9 @@ impl BloodOrb {
                 let corner = self.corner.paint(frame.corner(), &mut self.depth);
                 self.settled.set(!falling && !corner);
             }
+            if let Some(strip) = frame.overhang() {
+                self.overhang.paint(strip, &mut self.depth);
+            }
             self.seam.paint(frame.seam(self.settled.get()), &mut self.depth);
         }
         orb.render(&mut self.depth, mark) == 1
@@ -156,6 +160,7 @@ impl BloodOrb {
             self.layout.set(None);
             self.settled.set(false);
             self.seam.clear();
+            self.overhang.clear();
             self.fall.clear();
             self.corner.clear();
         }
@@ -169,6 +174,16 @@ impl Frame {
             self.height = (22. * self.scale).ceil() as u32;
         }
         self
+    }
+
+    fn overhang(self) -> Option<Self> {
+        // Leave the orb, label and trailing controls clear on narrow rails.
+        (self.width as f32 >= 208. * self.scale).then(|| Self {
+            layer: 4,
+            width: (80. * self.scale).round() as u32,
+            height: (16. * self.scale).ceil() as u32,
+            ..self
+        })
     }
 
     fn fall(self) -> Self {
@@ -242,15 +257,17 @@ impl OrbController {
         if blood.since.get().is_none() {
             blood.since.set(Some(self.motion.clock));
         }
-        if blood.settled.get() {
-            return Some(vec![blood.seam.view("dev-button-seep", left, top, frame.seam(true))]);
+        let settled = blood.settled.get();
+        let mut layers = vec![blood.seam.view("dev-button-seep", left, top, frame.seam(settled))];
+        if let Some(strip) = frame.overhang() {
+            layers.push(blood.overhang.view("dev-button-overhang", x + width - 80., y - 4., strip));
         }
-        let corner = frame.corner();
-        let right = left + (frame.width - corner.width) as f32 / scale;
-        Some(vec![
-            blood.seam.view("dev-button-seep", left, top, frame),
-            blood.fall.view("dev-button-fall", left, top, frame.fall()),
-            blood.corner.view("dev-button-corner", right, top, corner),
-        ])
+        if !settled {
+            let corner = frame.corner();
+            let right = left + (frame.width - corner.width) as f32 / scale;
+            layers.push(blood.fall.view("dev-button-fall", left, top, frame.fall()));
+            layers.push(blood.corner.view("dev-button-corner", right, top, corner));
+        }
+        Some(layers)
     }
 }
