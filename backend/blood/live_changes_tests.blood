@@ -112,6 +112,74 @@ test "live host routes committed worker changes to their topics and recovers fro
     }
 }
 
+// The title the sidebar serves for one worker, read as a request would.
+priv fn sidebar_title(tx: Tx, changes: std.sync.Shared<std.sync.Mutex<HostChanges>>) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let _ = setting(tx,"ui-theme","")?
+    let row = sidebar_snapshot(tx,tx,"env",changes)?
+    scalar(tx,"SELECT ?->>'$.projectBots[0].workers[0].title'",row.inventory,"")?
+}
+
+test "sidebar rebuilds after a whole table update beside an ignored write" {
+    let changes=std.sync.Shared.new_mutex(HostChanges { recent: [] })
+    defer std.sync.Shared.release_mutex(move changes)
+    provide { std.sys.Host, SQLite.Blood, SQLite.Live(changes), std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live-scan", |dir: str| -> () {
+            let file="$dir/tot.db"
+            let other=SQLite.open(file)
+            assert other!=0
+            defer { let _=SQLite.close(other) }
+            init_execution(other)?
+            initialize(other)?
+            let external=Tx { db: other }
+            save_setting(external,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","title":"P","workspaceRoot":"/p"}]}"#)?
+            run_sql(external,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','P','/p','[]','now','now')",[])?
+            run_sql(external,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+                runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+                VALUES('w','p','start','codex','approval-required','default','now','now',
+                json_object('lineage',json_object('parentThreadId',?,'relationshipToParent','project-thread')),'codex')"#,[bot_id(external,"env","p")?])?
+            run_sql(external,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
+                status,requested_at,payload_json) VALUES('r','w',1,'codex','codex','running','now','{}')"#,[])?
+            let reader=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            let worker=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            assert reader!=0 && worker!=0
+            defer { let _=SQLite.close(worker); let _=SQLite.close(reader) }
+            assert bsqlite.watch_changes(reader).is_some() && bsqlite.watch_changes(worker).is_some()
+            let tx=Tx { db: reader }
+            let writer=Tx { db: worker }
+            assert sidebar_title(tx,changes)?=="start"
+            // Bound, literal and scripted updates take different routes.
+            for (title,route) in [("bound",0u8),("literal",1u8),("script",2u8)] {
+                run_sql(writer,"BEGIN",[])?
+                save_setting(writer,"ui-theme",title)?
+                match route {
+                    0 => run_sql(writer,"UPDATE orchestration_v2_projection_threads SET title=?",[title.clone()])?,
+                    1 => run_sql(writer,"UPDATE orchestration_v2_projection_threads SET title='$title'",[])?,
+                    _ => check_db(SQLite.exec(writer.db,"UPDATE orchestration_v2_projection_threads SET title='$title'"))?,
+                }
+                run_sql(writer,"COMMIT",[])?
+                assert sidebar_title(tx,changes)?==title
+            }
+            // A rolled back update keeps the cached version and title.
+            let quiet=sidebar_seen(tx)?
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"ui-theme","kept")?
+            run_sql(writer,"SAVEPOINT edit",[])?
+            run_sql(writer,"UPDATE orchestration_v2_projection_threads SET title='lost'",[])?
+            run_sql(writer,"ROLLBACK TO edit",[])?
+            run_sql(writer,"RELEASE edit",[])?
+            run_sql(writer,"COMMIT",[])?
+            assert sidebar_seen(tx)?==quiet && sidebar_title(tx,changes)?=="script"
+            // An untracked writer still leaves a gap.
+            run_sql(external,"BEGIN",[])?
+            save_setting(external,"ui-theme","external")?
+            run_sql(external,"UPDATE orchestration_v2_projection_threads SET title='external'",[])?
+            run_sql(external,"COMMIT",[])?
+            assert sidebar_title(tx,changes)?=="external"
+        })?
+    }
+}
+
 test "live changes observe other connections only after the shared database commits" {
     provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-live", |dir: str| -> () {
@@ -144,6 +212,120 @@ test "live changes observe other connections only after the shared database comm
             let deleted = live_changes(tx)?
             assert deleted.activity != edited.activity
             assert live_changes(tx)?.activity == deleted.activity
+        })?
+    }
+}
+
+// A request reads its snapshot before it looks up a derived view.
+priv fn sidebar_seen(tx: Tx) -> Option<ViewVersion> needs { SQLite } fails { DbError } {
+    let _ = setting(tx,"ui-theme","")?
+    sidebar_version(tx)
+}
+
+priv fn views_seen(tx: Tx) -> Option<ViewVersion> needs { SQLite } fails { DbError } {
+    let _ = setting(tx,"ui-theme","")?
+    view_version(tx)
+}
+
+test "sidebar version ignores only writes the sidebar never reads" {
+    let changes=std.sync.Shared.new_mutex(HostChanges { recent: [] })
+    defer std.sync.Shared.release_mutex(move changes)
+    provide { std.sys.Host, SQLite.Blood, SQLite.Live(changes), std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live-sidebar", |dir: str| -> () {
+            let file="$dir/tot.db"
+            let other=SQLite.open(file)
+            assert other!=0
+            defer { let _=SQLite.close(other) }
+            init_execution(other)?
+            initialize(other)?
+            let external=Tx { db: other }
+            init_reviews(other)?
+            run_sql(external,"CREATE TABLE future(value TEXT)",[])?
+            let reader=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            let worker=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            assert reader!=0 && worker!=0
+            defer { let _=SQLite.close(worker); let _=SQLite.close(reader) }
+            assert bsqlite.watch_changes(reader).is_some() && bsqlite.watch_changes(worker).is_some()
+            let tx=Tx { db: reader }
+            let writer=Tx { db: worker }
+            let quiet=sidebar_seen(tx)?
+            assert quiet.is_some()
+            for key in ["prompt-stash","ui-theme","review-decisions","pull-request-cards","pull-events:[]"] {
+                let before=views_seen(tx)?
+                save_setting(writer,key,"1")?
+                assert sidebar_seen(tx)?==quiet && views_seen(tx)?!=before
+                run_sql(writer,"DELETE FROM settings WHERE key=?",[key.clone()])?
+                assert sidebar_seen(tx)?==quiet
+            }
+            run_sql(writer,"INSERT INTO tot_review_projects VALUES('p','',1)",[])?
+            run_sql(writer,"INSERT INTO tot_stash_files VALUES('a','b','env','{}',x'00',1,0)",[])?
+            assert sidebar_seen(tx)?==quiet
+            // Similar names, unknown settings and new tables stay relevant.
+            for key in ["prompt-stash:x","pull-events","ui-themes","review-decisions:x","unknown","preferences","discovery","connection",
+                "project-pins:env","project-message-recency:env","persona-read:env:t","dismissed-worker:env:t","act-as-thread:b",
+                "message-source:m","chat-current-session","chat-t3-runtime"] {
+                let before=sidebar_seen(tx)?
+                save_setting(writer,key,"1")?
+                assert sidebar_seen(tx)?!=before
+            }
+            for query in ["INSERT INTO future VALUES('new')","INSERT INTO messages VALUES('m','p','assistant','hi',NULL,'now')",
+                "INSERT INTO tot_environment VALUES(1,'env')",
+                "INSERT INTO orchestration_v2_projection_messages VALUES('m','worker','r','n','assistant',0,'now','now','{}')",
+                "UPDATE settings SET key='project-pins:other' WHERE key='project-pins:env'"] {
+                let before=sidebar_seen(tx)?
+                run_sql(writer,query,[])?
+                assert sidebar_seen(tx)?!=before
+            }
+            // Moving a row between an ignored and a relevant key counts either way.
+            for (from,to) in [("project-pins:other","ui-theme"),("ui-theme","project-pins:env")] {
+                let before=sidebar_seen(tx)?
+                run_sql(writer,"UPDATE settings SET key=? WHERE key=?",[to.clone(),from.clone()])?
+                assert sidebar_seen(tx)?!=before
+            }
+            quiet=sidebar_seen(tx)?
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"ui-theme","2")?
+            run_sql(writer,"SAVEPOINT edit",[])?
+            save_setting(writer,"project-pins:env","2")?
+            run_sql(writer,"ROLLBACK TO edit",[])?
+            run_sql(writer,"RELEASE edit",[])?
+            assert sidebar_seen(tx)?==quiet
+            run_sql(writer,"COMMIT",[])?
+            assert sidebar_seen(tx)?==quiet && setting(tx,"ui-theme","")?=="2" && setting(tx,"project-pins:env","")?=="1"
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"project-pins:env","3")?
+            run_sql(writer,"ROLLBACK",[])?
+            assert sidebar_seen(tx)?==quiet
+            // One relevant row in a mixed commit is enough. A pinned reader
+            // keeps the version of the snapshot it can see.
+            run_sql(tx,"BEGIN",[])?
+            assert setting(tx,"project-pins:env","")?=="1" && sidebar_seen(tx)?==quiet
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"ui-theme","3")?
+            save_setting(writer,"project-pins:env","3")?
+            save_setting(writer,"prompt-stash","3")?
+            run_sql(writer,"COMMIT",[])?
+            assert sidebar_seen(tx)?==quiet && setting(tx,"project-pins:env","")?=="1"
+            run_sql(tx,"COMMIT",[])?
+            assert sidebar_seen(tx)?!=quiet && setting(tx,"project-pins:env","")?=="3"
+            // Schema changes count before or after an ignored row.
+            for early in [true,false] {
+                quiet=sidebar_seen(tx)?
+                run_sql(writer,"BEGIN",[])?
+                if early { run_sql(writer,"CREATE TABLE early(value TEXT)",[])? }
+                save_setting(writer,"ui-theme",if early { "4" } else { "5" })?
+                if !early { run_sql(writer,"DROP TABLE early",[])? }
+                run_sql(writer,"COMMIT",[])?
+                assert sidebar_seen(tx)?!=quiet
+            }
+            // An untracked writer leaves a gap, whatever it wrote.
+            quiet=sidebar_seen(tx)?
+            save_setting(external,"ui-theme","6")?
+            assert sidebar_seen(tx)?!=quiet
+            quiet=sidebar_seen(tx)?
+            save_setting(external,"project-pins:env","4")?
+            save_setting(writer,"ui-theme","7")?
+            assert sidebar_seen(tx)?!=quiet && setting(tx,"project-pins:env","")?=="4"
         })?
     }
 }

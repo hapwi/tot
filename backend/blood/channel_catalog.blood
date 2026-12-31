@@ -107,7 +107,7 @@ struct Sidebar {
 
 priv fn sidebar_snapshot(host: Tx, tx: Tx, env: str, state: std.sync.Shared<std.sync.Mutex<HostChanges>>)
     -> Sidebar needs { SQLite } fails { DbError, std.json.Bad } {
-    let version=view_version(tx)
+    let version=sidebar_version(tx)
     if version.is_some() {
         let saved=std.sync.Shared.with_mutex(state,|mut shared: HostChanges| -> Option<Sidebar> {
             if shared.sidebar is .Some(row) && row.version==version && row.env==env { return .Some(row.clone()) }
