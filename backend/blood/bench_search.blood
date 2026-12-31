@@ -14,7 +14,7 @@ priv struct SearchPage {
 }
 
 const SEARCH_WINDOWS: u64 = 8
-const SEARCH_BUDGET: u64 = 500_000_000
+const SEARCH_BUDGET: u64 = 250_000_000
 
 // Git groups names by folder. Check each run's folder once, then only the
 // file name. The result matches checking every full path with
