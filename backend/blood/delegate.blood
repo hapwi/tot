@@ -59,7 +59,8 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
             let mode = scalar(tx,r#"SELECT t.runtime_mode FROM tot_delegations d
                 JOIN orchestration_v2_projection_threads t USING(thread_id) WHERE d.thread_id=?"#,thread,"")?
             if mode=="" || thread.starts_with("tot-") { return "" }
-            return digest("$exposure\n${worker_tools()}\n$mode\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS${codex_grants(tx,thread,instance)?}")
+            let reader = inspection_reader_enabled(tx,mode)?
+            return digest("$exposure\n${worker_tools()}\n$mode\n$reader\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS${codex_grants(tx,thread,instance)?}")
         }
     tools.push(codex_grants(tx,thread,instance)?)
     if thread.starts_with("tot-project-bot:") { tools.push(FORGE_TOOLS) }

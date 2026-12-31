@@ -22,7 +22,7 @@ Main starts with project discovery, handoff and recall. Project leads can start 
 
 Codex uses deferred namespaces for optional Tot actions and connected apps, including small grants. Very large app catalogs use paged app search and call tools. Claude, Pi, Grok, OpenCode and Antigravity expose `tot_tool_search` and `tot_tool_call` alongside their role's routing tools. Search by keyword or use an empty query to browse. Each page has at most eight results and fits within 8,000 bytes. Use `nextOffset` to continue. If one schema exceeds the limit even with a shortened description, the result flags it with `schemaOmitted`.
 
-A lead’s inspection thread can discover `tot_thread_files` when the parent conversation permits edits. The tool lists directories and reads text only in the assigned checkout. The host rechecks the current project grant, thread, working directory and protected path filters. Shell approvals and review evidence still follow their existing rules.
+An inspection thread starts with `tot_thread_files` when the parent conversation permits edits. The tool lists directories and reads text only in the assigned checkout. The host rechecks the current project grant, thread, working directory and protected path filters. Shell approvals and review evidence still follow their existing rules.
 
 Connections still require a grant for the environment, conversation and provider instance. Project overrides apply at lookup and execution. Optional calls resolve the grant again before dispatch. A lead's grant does not transfer to its managed threads.
 

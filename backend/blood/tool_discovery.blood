@@ -7,7 +7,8 @@ fn direct_tool_names(thread: str) -> str {
         return r#"["tot_thread_start","tot_worker_control","tot_project_review","tot_project_context"]"#
     }
     if thread.starts_with("tot-persona:") { return r#"["tot_routine","tot_attach_file","tot_skills","tot_request_secret"]"# }
-    r#"["tot_submit_output"]"#
+    // The workspace only supplies a reader to authorized inspection threads.
+    r#"["tot_submit_output","tot_thread_files"]"#
 }
 
 // MCP clients snapshot tools/list. Keep search and call stable while resolving

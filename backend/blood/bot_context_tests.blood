@@ -101,7 +101,8 @@ fn working_context_case(mut h: HandoffHost)
         let bytes = starts[i].get("directBytes")?.as_i64() ?? -1
         std.sys.Stdio.eprintln("${roles[i]} direct tools $eager, schema bytes $bytes")
         assert bytes>0 && bytes<=budgets[i]
-        assert eager.len()==wh_json(direct_tool_names(roles[i]))?.len()
+        if i==2 { assert eager==wh_json(r#"["tot_submit_output"]"#)? }
+        else { assert eager.len()==wh_json(direct_tool_names(roles[i]))?.len() }
         assert std.json.encode(starts[i].get("tools")?).contains("tot_skills")
     }
     let main = attr(turns[0],"text")
