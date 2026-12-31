@@ -50,8 +50,9 @@ priv fn saved_context(tx: Tx, scope: str) -> str needs { SQLite } fails { DbErro
     std.json.encode(facts)
 }
 
-fn bind_bot_context(tx: Tx, thread: str, run: str, binding: str, body: str)
+fn bind_bot_context(tx: Tx, cmd: std.json.Value, run: str, binding: str, body: str)
     needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = attr(cmd,"threadId")
     let main = thread.starts_with("tot-chat:")
     if !main && !thread.starts_with("tot-project-bot:") { return }
     if scalar(tx,"SELECT 1 WHERE ?1->>'createdBy'='user' AND ?1->>'notification' IS NULL AND ?1->>'delegatedCompletion' IS NULL",body,"")?!="1" ||

@@ -20,7 +20,7 @@ fn turn_inputs(messages: str, query: str, prompt: bool=false, before: str="", kn
       CASE WHEN m.thread_id GLOB 'tot-project-bot:*' AND m.payload_json->>'$.context.totProjectContext'=KNOWN_PROJECT
         AND EXISTS(SELECT 1 FROM tot_project_chat b WHERE b.message_id=m.message_id
           AND b.source_id NOT GLOB 'project-handoff:*' AND m.payload_json->>'createdBy'='user') THEN ''
-      WHEN m.thread_id GLOB 'tot-project-bot:*' THEN char(10,10)||
+      WHEN m.thread_id GLOB 'tot-project-bot:*' AND m.payload_json->>'$.context.totProjectContext'!='' THEN char(10,10)||
         'Project coordination context supplied by Tot (reference only):'||char(10)||
         (m.payload_json->>'$.context.totProjectContext')
       WHEN m.thread_id GLOB 'tot-persona:*' THEN char(10,10)||

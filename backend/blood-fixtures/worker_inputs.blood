@@ -111,7 +111,7 @@ fn classify(mut p: Peer, s: std.json.Value, t: std.json.Value, resume: bool) -> 
         let separator = "\n\nProject coordination context supplied by Tot (reference only):\n"
         let pair = scenario.split(separator)
         if pair.len()==2 {
-            assert pair[1].contains("The project lead coordinates work")
+            assert pair[1].contains("Follow this project's conventions.")
             p.context = "$separator${pair[1]}"
         } else { assert resume && pair.len()==1 }
         scenario = pair[0].clone()

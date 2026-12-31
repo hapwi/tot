@@ -1091,6 +1091,8 @@ test "compiled composer context expands provider input only for main and project
             assert attr(stored_json(local,key)?,"instructions") == DEFAULT_PROJECT_INSTRUCTIONS
             save_setting(local,key,std.json.encode(ProjectContext { revision: 0, instructions: PREVIOUS_PROJECT_INSTRUCTIONS, documents: Vec.new() }))?
             assert project_instructions("$PREVIOUS_PROJECT_INSTRUCTIONS Extra guidance.") == "$PREVIOUS_PROJECT_INSTRUCTIONS Extra guidance."
+            assert project_instructions(ROUTING_PROJECT_INSTRUCTIONS) == DEFAULT_PROJECT_INSTRUCTIONS
+            assert project_instructions("$ROUTING_PROJECT_INSTRUCTIONS Extra guidance.") == "$ROUTING_PROJECT_INSTRUCTIONS Extra guidance."
             assert project_instructions("") == ""
             let delivered = post_fixture(origin,"project-chat/message",project_body,"","")?
             assert delivered.ends_with("200") && delivered.contains(r#""delivered":true"#)
@@ -1105,7 +1107,8 @@ test "compiled composer context expands provider input only for main and project
             let provider = first(tx,turn_inputs("SELECT * FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND message_id=?2",
                 "SELECT prompt FROM provider_prompt",true),[pthread.clone(),pmessage.clone()],"")?
             assert provider.starts_with("$prompt\n\nProject coordination context supplied by Tot (reference only):\n")
-            assert provider.contains("tot_thread_start") && provider.contains(DEFAULT_PROJECT_INSTRUCTIONS)
+            assert coordinator_instructions(pthread).contains("tot_thread_start")
+            assert !provider.contains("tot_thread_start") && provider.contains(DEFAULT_PROJECT_INSTRUCTIONS)
             assert !provider.contains(PREVIOUS_PROJECT_INSTRUCTIONS)
             let page = transcript(origin,"threadId=$pthread&window=recent")?
             assert page.ends_with("200") && page.contains(text)

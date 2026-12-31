@@ -47,6 +47,12 @@ fn bot_context_case(mut h: HandoffHost)
     assert reset.contains("Saved facts") && !reset.contains("Ochre paper")
     let _ = wh_tool(mut h,"Reject a foreign scope.","tot_project_context",r#"{"query":"Ochre","projectId":"other"}"#,false)?
     assert !worker_tools().contains("tot_project_context") && !main_tools(h.tx)?.contains("tot_project_context")
+    let _ = wh_call(h,"projects/context","{\"projectId\":\"${h.project}\",\"change\":{\"kind\":\"instructions\",\"revision\":1,\"text\":\"Use the slate palette.\"}}",200)?
+    let _ = wh_tool(mut h,"Use the updated instructions.","tot_project_context",r#"{"query":"palette"}"#,true)?
+    let custom = attr(wh_event(h,"turn",7)?,"text")
+    assert custom.contains("Use the slate palette.") && !custom.contains(DEFAULT_PROJECT_INSTRUCTIONS)
+    let _ = wh_tool(mut h,"Continue.","tot_project_context",r#"{"query":"palette"}"#,true)?
+    assert !attr(wh_event(h,"turn",8)?,"text").contains("Use the slate palette.")
 }
 
 test "main and lead see scoped work while normal threads receive only their assignment" {
@@ -75,6 +81,7 @@ fn working_context_case(mut h: HandoffHost)
     let lead = attr(turns[1],"text")
     let task = attr(turns[2],"text")
     assert main.contains("Cobalt house style") && !lead.contains("Cobalt") && !task.contains("Cobalt")
+    assert main.contains("Registered projects")
     assert main.contains("INDIGO replies") && !main.contains("AMBER accents")
     assert lead.contains("AMBER accents") && !lead.contains("INDIGO replies")
     assert task.contains("inspect only the assigned source") && !task.contains("Start the worker.")
@@ -84,6 +91,7 @@ fn working_context_case(mut h: HandoffHost)
     wh_idle(h)?
     let progress = attr(wh_event(h,"turn",3)?,"text")
     assert !progress.contains("Cobalt house style") && !progress.contains("INDIGO replies")
+    assert !progress.contains("Registered projects") && progress.contains("while-working-0001")
     assert progress.contains(child.thread) && progress.contains("running") && progress.contains("Demo")
     assert !progress.contains("inspect only the assigned source") && !progress.contains("AMBER")
     let categories = std.json.encode(wh_call(h,"messages?view=context","",200)?.get("categories")?)
@@ -151,19 +159,45 @@ fn bot_refresh_case(mut h: HandoffHost)
     assert std.json.encode(results.get("earlierMessages")?).contains("ARCHIVE-MARKER")
     wh_idle(h)?
     assert attr(wh_event(h,"turn",9)?,"thread")==after
+    // The provider may compact after reporting usage. An older reading
+    // from this same native session must not trigger another renewal.
+    run_sql(h.tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,provider_thread_id,ordinal,type,status,updated_at,payload_json)
+        SELECT 'fixture-compaction',?1,run_id,?2,
+            (SELECT max(ordinal)+1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1),
+            'compaction','completed','2099-01-01','{"type":"compaction","status":"completed"}'
+        FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND provider_thread_id=?2
+        ORDER BY ordinal DESC LIMIT 1"#,[thread.clone(),binding.clone()])?
+    let compacted = native_window(h.tx,thread,binding,after,HandoffInput {})?
+    assert !compacted.measured && compacted.used==0
     std.sys.Stdio.eprintln("Nine messages, one visible chat, two native sessions. The next turn retrieved the older marker on demand.")
 }
 
 test "handoff budgets leave room for work and current input" {
     provide { std.sys.Host, SQLite.Blood } {
-        assert handoff_budget(NativeWindow { limit: 32000, used: 14500, measured: true },500)==1000
-        assert handoff_budget(NativeWindow { limit: 8000, used: 3000 },1000)==0
-        assert handoff_budget(NativeWindow { limit: 128000, used: 90000 },2000)==4000
-        assert handoff_budget(NativeWindow {},500)==HANDOFF_MAX_BYTES
+        let measured = handoff_budget(NativeWindow { limit: 32000, used: 14500, measured: true },500)
+        let small = handoff_budget(NativeWindow { limit: 8000, used: 3000 },1000)
+        let estimate = handoff_budget(NativeWindow { limit: 128000, used: 90000 },2000)
+        let fresh = handoff_budget(NativeWindow {},500)
+        assert measured==1000 && small==0 && estimate==4000 && fresh==HANDOFF_MAX_BYTES
         let db = seed_handoff_test_db()?
         defer { let _ = SQLite.close(db) }
-        let cmd = wh_json(r#"{"threadId":"thread","messageId":"m","text":"hi","attachments":[{"type":"image"},{"type":"file"}]}"#)?
+        save_setting(Tx { db },"chat-catalog",r#"{"providers":[{"instanceId":"codex","models":[{"slug":"test","contextWindowTokens":32000}]}]}"#)?
+        let cmd = wh_json(r#"{"threadId":"thread","messageId":"m","text":"hi","modelSelection":{"instanceId":"codex","model":"test"},"attachments":[{"type":"image"},{"type":"file"}]}"#)?
         let input = handoff_demand(Tx { db },cmd,.Null)?
-        assert input.current==12292
+        assert input.current==12292 && input.window==32000
+        std.sys.Stdio.eprintln("Handoff budgets and attachment case: $measured $small $estimate $fresh ${input.current}")
+    }
+}
+
+test "a cancelled start discards pending private context and keeps delivered counts" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO tot_codex_starts VALUES('e1','t','pending','a1'),('e2','t','sent','a2')",[])?
+        run_sql(tx,"INSERT INTO tot_bot_context VALUES('pending','b','one','private',7,0),('sent','b','two',NULL,7,0)",[])?
+        run_sql(tx,"DELETE FROM tot_codex_starts",[])?
+        assert first(tx,"SELECT group_concat(run_id) FROM tot_bot_context",[],"")?=="sent"
     }
 }

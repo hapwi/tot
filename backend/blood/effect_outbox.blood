@@ -313,6 +313,11 @@ CREATE TABLE IF NOT EXISTS tot_action_approvals (key TEXT PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS tot_permission_choices (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE, choices TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_optional_inputs (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS tot_pending_run ON tot_pending_inputs(run_id,status);
+-- A cancelled or failed start may never reach the provider. Discard the
+-- private snapshot on that path too. Delivered rows keep only counts and a digest.
+CREATE TRIGGER IF NOT EXISTS tot_cancel_bot_context AFTER DELETE ON tot_codex_starts BEGIN
+    DELETE FROM tot_bot_context WHERE run_id=OLD.run_id AND prompt IS NOT NULL;
+END;
 CREATE TRIGGER IF NOT EXISTS tot_cancel_inputs AFTER DELETE ON tot_codex_starts BEGIN
     UPDATE tot_pending_inputs SET status='cancelled',response='',questions='[]',title=''
         WHERE run_id=OLD.run_id AND status IN ('pending','answering','sent');

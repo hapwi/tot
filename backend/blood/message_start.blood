@@ -285,7 +285,7 @@ fn finish_start_with_handoff(tx: Tx, cmd: std.json.Value, body: str, provider: s
         '$.startedAt',?5,'$.completedAt',?5,'$.type','user_message','$.inputIntent','turn_start')"#,
         [body.clone(),item,binding.clone(),position,now.clone()],"")?
     let sequence = emit_thread(tx,cmd,"turn-item.updated",turn,provider,"",now)?
-    bind_bot_context(tx,thread,run,binding,body)?
+    bind_bot_context(tx,cmd,run,binding,body)?
     let request = scalar(tx,"SELECT json_object('type','provider-turn.start','runId',?)",run,"")?
     enqueue_effect(tx,"effect:$key:provider-turn.start:$run",key,thread,request,now,now)?
     sequence

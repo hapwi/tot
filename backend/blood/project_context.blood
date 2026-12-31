@@ -6,12 +6,14 @@ struct ProjectDocument { id: str, name: str, text: str }
 @derive(std.Json)
 struct ProjectContext { revision: i64, instructions: str, documents: Vec<ProjectDocument> }
 
-const DEFAULT_PROJECT_INSTRUCTIONS: str = "The project lead coordinates work in this project. Use project threads for implementation and verification. Follow the project's existing conventions and use its documents as reference. Report what changed, what was verified, and what still needs attention."
+const DEFAULT_PROJECT_INSTRUCTIONS: str = "Follow this project's conventions. Use relevant project documents as references."
+const ROUTING_PROJECT_INSTRUCTIONS: str = "The project lead coordinates work in this project. Use project threads for implementation and verification. Follow the project's existing conventions and use its documents as reference. Report what changed, what was verified, and what still needs attention."
 const PREVIOUS_PROJECT_INSTRUCTIONS: str = "The project lead coordinates work in this project and delegates independent tasks to workers. Follow the project's existing conventions and use its documents as reference. Report what changed, what was verified, and what still needs attention."
 
-// Refresh only Tot's exact old template. Keep custom text, including an empty field.
+// The lead role already covers routing and reporting. Only replace Tot's
+// exact stock templates. Keep custom text, including an empty field.
 fn project_instructions(text: str) -> str {
-    if text == PREVIOUS_PROJECT_INSTRUCTIONS { DEFAULT_PROJECT_INSTRUCTIONS } else { text.clone() }
+    if text == PREVIOUS_PROJECT_INSTRUCTIONS || text == ROUTING_PROJECT_INSTRUCTIONS { DEFAULT_PROJECT_INSTRUCTIONS } else { text.clone() }
 }
 
 fn valid_document(name: str, text: str) -> bool {

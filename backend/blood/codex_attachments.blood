@@ -39,7 +39,7 @@ fn codex_files(tx: Tx, plan: CodexStart) -> CodexFiles needs { SQLite, std.sys.F
         [plan.thread.clone(),plan.message.clone()])?
     defer { let _ = SQLite.finish(rows) }
     let prompt = plan.text.clone()
-    prompt.push(main_project_note(tx,plan.thread,plan.message)?)
+    prompt.push(main_project_note(tx,plan.thread,plan.message,plan.native!="")?)
     let audio = "[]"
     let root = ""
     while next_row(rows)? {

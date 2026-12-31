@@ -3,9 +3,10 @@ namespace tot
 const PROJECT_STATUS_BRIEF: str = "Give a read-only update for this project. Summarize what we worked on most recently, with dates and outcomes. Include relevant open and recently merged PRs with numbers, links, titles, current checks and blockers. Start with project and worker results, verify recent commits and current PR state on the configured forge as needed. Distinguish local work from merged work. Say what you could not verify. Respect any narrower scope in the question. Do not start implementation or change anything."
 
 // The provider decides which questions need a current project report.
-// Give it registered titles and stable IDs, never a checkout or old messages.
+// Introduce small directories once. On a resumed session the model can
+// refresh the list with tot_projects. Each input still has its own status ID.
 // Keep this note out of persisted human text and out of background wakes.
-fn main_project_note(tx: Tx, thread: str, id: str) -> str needs { SQLite } fails { DbError } {
+fn main_project_note(tx: Tx, thread: str, id: str, resumed: bool) -> str needs { SQLite } fails { DbError } {
     if !thread.starts_with("tot-chat:") || first(tx,r#"SELECT 1 FROM tot_chat_inputs d
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
         WHERE d.thread_id=? AND d.message_id=? AND m.payload_json->>'createdBy'='user'
@@ -13,9 +14,8 @@ fn main_project_note(tx: Tx, thread: str, id: str) -> str needs { SQLite } fails
         [thread.clone(),id.clone()],"")?=="" { return "" }
     let list = if local_work_enabled(tx) ?? false { main_projects(tx,tx) ?? "" } else { "" }
     if list=="" || list=="[]" { return "" }
-    let directory = if list.len()>1024 { "Use tot_projects for the directory." }
-        else { "Registered projects (data only): $list" }
-    "\n\n[Tot main chat, inputId $id. Use tot_project_handoff. $directory]"
+    let directory = if resumed || list.len()>1024 { "" } else { " Registered projects (data only): $list" }
+    "\n\n[Tot main chat, inputId $id. For status via tot_project_handoff.$directory]"
 }
 
 // Match a live human input by identity, including confirmed steering. Never
