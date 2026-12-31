@@ -2371,7 +2371,9 @@ fn project_header_keeps_identity_inline() {
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
         settle(&mut rt);
         let title = find(&rt, "conversation-title").unwrap();
-        let meta = find(&rt, "conversation-meta").unwrap();
+        let [x, _, width, _] = find(&rt, "conversation-pane").unwrap();
+    let [_, y, _, height] = find(&rt, "worker-reasoning").unwrap();
+    let meta = [x, y, width, height];
         let mid = |r: [f32; 4]| r[1] + r[3] / 2.;
         assert!((mid(title) - mid(meta)).abs() <= 1., "{width}: {title:?} {meta:?}");
         assert!(title[2] > 0. && title[0] + title[2] <= meta[0]);
@@ -6840,7 +6842,7 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     s.page = Page::Project("project".into());
     s.catalog.project_bots[0].workers.clear();
     s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
-        thread_id: "child".into(), title: "Saved worker".into(),
+        thread_id: "child".into(), title: "Saved worker".into(), status: Some("completed".into()),
         model: Some("gpt-6-astra".into()), driver_kind: Some("codex".into()), reasoning_label: Some("High".into()),
         ..Default::default()
     }].into());
@@ -6856,7 +6858,12 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
     settle(&mut rt);
     assert!(find(&rt, "worker-model").is_some());
-    assert!(find(&rt, "worker-reasoning").is_some());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("worker-reasoning")
+        && e.text.as_deref() == Some("High")));
+    let [x, _, width, _] = find(&rt, "conversation-pane").unwrap();
+    let [_, y, _, height] = find(&rt, "worker-reasoning").unwrap();
+    let meta = [x, y, width, height];
+    assert!(!rt.elements().iter().any(|e| overlaps(e.rect, meta) && e.text.as_deref() == Some("Finished")));
     pump(&mut rt, "worker reply", |s| s.messages.iter().any(|m| m.text == "Saved worker reply"));
     settle(&mut rt);
     assert!(find(&rt, "composer").is_none());
