@@ -71,8 +71,12 @@ private struct ContextReportView: View {
                         } else {
                             LabeledContent("Used tokens", value: used.formatted())
                         }
-                        if let cached = report.cached, let input = report.input, input > 0 {
-                            LabeledContent("Cache hit", value: (Double(cached) / Double(input)).formatted(.percent.precision(.fractionLength(1))))
+                        if let input = report.input, input > 0 {
+                            LabeledContent("Input", value: input.formatted())
+                            if let cached = report.cached, (0...input).contains(cached) {
+                                LabeledContent("Uncached input", value: (input - cached).formatted())
+                                LabeledContent("Cache hit", value: (Double(cached) / Double(input)).formatted(.percent.precision(.fractionLength(1))))
+                            }
                         }
                     }
                 } else {

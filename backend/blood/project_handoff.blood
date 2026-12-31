@@ -2,9 +2,9 @@ namespace tot
 
 const PROJECT_HANDOFF_TOOL: str = r#"{
     "name":"tot_project_handoff",
-    "description":"Ask the project lead first for current project information, including recent work and PRs. Use the registered projectId from the directory or tot_projects. The lead manages implementation in project threads and reports back automatically. On a project report, continue only the unfinished request for that project. No path is needed. Send corrections immediately, even mid-turn. A receipt confirms acceptance only.",
+    "description":"Send one project's question, work or correction to its lead using a registered ID. Send corrections immediately. A receipt confirms acceptance only. The lead reports back automatically.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["projectId","brief"],
-        "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000,"description":"A self-contained question or assignment. Resolve references using the conversation."},
+        "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000,"description":"Resolve references. Include only this project's goal, constraints, requested model and checks."},
             "statusInputId":{"type":"string","minLength":1,"description":"For project updates only, copy the inputId of the human message requesting this report. Omit for tasks, corrections and report continuations."}}}
 }"#
 

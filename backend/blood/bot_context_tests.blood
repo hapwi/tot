@@ -75,8 +75,20 @@ fn working_context_case(mut h: HandoffHost)
     let main_bytes = starts[0].get("instructionBytes")?.as_i64() ?? -1
     let lead_bytes = starts[1].get("instructionBytes")?.as_i64() ?? -1
     let thread_bytes = starts[2].get("instructionBytes")?.as_i64() ?? -1
-    assert main_bytes>0 && main_bytes<2000 && lead_bytes>0 && lead_bytes<2000 && thread_bytes==0
+    assert main_bytes>0 && main_bytes<=700 && lead_bytes>0 && lead_bytes<=700 && thread_bytes==0
     std.sys.Stdio.eprintln("Developer instructions in bytes: main $main_bytes, lead $lead_bytes, managed thread $thread_bytes")
+    // Bound the schemas Codex sees before discovery, including any new
+    // workspace tools. Deferred schemas and raw transport bytes differ.
+    let budgets: Vec<i64> = [2600,7500,450]
+    let roles: Vec<str> = ["tot-chat:main","tot-project-bot:lead","thread"]
+    for i in 0..roles.len() {
+        let eager = starts[i].get("direct")?
+        let bytes = starts[i].get("directBytes")?.as_i64() ?? -1
+        std.sys.Stdio.eprintln("${roles[i]} direct tools $eager, schema bytes $bytes")
+        assert bytes>0 && bytes<=budgets[i]
+        assert eager.len()==wh_json(codex_direct_tools(roles[i]))?.len()
+        assert std.json.encode(starts[i].get("tools")?).contains("tot_skills")
+    }
     let main = attr(turns[0],"text")
     let lead = attr(turns[1],"text")
     let task = attr(turns[2],"text")
@@ -171,6 +183,36 @@ fn bot_refresh_case(mut h: HandoffHost)
     let compacted = native_window(h.tx,thread,binding,after,HandoffInput {})?
     assert !compacted.measured && compacted.used==0
     std.sys.Stdio.eprintln("Nine messages, one visible chat, two native sessions. The next turn retrieved the older marker on demand.")
+}
+
+test "Codex defers optional actions without moving connected apps or role boundaries" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let main = "tot-chat:test"
+        let app = r#"{"type":"namespace","name":"tot_apps","tools":[{"type":"function","name":"app_find_slot","deferLoading":true}]}"#
+        let original = first(tx,"SELECT json_insert(?,'$[#]',json(?))",[main_tools(tx)?,app.clone()],"")?
+        let tools = codex_tools(tx,main,original)?
+        assert first(tx,r#"SELECT count(*) FROM json_each(?1)
+            WHERE value->>'name'='tot_apps' AND value=json(?2)"#,[tools.clone(),app],"")?=="1"
+        assert scalar(tx,r#"SELECT count(*) FROM json_each(?1) n,json_each(n.value,'$.tools') f
+            WHERE n.value->>'name'='tot_optional' AND f.value->>'name'='tot_requests'
+              AND f.value->>'deferLoading'=1 AND f.value->>'type'='function'"#,tools,"")?=="1"
+        assert !tools.contains("tot_thread_start") && !tools.contains("tot_project_context")
+        assert scalar(tx,"SELECT 1 FROM json_each(?,'$[0].inputSchema.required') WHERE value='readOnly'",delegate_schema(),"")?=="1"
+        let plan = CodexStart { thread: main, run: "", binding: "", native: "", model: "", cwd: "", message: "",
+            effort: "", mode: "", interaction: "", text: "", instance: "codex" }
+        let raw = r#"{"tool":"tot_requests","namespace":"tot_optional","arguments":{"action":"read"}}"#
+        let clean = codex_tool_params(tx,plan,wh_json(raw)?)?
+        assert attr(clean,"namespace")=="" && attr(clean.get("arguments")?,"action")=="read"
+        for invalid in [raw.replace("tot_optional","other"),raw.replace("tot_requests","tot_project_handoff"),
+                         raw.replace("tot_requests","app_find_slot")] {
+            assert attr(codex_tool_params(tx,plan,wh_json(invalid)?)?,"namespace")!=""
+        }
+        plan.driver="claude"
+        assert attr(codex_tool_params(tx,plan,wh_json(raw)?)?,"namespace")=="tot_optional"
+    }
 }
 
 test "handoff budgets leave room for work and current input" {

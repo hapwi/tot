@@ -249,9 +249,33 @@ fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u
     let _ = codex_initialize_agent(mut child,mut wire,deadline)?
 }
 
-// Codex rejects a tool list that mixes entries with and without a type.
-priv fn codex_tools(tx: Tx, tools: str) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT json_group_array(json_set(value,'$.type',coalesce(value->>'type','function'))) FROM json_each(?)"#,[tools.clone()],"[]")?
+// Keep routing visible. Codex discovers the other granted functions by
+// name and loads their schemas on demand. Connected apps own their namespace.
+fn codex_direct_tools(thread: str) -> str {
+    if thread.starts_with("tot-chat:") { return r#"["tot_projects","tot_project_handoff","tot_recall"]"# }
+    if thread.starts_with("tot-project-bot:") {
+        return r#"["tot_thread_start","tot_worker_control","tot_project_review","tot_thread_wait","tot_project_context"]"#
+    }
+    if thread.starts_with("tot-persona:") { return r#"["tot_routine","tot_attach_file","tot_skills","tot_request_secret"]"# }
+    r#"["tot_submit_output"]"#
+}
+
+const CODEX_OPTIONAL: str = "tot_optional"
+
+fn codex_tools(tx: Tx, thread: str, tools: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH catalog AS (
+        SELECT json_insert(value,'$.type','function') item,
+            coalesce(value->>'type','function')='function'
+            AND (value->>'name' GLOB 'tot_*' OR value->>'name'='t3_thread_organize')
+            AND value->>'name' NOT IN (SELECT value FROM json_each(?2)) deferred
+        FROM json_each(?1))
+        SELECT json_group_array(json(entry)) FROM (
+            SELECT item entry FROM catalog WHERE NOT deferred
+            UNION ALL
+            SELECT json_object('type','namespace','name',?3,'description','Additional Tot tools for this conversation.',
+                'tools',json_group_array(json_set(item,'$.deferLoading',json('true'))))
+            FROM catalog WHERE deferred HAVING count(*)>0)"#,
+        [tools.clone(),codex_direct_tools(thread),CODEX_OPTIONAL],"[]")?
 }
 
 priv fn codex_policy(mode: str, lead: bool=false) -> str fails { CodexError } {
@@ -306,13 +330,13 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
             request = first(tx,"SELECT json_set(?,'$.developerInstructions',?)",[request,coordinator_instructions(plan.thread)],"")?
         }
         if plan.thread.starts_with("tot-chat:") && plan.native == "" {
-            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,main_tools(tx)?)?)?],"")?
+            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,plan.thread,session_with_app_tools(tx,plan,main_tools(tx)?)?)?],"")?
         }
         if direct_bot_thread(plan.thread) && plan.native == "" {
-            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,direct_tools(tx,plan.thread)?)?)?],"")?
+            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,plan.thread,session_with_app_tools(tx,plan,direct_tools(tx,plan.thread)?)?)?],"")?
         }
         if !direct && plan.native=="" && scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
-            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,session_with_app_tools(tx,plan,worker_tools())?)?],"")?
+            request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,codex_tools(tx,plan.thread,session_with_app_tools(tx,plan,worker_tools())?)?],"")?
         }
         let method = "thread/start"
         if plan.native != "" {

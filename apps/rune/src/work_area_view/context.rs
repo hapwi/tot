@@ -389,8 +389,8 @@ pub(super) fn view<S: 'static>(
             totals.push_str(&format!(" · Output {}", exact(output)));
         }
         if let Some(cached) = data.cached.filter(|n| input > 0 && *n <= input) {
-            let cache = format!("Cache hit {}", share_text(cached, input));
-            let help = format!("{totals} · {} cached tokens", exact(cached));
+            let cache = format!("{} uncached · {} cached", exact(input - cached), share_text(cached, input));
+            let help = format!("{totals} · {} cached input · {} uncached input", exact(cached), exact(input - cached));
             if small {
                 compact_usage = Some(row().w_full().items_center().gap(6.)
                     .child(txt(totals, META, c.secondary).w(0.).grow(1.).truncate())

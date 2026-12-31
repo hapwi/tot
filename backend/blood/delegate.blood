@@ -4,14 +4,14 @@ namespace tot
 // project, checkout, access mode, parent or provider session.
 fn delegate_schema() -> str {
     r#"[{"type":"function","name":"tot_thread_start",
-        "description":"Open the project's persistent implementation thread. Use for requested changes, migrations, builds, tests and fixes, even a single command. Reuse clientRequestId for retries. To continue existing work use tot_worker_control instead.",
-        "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId"],
-          "properties":{"task":{"type":"string","description":"The worker receives this as its assignment. Address it directly. Give the concrete result, relevant context, decisions it owns, behavior to preserve, limits, checks and expected handoff. Scale detail to the work. Keep review metadata in outcome."},
+        "description":"Start an independent development thread for changes, builds or tests. Reuse clientRequestId on retry. Continue existing work with tot_worker_control.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId","readOnly"],
+          "properties":{"task":{"type":"string","description":"The thread sees only this assignment. Include the goal, relevant context, constraints, approvals and checks."},
             "title":{"type":"string","description":"Short, distinct name for this assignment in the project."},"clientRequestId":{"type":"string"},
             "outputSchema":{"type":"object","description":"Optional JSON Schema for a structured result. Retrieve output from worker control read or review."},
             "isolation":{"type":"string","enum":["shared","worktree"],"description":"Independent work defaults to an isolated worktree from the remote default branch. Omit to honor project preferences. Use shared only when the user wants the registered checkout."},
             "baseRef":{"type":"string","description":"For stacked work only, an existing local branch or full commit. Omit for independent tasks."},
-            "readOnly":{"type":"boolean","description":"Set true for inspection only. Defaults to the current grant."},
+            "readOnly":{"type":"boolean","description":"False for edits, true for inspection. With restricted edit access, changes require an isolated worktree. Respect the requested checkout."},
             "prepare":{"type":"boolean","description":"Set false when setup or installing dependencies is out of scope. Never installs for read-only or shared work."},
             "target":{"type":"object","description":"For a specific worker use providerInstanceId and model from tot_worker_control models. Omit for the saved default.","additionalProperties":false,"required":["model"],
               "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
@@ -38,6 +38,7 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
 // Include only advertised tool definitions, never tokens or per-turn inputs.
 fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> str needs { SQLite } fails { DbError } {
     if driver!="codex" { return "" }
+    let exposure = "$CODEX_OPTIONAL\n${codex_direct_tools(thread)}"
     let tools = if thread.starts_with("tot-chat:") { main_tools(tx)? }
         else if thread.starts_with("tot-project-bot:") { project_tools(tx)? }
         else {
@@ -46,7 +47,7 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
             let mode = scalar(tx,r#"SELECT t.runtime_mode FROM tot_delegations d
                 JOIN orchestration_v2_projection_threads t USING(thread_id) WHERE d.thread_id=?"#,thread,"")?
             if mode=="" || thread.starts_with("tot-") { return "" }
-            return digest("${worker_tools()}\n$mode\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS")
+            return digest("$exposure\n${worker_tools()}\n$mode\n$FORGE_TOOLS\n$WORKSPACE_TOOLS\n$BROWSER_TOOLS")
         }
     if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'",[],"")? == "1" {
         let env = connected_environment(tx) ?? ""
@@ -59,7 +60,7 @@ fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> s
     if thread.starts_with("tot-project-bot:") { tools.push(FORGE_TOOLS) }
     tools.push(WORKSPACE_TOOLS)
     tools.push(BROWSER_TOOLS)
-    digest("${coordinator_instructions(thread)}\n$tools")
+    digest("$exposure\n${coordinator_instructions(thread)}\n$tools")
 }
 
 priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
@@ -416,9 +417,20 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
     merged_opt ?? original_tools_json.clone()
 }
 
+// Strip only the Codex discovery wrapper. All existing role, grant,
+// session, turn and argument checks still run in the original handlers.
+fn codex_tool_params(tx: Tx, plan: CodexStart, params: std.json.Value) -> std.json.Value needs { SQLite } fails { DbError } {
+    if plan.driver!="codex" || attr(params,"namespace")!=CODEX_OPTIONAL { return params.clone() }
+    let tool = attr(params,"tool")
+    if (!tool.starts_with("tot_") && tool!="t3_thread_organize") || !provider_slug(tool) ||
+        codex_direct_tools(plan.thread).contains("\"$tool\"") { return params.clone() }
+    let raw = scalar(tx,"SELECT json_remove(?,'$.namespace')",std.json.encode(params),"")?
+    std.json.decode<std.json.Value>(raw) ?? .Null
+}
+
 fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value, mut apps: AppSessions, mut streak: ToolStreak) -> str
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, CodexError } {
-    let params = frame.get("params") ?? std.json.Value.Null
+    let params = codex_tool_params(Tx { db },plan,frame.get("params") ?? std.json.Value.Null)?
     let req_tool = attr(params, "tool")
     let args = params.get("arguments") ?? .Null
     let current = attr(params,"threadId")==started.native_thread && attr(params,"turnId")==started.native_turn &&
@@ -528,6 +540,10 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
         "This action is unavailable. Check the thread, current user instruction and access."
     }
     else if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
+        else if result=="" && req_tool=="tot_thread_start" && plan.mode!="full-access" &&
+                attr(args,"isolation")=="shared" && (args.get("readOnly") ?? .Null)==.Bool(false) {
+            "Current access does not allow edits in the registered checkout. If the user requires that checkout, report the blocker."
+        }
         else if result=="" && attr(params,"tool")=="tot_project_apply_worker" {
             "Check full access, the accepted worker run, clean checkouts, the current branch and both commit IDs. Inspect Git state before retrying."
         }

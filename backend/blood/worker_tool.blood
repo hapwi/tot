@@ -2,13 +2,13 @@ namespace tot
 
 const WORKER_CONTROL_TOOL: str = r#"{
     "name":"tot_worker_control",
-    "description":"Use models for available worker targets. Search by provider, model ID or name for options and to narrow results when more is true. List and read existing project threads. Use follow-up on the same thread for corrections and unfinished work. A project lead can steer an active turn. Otherwise messages wait in order or start on an idle worker. Use set-model to change models. Reuse clientRequestId on retry. Every change needs the exact run and the user's exact words as evidence. Check the receipt. Pending delivery is not confirmation.",
+    "description":"List or read project threads. Completed means the run ended. Check its result and review before reporting success. Use models to find targets. Changes require threadId, runId and evidence. Use follow-up with message and clientRequestId for corrections on the same thread. Reuse the ID on retry. Verify delivery.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"enum":["models","list","read","pause","settle","set-model","resume","follow-up"]},
         "search":{"type":"string","maxLength":128},"environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
         "outputSchema":{"type":"object","description":"Require a structured result on a follow-up. Starts a separate turn and never steers."},
         "modelSelection":{"type":"object","description":"Exact provider instanceId and model, with options when the user requests an effort."},
-        "message":{"type":"string"},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string"}}}
+        "message":{"type":"string"},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string","description":"Quote the current user's request verbatim, not the coordination brief."}}}
 }"#
 
 // The caller verified the live provider turn and holds both write locks.
@@ -82,7 +82,11 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
             let review = assignment_review(tx,task,task)?
             run_sql(tx,r#"INSERT INTO tot_review_tasks(task_id,worker_run,plan,revision,prompt)
                 SELECT binding->>'messageId',run_id,?,0,? FROM tot_delegations WHERE run_id=?"#,
-                [review.clone(),outcome_prompt(tx,review,task,0)?,assigned])?
+                [review.clone(),outcome_prompt(tx,review,task,0)?,assigned.clone()])?
+        }
+        if assigned!="" || first(tx,r#"SELECT 1 FROM tot_project_followups f JOIN tot_project_handoffs h USING(source_id)
+            WHERE f.command_id=?1->>'messageId' AND h.lead_run=?2 AND h.report IS NULL"#,[body.clone(),plan.run.clone()],"")?=="1" {
+            return scalar(tx,r#"SELECT json_set(?,'$.next','End this turn. The follow-up result arrives automatically for review. Skip tot_thread_wait and polling.')"#,body,"")?
         }
     }
     if response.status == 200 { return body }
@@ -132,7 +136,10 @@ priv fn list_workers(host: Tx, tx: Tx, env: str, parent: str, project: str) -> s
     let rows = statement(tx,r#"SELECT t.project_id,r.run_id,json_object('threadId',t.thread_id,'runId',r.run_id,'title',t.title,
         'taskId',d.binding->>'messageId','isolation',CASE WHEN coalesce(t.payload_json->>'worktreePath','')='' THEN 'shared' ELSE 'worktree' END,
         'projectId',t.project_id,'status',r.status,'modelSelection',json(t.payload_json->'modelSelection'),
-        'group',json(t.payload_json->'group'),'queuedFollowUps',(SELECT count(*) FROM tot_worker_followups f WHERE f.thread_id=t.thread_id AND f.status='pending'))
+        'group',json(t.payload_json->'group'),'queuedFollowUps',(SELECT count(*) FROM tot_worker_followups f WHERE f.thread_id=t.thread_id AND f.status='pending')),
+        CASE WHEN r.status='completed'
+            THEN 'outcome-review:'||json_array(d.environment_id,d.parent_thread,d.thread_id,d.binding->>'messageId')
+            ELSE '' END
         FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
@@ -148,6 +155,13 @@ priv fn list_workers(host: Tx, tx: Tx, env: str, parent: str, project: str) -> s
         let run = column(rows,1)?
         if attr(stored_json(host,"stopped-run:$run")?,"stopMode") == "pause" {
             item = first(tx,"SELECT json_set(?1,'$.status',CASE WHEN ?1->>'status' IN ('starting','running','waiting') THEN 'pausing' ELSE 'paused' END)",[item],"")?
+        } else if column(rows,3)?!="" {
+            // A provider run can end with a blocker. Never carry acceptance
+            // across a correction that ran in the same development thread.
+            item = first(host,r#"SELECT json_set(?1,'$.reviewStatus',coalesce((
+                SELECT CASE value->>'action' WHEN 'accept' THEN 'accepted' WHEN 'blocked' THEN 'blocked' END
+                FROM settings WHERE key=?2 AND value->>'runId'=?1->>'runId'),'unverified'))"#,
+                [item,column(rows,3)?],"")?
         }
         list = first(tx,"SELECT json_insert(?,'$[#]',json(?))",[list,item],"")?
     }

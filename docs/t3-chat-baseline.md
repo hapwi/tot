@@ -313,3 +313,29 @@ to exercise this behavior with a temporary host and offline provider.
 [The tests](../backend/blood/bot_context_tests.blood) inspect the outgoing
 provider requests, session IDs, retrieval results, visible messages and
 estimated usage categories. They do not measure the quality of a live model.
+
+### Tool discovery and input accounting
+
+At [`0d1731a44c14`](https://github.com/pingdotgg/t3code/tree/0d1731a44c1425b37e196fbb6e8b95de4f920853),
+T3 Code's `apps/server/src/mcp/McpToolExposure.ts` keeps a small set of tools
+visible to clients that support discovery. Its `McpHttpServer.test.ts` checks
+discovery, `provider/CodexDeveloperInstructions.ts` scopes tool instructions
+to available capabilities, and `provider/AgentContextBudget.test.ts` guards
+the size of advertised schemas.
+
+Tot uses Codex's native deferred namespace for optional tools. Main starts
+with project lookup, handoff and recall. Leads start with thread creation,
+control, review, wait and project context. A managed thread can submit its
+output directly. The host still builds the full authorized catalog before
+grouping it. Connected apps keep their own namespace and grants. A changed
+catalog takes effect at the next eligible session refresh.
+
+The offline host tests bound the bytes of direct schemas and developer
+instructions independently. Wire size includes deferred schemas and does
+not measure model input. For live comparisons, use the same model, access
+mode, connected tools and prompt in fresh disposable workspaces. Compare
+the first call's reported input and cached input separately. Record tool
+calls and later skills updates before comparing follow-ups. The context
+view estimates proportions from the matched provider rollout. It counts
+only visible definitions, including recognizable Tot sections inside Code
+Mode, and never sends instruction text to a client in the breakdown.

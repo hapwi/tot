@@ -264,7 +264,12 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
         while first(h.tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id GLOB 'tot-project-bot:*' AND status!='completed'",[],"")?=="1" { wh_pause(done) }
     }
     let _ = wh_call(h,"message",messages[0],0)?
-    for event in wh_events(h,"tool")? { assert flag(event,"ok") }
+    let yields = 0u64
+    for event in wh_events(h,"tool")? {
+        assert flag(event,"ok")
+        if attr(event,"text").contains("follow-up result arrives automatically") { yields+=1 }
+    }
+    assert yields==2
     assert first(h.tx,"SELECT count(*) FROM tot_project_followups",[],"")?=="2"
     assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs WHERE report IS NULL",[],"")?=="3"
     assert first(h.tx,"SELECT count(DISTINCT thread_id) FROM tot_project_chat",[],"")?=="1"
@@ -300,6 +305,9 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
         JOIN orchestration_v2_projection_messages m ON m.message_id=h.report GROUP BY h.report HAVING count(*)=3"#,[],"")?
     assert final.contains("Latest work checked by the lead.") && !final.contains("Update sent.")
     assert final.split("Latest work checked by the lead.").len()==2
+    let env = connected_environment(h.host)?
+    let list = list_workers(h.host,h.tx,env,"",h.project)?
+    assert scalar(h.tx,"SELECT ?->>'$.workers[0].reviewStatus'",list,"")?==if live { "accepted" } else { "unverified" }
     if live { assert final.contains(r#""review":"accept""#) }
     if !live {
         assert scalar(h.tx,r#"SELECT group_concat(m.payload_json->>'text',',' ORDER BY r.ordinal) FROM tot_worker_followups f

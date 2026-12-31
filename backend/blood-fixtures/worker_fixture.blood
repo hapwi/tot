@@ -10,6 +10,7 @@ struct Peer {
     context: str = ""
     quote: str = ""
     tools: Vec<str>
+    deferred: Vec<str> = []
     prefix: str = "call"
 }
 
@@ -77,7 +78,8 @@ fn complete(p: Peer, status: str) needs { std.sys.Stdio } fails { std.sys.IoErro
 }
 fn rpc(mut p: Peer, id: std.json.Value, tool: str, args: std.json.Value, expected: Option<bool>) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
     let key = id.as_str() ?? std.json.encode(id)
-    send("{\"method\":\"item/tool/call\",\"id\":$id,\"params\":{${base(p)},\"tool\":\"$tool\",\"callId\":\"${p.prefix}-$key\",\"arguments\":$args}}")?
+    let ns = if p.deferred.contains(tool) { r#""namespace":"tot_optional","# } else { "" }
+    send("{\"method\":\"item/tool/call\",\"id\":$id,\"params\":{${base(p)},${ns}\"tool\":\"$tool\",\"callId\":\"${p.prefix}-$key\",\"arguments\":$args}}")?
     let answer = read(mut p)?
     assert answer.get("id")? == id
     let result = answer.get("result")?
@@ -175,7 +177,9 @@ priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     if exists("revoke-project")? { touch("unexpected-turn")? }
     let t = turn.get("params")?
     let dynamic = s.get("dynamicTools") ?? .Null
-    for i in 0..dynamic.len() { p.tools.push(attr(dynamic.at(i)?,"name")) }
+    let catalog = fixture_io.codex_catalog(dynamic)?
+    p.tools = catalog.names.clone()
+    p.deferred = catalog.deferred.clone()
     let (scenario, access, worker) = classify(mut p,s,t,resume)?
     let delivery = if access != "" { access.clone() } else { scenario.clone() }
     fixture_io.append(if scenario=="project-launch" || scenario=="project-return" { "lead-deliveries" } else { "deliveries" },delivery)?

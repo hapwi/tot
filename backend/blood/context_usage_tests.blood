@@ -175,6 +175,23 @@ test "context snapshot matches context-usage.ts transcript fallback, compaction,
     }
 }
 
+test "Codex separates Tot setup from provider overhead without counting hidden schemas twice" {
+    let report = make_context_sizes()
+    let catalog = make_tool_catalog()
+    let entry = std.json.decode<std.json.Value>(r#"{"name":"exec","description":"Runtime\n### `tot_projects`\nprivate description\n### `other`\nprovider"}"#)?
+    let tools = std.json.decode<std.json.Value>("[{\"name\":\"functions\",\"tools\":[$entry]}]")?
+    tool_catalog_update(mut catalog,tools)
+    tool_catalog_update(mut catalog,tools)
+    tool_catalog_include(catalog,mut report)
+    let .Some(parts) = report.details.lookup("Tool catalog") else { assert false }
+    let .Some(own) = parts.lookup("Tot tools") else { assert false }
+    let .Some(provider) = parts.lookup("Provider tools") else { assert false }
+    assert own.count==1 && own.chars>0 && provider.chars>0
+    assert own.chars+provider.chars==units(std.json.encode(entry)).to_i64()
+    let labels = std.json.encode(context_breakdown_json(.Some(100),report,.None,true))
+    assert !labels.contains("private description") && !labels.contains("tot_projects")
+}
+
 test "codex_context replays matching rollout, rejects mismatches, and preserves privacy" {
     provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood } {
         let dir = std.r#test.TempDir.with_prefix("tot-ctx-")?

@@ -2,7 +2,7 @@ namespace tot
 
 const THREAD_WAIT_TOOL: str = r#"{
     "name":"tot_thread_wait",
-    "description":"Yield for results without polling. Main chat uses {} for its combined report. Project leads use {} to review each result as it arrives, or runIds to select workers from this dispatch. Use untilCommandsFinish for finite worker commands only. End this turn when waiting. Inspect results before accepting.",
+    "description":"Yield for new threads started this turn. Use {} for each result, or select runIds. Main uses {} for a combined report. End the turn when waiting. Follow-ups report automatically without this call.",
     "inputSchema":{"type":"object","properties":{
       "mode":{"enum":["any","all"],"description":"Defaults to any. Choose all only when the next step requires every selected result together."},
       "runIds":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":64,"uniqueItems":true},

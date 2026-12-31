@@ -27,9 +27,7 @@ priv fn run() needs { std.sys.Host }
         if method == "thread/start" {
             let tools = params.get("dynamicTools")?
             assert tools.len() > 0
-            for i in 0..tools.len() {
-                assert tools.at(i)?.get("type")? == .Str("function")
-            }
+            let _ = fixture_io.codex_catalog(tools)?
         }
         if method == "initialize" || method == "thread/start" || method == "thread/resume" || method == "turn/start" {
             let model = params.get("model") ?? .Null

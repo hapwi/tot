@@ -1,6 +1,6 @@
 namespace tot
 
-const PROJECT_STATUS_BRIEF: str = "Give a read-only update for this project. Summarize what we worked on most recently, with dates and outcomes. Include relevant open and recently merged PRs with numbers, links, titles, current checks and blockers. Start with project and worker results, verify recent commits and current PR state on the configured forge as needed. Distinguish local work from merged work. Say what you could not verify. Respect any narrower scope in the question. Do not start implementation or change anything."
+const PROJECT_STATUS_BRIEF: str = "Answer the status question read-only. Verify results and blockers. A completed run may have failed its task. For broad updates include recent work, dates, relevant open and recently merged PRs, links and checks. Distinguish local from merged work and flag anything unverified."
 
 // The provider decides which questions need a current project report.
 // Introduce small directories once. On a resumed session the model can

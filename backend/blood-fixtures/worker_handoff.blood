@@ -44,10 +44,8 @@ priv fn run() needs { std.sys.Host }
             "thread/start" | "thread/resume" => {
                 thread = attr(params,"threadId")
                 if thread == "" { thread = "codex-${std.enc.hex_str(std.sys.Random.bytes(5)?)}" }
-                let tools: Vec<str> = []
-                let dynamic = params.get("dynamicTools") ?? .Null
-                for i in 0..dynamic.len() { tools.push(attr(dynamic.at(i)?,"name")) }
-                fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"cwd\":${params.get("cwd")?},\"sandbox\":${params.get("sandbox")?},\"instructionBytes\":${attr(params,"developerInstructions").len()},\"tools\":${std.json.encode(tools)}}")?
+                let catalog = fixture_io.codex_catalog(params.get("dynamicTools") ?? .Null)?
+                fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"cwd\":${params.get("cwd")?},\"sandbox\":${params.get("sandbox")?},\"instructionBytes\":${attr(params,"developerInstructions").len()},\"tools\":${std.json.encode(catalog.names)},\"direct\":${std.json.encode(catalog.direct)},\"directBytes\":${catalog.direct_bytes}}")?
                 send("{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$thread\"}}}")?
             }
             "turn/start" => {

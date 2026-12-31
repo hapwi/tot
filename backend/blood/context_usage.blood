@@ -110,7 +110,9 @@ fn context_tool_group(name: str) -> str {
 
 priv struct ToolCatalogEntry {
     group: str,
-    chars: i64
+    chars: i64,
+    tot_chars: i64,
+    tot_count: i64
 }
 
 priv struct ContextToolCatalog {
@@ -126,8 +128,11 @@ priv fn tool_catalog_insert(mut catalog: ContextToolCatalog, ns_opt: Option<str>
     let name = opt_str(tool, "name") ?? (opt_str(tool, "type") ?? "")
     let group = match ns_opt {
         .Some(ns) if ns == "mcp__tot" || ns == "mcp__tot_direct" => context_tool_group(name),
+        .Some(ns) if ns == CODEX_OPTIONAL => "Tot tools",
+        .Some(ns) if ns == "tot_apps" => "Connected apps",
         .Some(ns) if ns == "mcp__cua_repl" => "Computer use",
         .Some(ns) if ns.starts_with("mcp__") => "Connected apps",
+        .None if name.starts_with("tot_") || name=="t3_thread_organize" => "Tot tools",
         _ => "Provider tools"
     }
     let key_items: Vec<std.json.Value> = Vec.new()
@@ -138,7 +143,22 @@ priv fn tool_catalog_insert(mut catalog: ContextToolCatalog, ns_opt: Option<str>
     key_items.push(.Str(name.clone()))
     let key = std.json.encode(json_list(move key_items))
     let chars = units(std.json.encode(tool)).to_i64()
-    catalog.entries.insert(key, ToolCatalogEntry { group, chars })
+    // Code Mode embeds visible tool definitions in functions.exec. Count
+    // only identifiable sections, never the entire deferred session catalog.
+    let tot_chars = 0i64
+    let tot_count = 0i64
+    if ns_opt == .Some("functions") && name=="exec" {
+        let sections = attr(tool,"description").split("\n### `")
+        for i in 1..sections.len() {
+            let section = sections[i]
+            if !section.starts_with("tot_") && !section.starts_with("t3_thread_organize`") { continue }
+            let parts = section.split("`")
+            if parts.len()<2 || !provider_slug(parts[0]) { continue }
+            tot_chars += units(section).to_i64()+6
+            tot_count += 1
+        }
+    }
+    catalog.entries.insert(key, ToolCatalogEntry { group, chars, tot_chars, tot_count })
 }
 
 priv fn tool_catalog_update(mut catalog: ContextToolCatalog, tools: std.json.Value) {
@@ -163,7 +183,8 @@ priv fn tool_catalog_include(catalog: ContextToolCatalog, mut report: ContextSiz
     let keys = catalog.entries.keys_view()
     for k in keys {
         if catalog.entries.lookup(k) is .Some(item) {
-            context_add_size(mut report, "Tool catalog", item.group, item.chars, 1)
+            context_add_size(mut report, "Tool catalog", item.group, item.chars-item.tot_chars, 1)
+            context_add_size(mut report, "Tool catalog", "Tot tools", item.tot_chars, item.tot_count)
         }
     }
 }
@@ -569,6 +590,13 @@ priv fn add_codex_rollout_item(
                     "Workspace rules"
                 } else if text == base {
                     "Base instructions"
+                } else if role == "developer" && (text==coordinator_instructions("tot-chat:") ||
+                           text==coordinator_instructions("tot-project-bot:") || text==coordinator_instructions("tot-persona:")) {
+                    "Tot instructions"
+                } else if setup && trimmed.starts_with("<permissions instructions>") {
+                    "Permissions"
+                } else if setup && trimmed.starts_with("<tools>") {
+                    "Tool directory"
                 } else if role == "developer" {
                     "Developer instructions"
                 } else {
@@ -977,7 +1005,7 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
     let report = make_context_sizes()
     context_add_opt_value(mut report, "Summary", "Compacted history", compact_summary, 1)
     if active_id!="" && history_origin=="native" {
-        context_add_str(mut report,"System","Role instructions",coordinator_instructions(thread),1)
+        context_add_str(mut report,"System","Tot instructions",coordinator_instructions(thread),1)
     }
     let seen_messages = Set.new<str>()
     {
