@@ -154,11 +154,14 @@ final class BackendClient {
         _ = try? await readSetting(path, cacheAs: path)
     }
 
+    /// Reads personas without the project catalog. Older hosts ignore the query and send both.
+    static let personasPath = "/api/act-as?view=personas"
+
     func warmSettings() {
         guard !warmedSettings else { return }
         warmedSettings = true
         // Keep speculative reads bounded so the conversation socket and foreground reads take priority.
-        for paths in [["/api/projects", "/api/act-as", "/api/routines?includeHistory=1", "/api/workflows"],
+        for paths in [["/api/projects", Self.personasPath, "/api/routines?includeHistory=1", "/api/workflows"],
                       ["/api/providers", "/api/machines", "/api/environments", "/api/host-links", "/api/host-app-update", "/api/host-app-update-policy"] + (record.fullControl ? ["/api/app-connections"] : [])] {
             Task(priority: .utility) { [weak self] in
                 for path in paths {
