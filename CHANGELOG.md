@@ -109,6 +109,7 @@
 - Tot chat retries messages automatically when another host update briefly blocks delivery. If the host stays busy, Tot tells you to retry the message.
 - Long questions in desktop chat scroll above the answers so you can see the choices or start typing a reply right away.
 - Tot uses less CPU while idle. The sidebar looks up persona settings directly, reuses unchanged worker history, and skips repeated checks of an empty In flight list.
+- The desktop sidebar updates with far less data when you pin a project, read a reply or a bot starts or stops. Finished workers download again only when they change.
 - Desktop updates free the space used by temporary database copies once the new Blood host is verified and saved.
 - Fixed repeated sidebar refreshes that used CPU and left activity and worker status unavailable in large workspaces.
 - The project sidebar loads much faster on hosts with many projects, and no longer fails to load once projects have accumulated thousands of worker threads.

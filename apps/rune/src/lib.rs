@@ -785,26 +785,34 @@ impl State {
         let revision = if self.embedded || startup { None } else {
             self.catalog.resumable_worker_revision().map(str::to_owned)
         };
+        let environment = self.catalog.environment_id.clone();
         let history = (!self.embedded && !startup).then(|| {
             self.catalog.project_bots.iter().map(|p| {
-                (p.id.clone(), (p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
+                (p.id.clone(), (p.project_id.clone(), p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
                     p.workers.iter().map(|w| w.thread_id.clone()).collect::<Vec<_>>()))
             }).collect::<std::collections::HashMap<_, _>>()
         });
         self.refresh.request(move || {
             let mut catalog = host.read_catalog(false, settled_project.as_deref(), startup, revision.as_deref())?;
+            // The host confirmed that the finished workers in memory are exact, even
+            // when a project's activity or current workers changed.
+            let exact = revision.is_some() && revision == catalog.worker_history_revision
+                && environment == catalog.environment_id;
             if let Some(history) = history && catalog.activity_workers_current == Some(true) {
                 for project in &mut catalog.project_bots {
                     if project.settled_workers.is_some() || project.thread_id.is_none() { continue; }
-                    if history.get(&project.id).is_some_and(|(root, activity, loaded, ids)| {
-                        *loaded && *activity == project.last_activity_at_ms && root == &project.thread_id &&
-                            ids.iter().all(|id| project.workers.iter().any(|w| &w.thread_id == id))
+                    if history.get(&project.id).is_some_and(|(repo, root, activity, loaded, ids)| {
+                        *loaded && root == &project.thread_id && (exact && repo == &project.project_id
+                            || *activity == project.last_activity_at_ms &&
+                                ids.iter().all(|id| project.workers.iter().any(|w| &w.thread_id == id)))
                     }) { continue; }
                     if let Ok(snapshot) = host.catalog(false, Some(&project.id))
                         && snapshot.environment_id == catalog.environment_id
                         && let Some(found) = snapshot.project_bots.into_iter().find(|p|
                             p.id == project.id && p.thread_id == project.thread_id && p.project_id == project.project_id)
                     {
+                        // A later read may not match the revision this catalog came with.
+                        catalog.worker_history_revision = None;
                         project.settled_workers = found.settled_workers;
                     }
                 }

@@ -99,10 +99,26 @@ fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Are
     assert startup.get("activityWorkersCurrent")? == .Bool(true)
     assert startup.get("pullEvents")? == wh_json(queue)?.get("pullEvents")?
     let revision=attr(startup,"workerRevision")
+    let history=attr(startup,"workerHistoryRevision")
+    assert history.len()==64 && history!=revision
     assert revision.len()==64 && startup.get("projectBots")?.at(0)?.get_view("settledWorkers").is_some()
     let compact=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: $revision"],200)?
     assert attr(compact,"workerRevision")==revision
     assert compact.get("projectBots")?.at(0)?.get_view("settledWorkers").is_none()
+    // A pin changes the inventory but not the finished workers. The older revision
+    // gets everything, the finished-worker revision gets everything except those.
+    let pins=setting(h.host,"project-pins:$env","[]")?
+    save_setting(h.host,"project-pins:$env","[\"${h.project}\"]")?
+    let pinned=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: $revision"],200)?
+    assert attr(pinned,"workerRevision")!=revision && attr(pinned,"workerHistoryRevision")==history
+    assert pinned.get("projectBots")?.at(0)?.get_view("settledWorkers").is_some()
+    let resumed=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: $history"],200)?
+    assert attr(resumed,"workerRevision")==attr(pinned,"workerRevision") && attr(resumed,"workerHistoryRevision")==history
+    assert scalar(h.host,"SELECT json_group_array(json_remove(value,'$.settledWorkers') ORDER BY key) FROM json_each(?)",
+        std.json.encode(pinned.get("projectBots")?),"")?==std.json.encode(resumed.get("projectBots")?)
+    let relaunched=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Startup: 1","X-Tot-Worker-Revision: $history"],200)?
+    assert relaunched.get("projectBots")?==pinned.get("projectBots")?
+    save_setting(h.host,"project-pins:$env",pins)?
     let full=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: stale"],200)?
     assert full.get("projectBots")?==startup.get("projectBots")?
     let detail = review_call(h,"read",1,"{}",200)?
