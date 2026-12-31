@@ -1179,7 +1179,7 @@ fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() 
         s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
             thread_id: "saved".into(), title: "Verify earlier layout".into(),
             ..Default::default()
-        }]);
+        }].into());
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
         press(&mut rt, "open-team");
@@ -1223,7 +1223,7 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
                 thread_id: "stopped-neon".into(), title: "Make Tot interactions faster".into(),
                 model: Some("gemini-4-neon".into()), driver_kind: Some("antigravity".into()),
                 status: Some("interrupted".into()), settled: Some(true), reasoning_label: None,
-            }]);
+            }].into());
             s.expanded_settled.insert("project".into());
             s.show_team = !flight;
             s.show_flight_inspector = flight;
@@ -1316,7 +1316,7 @@ fn composer_flight_popover_fits_and_scrolls_to_the_last_snoozed_worker() {
         s.catalog.project_bots[0].workers.push(last);
         s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
             thread_id: "settled".into(), title: "Finished history".into(), ..Default::default()
-        }]);
+        }].into());
         let mut rt = Runtime::new(s, view, dims, Env::new(true, 1.));
         for font in crate::APP_FONTS { rt.add_font(*font); }
         rt.set_font_families(crate::APP_FAMILIES.0, crate::APP_FAMILIES.1);
@@ -1428,7 +1428,7 @@ fn team_inset_native_snapshots() {
             s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
                 thread_id: "saved".into(), title: "Verify earlier layout".into(),
                 ..Default::default()
-            }]);
+            }].into());
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,
