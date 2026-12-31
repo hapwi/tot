@@ -9,6 +9,7 @@
 - In Blood mode, a bead rolls over the top of the Tot chat button and a thin wet edge lingers around the sides after the sidebar drips dry.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - The project sidebar refreshes much faster in large workspaces after you stash a prompt, edit your custom style or refresh pull requests.
+- Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
 - iPhone Settings loads personas with much less data when your projects have many finished workers, so Personas opens sooner on slow connections.
@@ -19,6 +20,7 @@
 - The name pill in desktop chat now sits slightly behind the orb.
 - Fixed project updates failing to reach the project bot on hosts with long settings histories or a saved default Codex tier that the selected model no longer lists.
 - Fixed a desktop update failure that could roll back the update while restoring persona chats on hosts with a large settings history.
+- The project list opens much faster on upgraded hosts with hundreds of projects and saved message activity.
 - Tot starts faster, uses less memory on startup, and loads long chat history, persona catalogs, and host identity much more quickly. Desktop orb and Blood mode animations also render with less CPU work.
 - Project chats and worker conversations open faster when your account has many photos in other chats.
 - Browse personas beside your conversation on desktop, with recent messages, timestamps and unread indicators.
@@ -28,6 +30,7 @@
 - Tot chat stays quick during a reply, even when your account has many photos and files in other chats.
 - Choose a linked Git worktree from the branch picker, or open its local edits directly from Project changes. Clean worktrees stay out of the changes menu.
 - Project changes scans checkouts in parallel after chat loads, shows results as they arrive and refreshes cached rows when reopened. It includes untracked files, binary edits and renames even when line totals are zero, across Source, GitHub and other Git origins.
+- The desktop sidebar applies project updates with less work when you have many finished workers.
 - Chat messages move smoothly with the desktop sidebar as it opens and closes, wrapping once at the new width.
 
 - Click the drop beside Settings to toggle Blood mode. The desktop orb turns red and animated drops run down the sidebar when motion is enabled.
@@ -377,8 +380,10 @@
 - Eligible project routines can read several exact pull request snapshots in one tool call. Retries for cancelled GitHub deliveries report the cancelled run, and a failed CI event can be retried if its routine was not saved.
 
 - Recurring time-based Main Tot routines can continue from a verified previous result finished within 15 minutes when their saved configuration and provider context haven’t changed.
+- Tot uses much less CPU in the background on hosts with a long routine history. Checking for due routines no longer slows down as past runs add up.
 
 - Routines in desktop Settings show the trigger, next eligibility, last outcome, and whether a run continued. The status list no longer downloads full run histories. Eligible GitHub and webhook routines offer setup with explicit key replacement confirmation.
+- Routines load quickly on iPhone even with a long run history, and hold up other requests to Tot far less.
 
 - GitHub pull request links in chat show verified open, draft, closed, and merged states. Failed checks are called out separately, and multiple merge receipts keep the PR numbers visible.
 

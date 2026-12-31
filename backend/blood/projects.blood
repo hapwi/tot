@@ -51,9 +51,13 @@ fn project_index(tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbE
     let projects: Vec<std.json.Value> = Vec.new()
     if env != "" {
         let recent = setting(tx, "project-message-recency:$env", "{}")?
-        let rows = statement(tx, r#"SELECT p.value FROM settings s, json_each(s.value,'$.projects') p
-            LEFT JOIN json_each(?) r ON r.key=json_extract(p.value,'$.id') WHERE s.key='discovery'
-            ORDER BY coalesce(julianday(r.value),2440587.5) DESC,json_extract(p.value,'$.title') COLLATE NOCASE"#, [recent.clone()])?
+        // Join on plain columns so the engine can hash them. Comparing against
+        // json_extract() rescans the full recency map for every project.
+        let rows = statement(tx, r#"WITH p AS (SELECT p.value body,json_extract(p.value,'$.id') id,json_extract(p.value,'$.title') title
+              FROM settings s, json_each(s.value,'$.projects') p WHERE s.key='discovery'),
+            r AS (SELECT key id,value at FROM json_each(?))
+            SELECT p.body FROM p LEFT JOIN r ON r.id=p.id
+            ORDER BY coalesce(julianday(r.at),2440587.5) DESC,p.title COLLATE NOCASE"#, [recent.clone()])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? {
             let project = std.json.decode<std.json.Value>(column(rows, 0)?)?

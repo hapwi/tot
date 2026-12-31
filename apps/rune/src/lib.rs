@@ -1229,16 +1229,7 @@ impl State {
         match result {
             Ok(mut catalog) => {
                 let same_environment = catalog.environment_id == self.catalog.environment_id;
-                if same_environment && catalog.environment_id.is_some() {
-                    for project in &mut catalog.project_bots {
-                        if project.settled_workers.is_none()
-                            && let Some(previous) = self.catalog.project_bots.iter().find(|old|
-                                old.id == project.id && old.project_id == project.project_id && old.thread_id == project.thread_id)
-                        {
-                            project.settled_workers.clone_from(&previous.settled_workers);
-                        }
-                    }
-                }
+                catalog.keep_settled_workers(&self.catalog);
                 let changed_environment = !same_environment && self.catalog.environment_id.is_some();
                 if changed_environment {
                     self.recent.clear();

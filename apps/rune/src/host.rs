@@ -73,8 +73,9 @@ pub struct Channel {
     pub subagents: std::collections::HashMap<String, Vec<Worker>>,
     #[serde(default, skip_serializing)]
     pub issue_links: std::collections::HashMap<String, Vec<LinkedIssue>>,
+    /// Shared because catalog updates that omit finished workers keep the previous ones.
     #[serde(default, skip_serializing)]
-    pub settled_workers: Option<Vec<SettledWorker>>,
+    pub settled_workers: Option<std::sync::Arc<[SettledWorker]>>,
     #[serde(default)]
     #[serde(skip_serializing)]
     pub working: bool,
@@ -491,6 +492,25 @@ impl Catalog {
         (self.environment_id.is_some() && self.activity_workers_current == Some(true)
             && revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit())
             && self.project_bots.iter().all(|p| p.settled_workers.is_some())).then_some(revision)
+    }
+
+    /// Shares the finished workers the host left out from the previous catalog of the
+    /// same environment and exact project conversation. An empty list is not left out.
+    pub(crate) fn keep_settled_workers(&mut self, previous: &Catalog) {
+        if self.environment_id.is_none() || self.environment_id != previous.environment_id
+            || self.project_bots.iter().all(|p| p.settled_workers.is_some()) { return; }
+        fn identity(p: &Channel) -> (&str, Option<&str>, Option<&str>) {
+            (&p.id, p.project_id.as_deref(), p.thread_id.as_deref())
+        }
+        let mut held = std::collections::HashMap::with_capacity(previous.project_bots.len());
+        for old in &previous.project_bots {
+            held.entry(identity(old)).or_insert(&old.settled_workers);
+        }
+        for project in &mut self.project_bots {
+            if project.settled_workers.is_none() && let Some(rows) = held.get(&identity(project)).copied() {
+                project.settled_workers.clone_from(rows);
+            }
+        }
     }
 }
 
@@ -1789,9 +1809,65 @@ mod tests {
         assert!(saved.get("workerRevision").is_none());
         catalog.project_bots[0].settled_workers = None;
         assert_eq!(catalog.resumable_worker_revision(), None);
-        catalog.project_bots[0].settled_workers = Some(Vec::new());
+        catalog.project_bots[0].settled_workers = Some(Default::default());
         catalog.activity_workers_current = Some(false);
         assert_eq!(catalog.resumable_worker_revision(), None);
+    }
+
+    #[test]
+    fn omitted_finished_workers_are_shared_only_with_the_exact_project_conversation() {
+        let read = |env: Option<&str>, rows: Value| -> Catalog {
+            serde_json::from_value(json!({ "environmentId":env, "projectBots":rows })).unwrap()
+        };
+        let row = |id: &str, repo: Option<&str>, lead: Option<&str>, settled: Value| json!({
+            "id":id, "name":id, "projectId":repo, "threadId":lead, "settledWorkers":settled
+        });
+        let done = |ids: &[&str]| ids.iter().map(|id| json!({"threadId":id,"title":id})).collect::<Value>();
+        let held = read(Some("env"), json!([
+            row("a", Some("repo"), Some("lead"), done(&["a1", "a2"])),
+            row("b", Some("repo"), Some("lead"), done(&["b1"])),
+            row("b", Some("repo"), Some("lead"), done(&["duplicate"])),
+            row("unread", None, None, Value::Null),
+            row("unread", None, None, done(&["later"])),
+            row("loose", None, None, done(&["l1"])),
+        ]));
+        let omitted = json!([
+            row("loose", None, None, Value::Null),
+            row("b", Some("repo"), Some("lead"), Value::Null),
+            row("b", Some("repo"), Some("lead"), Value::Null),
+            row("unread", None, None, Value::Null),
+            row("new", Some("repo"), Some("lead"), Value::Null),
+            row("a", Some("other"), Some("lead"), Value::Null),
+            row("a", Some("repo"), Some("other"), Value::Null),
+            row("a", Some("repo"), None, Value::Null),
+            row("a", None, Some("lead"), Value::Null),
+            row("a", Some("repo"), Some("lead"), json!([])),
+            row("a", Some("repo"), Some("lead"), done(&["a3"])),
+            row("a", Some("repo"), Some("lead"), Value::Null),
+        ]);
+        let mut next = read(Some("env"), omitted);
+        next.keep_settled_workers(&held);
+        let ids: Vec<_> = next.project_bots.iter().map(|p| p.settled_workers.as_ref()
+            .map(|rows| rows.iter().map(|w| w.thread_id.as_str()).collect::<Vec<_>>())).collect();
+        assert_eq!(ids, [
+            Some(vec!["l1"]), Some(vec!["b1"]), Some(vec!["b1"]), None, None, None, None, None, None,
+            Some(vec![]), Some(vec!["a3"]), Some(vec!["a1", "a2"]),
+        ]);
+        let rows = held.project_bots[0].settled_workers.as_ref().unwrap();
+        assert!(std::sync::Arc::ptr_eq(rows, next.project_bots[11].settled_workers.as_ref().unwrap()));
+        // Replaced catalogs release their share, so nothing keeps finished workers alive.
+        let released = std::sync::Arc::downgrade(rows);
+        drop(held);
+        assert!(released.upgrade().is_some());
+        drop(next);
+        assert!(released.upgrade().is_none());
+
+        for (before, after) in [(Some("env"), Some("other")), (Some("env"), None), (None, Some("env")), (None, None)] {
+            let held = read(before, json!([row("a", Some("repo"), Some("lead"), done(&["a1"]))]));
+            let mut next = read(after, json!([row("a", Some("repo"), Some("lead"), Value::Null)]));
+            next.keep_settled_workers(&held);
+            assert!(next.project_bots[0].settled_workers.is_none(), "{before:?} to {after:?}");
+        }
     }
 
     #[test]
