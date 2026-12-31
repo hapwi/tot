@@ -145,3 +145,131 @@ test "idle polls leave blocked and cancelled requests alone until work is action
         assert background_work_pending(tx,tx)?
     }
 }
+
+test "active request index seeds on upgrade and tracks review, retained and wake states" {
+    provide { std.sys.Host, SQLite.Blood } {
+        std.r#test.with_temp_dir("tot-active-req", |dir: str| -> () {
+            let path = "$dir/tot.db"
+            {
+                let old = SQLite.open(path)
+                assert old!=0
+                defer { let _ = SQLite.close(old) }
+                init_execution(old)?
+                let otx = Tx { db: old }
+                // Simulate an older host store before tot_active_requests existed.
+                run_sql(otx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)",[])?
+                run_sql(otx,r#"INSERT INTO settings VALUES
+                    ('chat-request-review:s:old','{"sessionId":"s","phase":"sent"}'),
+                    ('chat-request-review:s:live','{"sessionId":"s","phase":"pending","retryAt":9999999999999}'),
+                    ('chat-retained-request:done','{"workId":"done","sessionId":"s","retained":true,"status":"addressed"}'),
+                    ('chat-retained-request:off','{"workId":"off","sessionId":"s","retained":false,"status":"pending"}'),
+                    ('chat-retained-request:blk','{"workId":"blk","sessionId":"s","retained":true,"status":"blocked"}')"#,[])?
+            }
+            {
+                let first_up = SQLite.open(path)
+                assert first_up!=0
+                defer { let _ = SQLite.close(first_up) }
+                initialize(first_up)?
+                init_execution(first_up)?
+                let tx = Tx { db: first_up }
+                assert first(tx,"SELECT count(*) FROM tot_active_requests",[],"")?=="2"
+                assert first(tx,"SELECT key FROM tot_active_requests WHERE kind='review'",[],"")?=="chat-request-review:s:live"
+                assert first(tx,"SELECT key FROM tot_active_requests WHERE kind='retained'",[],"")?=="chat-retained-request:blk"
+                run_sql(tx,r#"CREATE TRIGGER reject_reseed BEFORE INSERT ON tot_active_requests
+                    BEGIN SELECT raise(ABORT,'unexpected request reseed'); END"#,[])?
+            }
+            let db = SQLite.open(path)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            // Repeat initialize skips re-seeding without disturbing tracked rows.
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            assert first(tx,"SELECT count(*) FROM tot_active_requests",[],"")?=="2"
+            run_sql(tx,"DROP TRIGGER reject_reseed",[])?
+            run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+            save_setting(tx,"chat-current-session",r#""s""#)?
+            assert !background_work_pending(tx,tx)?
+            // Review transitions: pending (future) -> dispatching -> sent -> pending (due) -> delete.
+            save_setting(tx,"chat-request-review:s:live",r#"{"sessionId":"s","phase":"dispatching"}"#)?
+            assert background_work_pending(tx,tx)?
+            save_setting(tx,"chat-request-review:s:live",r#"{"sessionId":"s","phase":"sent"}"#)?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests WHERE kind='review'",[],"")?=="0"
+            assert !background_work_pending(tx,tx)?
+            save_setting(tx,"chat-request-review:s:live",r#"{"sessionId":"s","phase":"pending","retryAt":0}"#)?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests WHERE kind='review'",[],"")?=="1"
+            assert background_work_pending(tx,tx)?
+            run_sql(tx,"UPDATE settings SET key='untracked' WHERE key='chat-request-review:s:live'",[])?
+            assert first(tx,"SELECT 1 FROM tot_active_requests WHERE kind='review'",[],"")?==""
+            assert !background_work_pending(tx,tx)?
+            run_sql(tx,"UPDATE settings SET key='chat-request-review:s:live' WHERE key='untracked'",[])?
+            assert background_work_pending(tx,tx)?
+            run_sql(tx,"DELETE FROM settings WHERE key='chat-request-review:s:live'",[])?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests WHERE kind='review'",[],"")?=="0"
+            assert !background_work_pending(tx,tx)?
+            // Retained transitions including INSERT OR REPLACE and non-object/malformed JSON.
+            run_sql(tx,"INSERT OR REPLACE INTO settings VALUES('chat-retained-request:blk','{\"workId\":\"blk\",\"sessionId\":\"s\",\"retained\":true,\"status\":\"addressed\"}')",[])?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests WHERE kind='retained'",[],"")?=="0"
+            save_setting(tx,"chat-retained-request:off",r#"{"workId":"off","sessionId":"s","retained":true,"status":"pending"}"#)?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests WHERE kind='retained'",[],"")?=="1"
+            run_sql(tx,"UPDATE settings SET key='chat-retained-request:new' WHERE key='chat-retained-request:off'",[])?
+            assert first(tx,"SELECT key FROM tot_active_requests WHERE kind='retained'",[],"")?=="chat-retained-request:new"
+            run_sql(tx,"UPDATE settings SET key='chat-retained-request:off' WHERE key='chat-retained-request:new'",[])?
+            save_setting(tx,"chat-retained-request:off",r#"{"workId":"off","sessionId":"s","retained":false,"status":"pending"}"#)?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests WHERE kind='retained'",[],"")?=="0"
+            save_setting(tx,"chat-request-review:s:bad","{not-json")?
+            save_setting(tx,"chat-retained-request:null","null")?
+            assert first(tx,"SELECT count(*) FROM tot_active_requests",[],"")?=="0"
+            // Worker wakes: ignore retired and ordered wakes; trigger on active or due phases.
+            save_setting(tx,"worker-wake:old",r#"{"environmentId":"env","phase":"delivered"}"#)?
+            save_setting(tx,"worker-wake:ordered-1",r#"{"environmentId":"env","phase":"dispatching"}"#)?
+            save_setting(tx,"worker-wake:later",r#"{"environmentId":"env","phase":"pending","nextAttemptAt":"2999-01-01T00:00:00.000Z"}"#)?
+            assert !background_work_pending(tx,tx)?
+            for phase in ["dispatching","uncertain","accepted"] {
+                save_setting(tx,"worker-wake:live","{\"environmentId\":\"env\",\"phase\":\"$phase\"}")?
+                assert background_work_pending(tx,tx)?
+            }
+            save_setting(tx,"worker-wake:live",r#"{"environmentId":"env","phase":"pending","nextAttemptAt":"2000-01-01T00:00:00.000Z"}"#)?
+            assert background_work_pending(tx,tx)?
+            save_setting(tx,"worker-wake:live",r#"{"environmentId":"env","phase":"cancelled"}"#)?
+            assert !background_work_pending(tx,tx)?
+        })?
+    }
+}
+
+test "idle shutdown probe uses active run, input and outbox indexes across terminal and live states" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        terminal_init(tx)?
+        save_setting(tx,"pairing:instanceId",r#""inst""#)?
+        let _ = bg_test_setup(tx,tx)?
+        let ord = 1i64
+        for st in ["completed","failed","interrupted","cancelled","rolled_back"] {
+            run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES(?,'t',CAST(? AS INTEGER),'codex','codex',NULL,?,'now','now','{}')",["r-$st","$ord",st.clone()])?
+            ord += 1
+        }
+        run_sql(tx,"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status) VALUES('k1','env-1','t','r-completed','req','h','[]','','now','answered')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,payload_json,status,available_at,created_at,updated_at) VALUES('e1','c1','t','provider-turn.start','{}','succeeded','now','now','now')",[])?
+        assert native_idle(tx,"inst")?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('r-live','t',6,'codex','codex',NULL,'running','now',NULL,'{}')",[])?
+        assert !native_idle(tx,"inst")?
+        assert native_idle(tx,"inst",r#"["r-live"]"#)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at='now' WHERE run_id='r-live'",[])?
+        assert native_idle(tx,"inst")?
+        run_sql(tx,"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status) VALUES('k2','env-1','t','r-live','req2','h','[]','','now','pending')",[])?
+        assert !native_idle(tx,"inst")?
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='answered' WHERE key='k2'",[])?
+        assert native_idle(tx,"inst")?
+        run_sql(tx,"INSERT INTO orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,payload_json,status,available_at,created_at,updated_at) VALUES('e2','c2','t','provider-turn.start','{}','pending','now','now','now')",[])?
+        assert !native_idle(tx,"inst")?
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='running' WHERE effect_id='e2'",[])?
+        assert !native_idle(tx,"inst")?
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded' WHERE effect_id='e2'",[])?
+        assert native_idle(tx,"inst")?
+    }
+}

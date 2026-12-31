@@ -189,6 +189,11 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
 // replaced the first result. Never hold an unrelated user request behind it.
 fn ready_project_origins(host: Tx, tx: Tx, env: str, pending: str, thread: str, parent_run: str="") -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
+    // Both the read-only poll and the delivery transaction call this.
+    // An empty returns index needs no assignment or run history.
+    if first(tx,"SELECT 1 FROM tot_project_handoffs INDEXED BY tot_project_returns WHERE report IS NULL LIMIT 1",[],"")?=="" {
+        return "[]"
+    }
     let rows = statement(tx,r#"SELECT h.origin,m.thread_id,m.run_id FROM tot_project_handoffs h
         JOIN tot_project_inputs b USING(source_id)
         JOIN tot_chat_delivery m ON m.message_id=h.origin

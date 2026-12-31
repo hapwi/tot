@@ -14,22 +14,26 @@ fn native_idle(tx: Tx, instance: str, runs: str="[]") -> bool needs { SQLite } f
     // Work stops use the literal "stop:" prefix. Seek directly to those
     // keys for the idle probe and the check that commits shutdown.
     if first(tx,"SELECT 1 FROM settings WHERE key>='stop:' AND key<'stop;' AND value->>'completed'=0 LIMIT 1",[],"")? != "" { return false }
+    if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs INDEXED BY tot_active_runs
+        WHERE status NOT IN ('completed','failed','interrupted','cancelled','rolled_back')
+          AND run_id NOT IN (SELECT value FROM json_each(?1)) LIMIT 1"#,[runs.clone()],"")? != "" { return false }
+    if first(tx,r#"SELECT 1 FROM tot_pending_inputs INDEXED BY tot_retention_decisions
+        WHERE status IN ('pending','answering','sent') LIMIT 1"#,[],"")? != "" { return false }
+    for status in ["pending","running"] {
+        if first(tx,r#"SELECT 1 FROM orchestration_v2_effect_outbox
+            WHERE status=?1 AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
+                'provider-turn.interrupt','checkpoint.capture','runtime-request.respond') LIMIT 1"#,[status.clone()],"")? != "" { return false }
+    }
     if first(tx,r#"SELECT 1 WHERE
-        EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
-            WHERE run_id NOT IN (SELECT value FROM json_each(?1)) AND status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
-        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
             WHERE ((payload_json->>'activeRunId' IS NOT NULL OR payload_json->>'status' IN ('preparing','queued','starting','running','waiting'))
                 AND (t.thread_id NOT IN (SELECT thread_id FROM tot_codex_starts WHERE run_id IN (SELECT value FROM json_each(?1)))
                 OR t.payload_json->>'activeRunId' NOT IN (SELECT value FROM json_each(?1))))
             OR json_array_length(payload_json,'$.pendingBackgroundTasks')>0)
-        OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE status IN ('pending','answering','sent'))
         OR EXISTS(SELECT 1 FROM tot_codex_starts WHERE run_id NOT IN (SELECT value FROM json_each(?1)))
         OR EXISTS(SELECT 1 FROM tot_local_captures)
         OR EXISTS(SELECT 1 FROM tot_terminals WHERE status IN ('starting','running'))
-        OR EXISTS(SELECT 1 FROM tot_terminal_leases)
-        OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')
-            AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
-                'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))"#,[runs.clone()],"")? != "" { return false }
+        OR EXISTS(SELECT 1 FROM tot_terminal_leases)"#,[runs.clone()],"")? != "" { return false }
     !legacy_work_pending(tx)?
 }
 
