@@ -29,7 +29,18 @@ test "direct worker results require the original human main chat turn" {
         run_sql(tx,"INSERT INTO tot_worker_results VALUES('result','tot-chat:session','epoch',NULL)",[])?
         let chat = std.json.decode<std.json.Value>(r#"{"id":"session","epoch":"epoch","threadId":"tot-chat:session","environmentId":"env"}"#)?
         assert background_work_pending(tx,tx)?
+        // A continuation supersedes the completed original until it finishes.
+        run_sql(tx,"SAVEPOINT continued",[])?
+        run_sql(tx,"INSERT INTO tot_codex_resumes VALUES('result','env','worker','resumed','resume','{}')",[])?
+        run_sql(tx,"INSERT INTO tot_worker_continuations VALUES('result','resumed','{}')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('resumed','worker',2,'codex','codex',NULL,'running','now',NULL,'{}')",[])?
+        assert !background_work_pending(tx,tx)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='failed' WHERE run_id='resumed'",[])?
+        assert background_work_pending(tx,tx)?
+        run_sql(tx,"ROLLBACK TO continued",[])?
+        run_sql(tx,"RELEASE continued",[])?
         run_sql(tx,"UPDATE tot_worker_results SET message_id='human'",[])?
+        assert !background_work_pending(tx,tx)?
         assert worker_events(tx,tx,chat,"[]")? == "[]"
         run_sql(tx,"UPDATE tot_worker_results SET message_id=NULL",[])?
         let events = worker_events(tx,tx,chat,"[]")?

@@ -191,6 +191,14 @@ test "execution migration upgrades pre-foundation V2 tables, legacy V2 log, outb
         assert first(tx,"SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='other_trigger'",[],"")?=="1"
         // Repeat call must remain idempotent.
         init_execution(db)?
+        // A verified reopen must leave the historical receipt import alone,
+        // even though an insert would be ignored by ON CONFLICT.
+        run_sql(tx,"INSERT INTO tot_quit_guard VALUES(1)",[])?
+        run_sql(tx,r#"CREATE TRIGGER guard_reimport BEFORE INSERT ON orchestration_command_receipts
+            BEGIN SELECT raise(ABORT,'unexpected receipt import'); END"#,[])?
+        init_execution(db,true)?
+        assert first(tx,"SELECT 1 FROM tot_quit_guard",[],"")?==""
+        run_sql(tx,"DROP TRIGGER guard_reimport",[])?
 
         // Verify Foundation backfills preserve exact instance/driver identities.
         assert first(tx, "SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id='thread:legacy'", [], "")? == "codex_custom"

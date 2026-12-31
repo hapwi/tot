@@ -221,6 +221,7 @@ pub struct RawPreferences {
     pub detailed_replies: Option<bool>,
     pub progress_updates: Option<bool>,
     pub prompt_suggestions: Option<bool>,
+    pub delete_old_tool_calls: Option<bool>,
     pub custom_instructions: Option<String>,
     pub hapstack: Option<bool>,
 }
@@ -247,6 +248,7 @@ impl RawPreferences {
             detailed_replies: self.detailed_replies.unwrap_or(false),
             progress_updates: self.progress_updates.unwrap_or(true),
             prompt_suggestions: self.prompt_suggestions.unwrap_or(true),
+            delete_old_tool_calls: self.delete_old_tool_calls.unwrap_or(true),
             custom_instructions: self.custom_instructions.unwrap_or_default(),
             hapstack: self.hapstack.unwrap_or(true),
         }
@@ -261,6 +263,7 @@ pub struct HostPreferences {
     pub detailed_replies: bool,
     pub progress_updates: bool,
     pub prompt_suggestions: bool,
+    pub delete_old_tool_calls: bool,
     pub custom_instructions: String,
     pub hapstack: bool,
 }
@@ -274,6 +277,7 @@ impl Default for HostPreferences {
             detailed_replies: false,
             progress_updates: true,
             prompt_suggestions: true,
+            delete_old_tool_calls: true,
             custom_instructions: String::new(),
             hapstack: true,
         }
@@ -299,6 +303,10 @@ pub struct PreferencesPatch {
     pub progress_updates: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_old_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clean_old_tool_calls_now: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

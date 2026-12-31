@@ -906,7 +906,8 @@ impl DesktopSurfacesState {
             let synced_appearance = saved.theme.is_some() || saved.motion.is_some();
             let notice = if saved.nickname.is_some() { "Saved assistant name." }
                 else if saved.custom_instructions.is_some() { "Saved instructions." }
-                else if saved.hapstack.is_some() { "Saved to host." }
+                else if saved.clean_old_tool_calls_now.is_some() { "Cleanup queued on the host." }
+                else if saved.hapstack.is_some() || saved.delete_old_tool_calls.is_some() { "Saved to host." }
                 else { "Saved reply settings." };
             if let Err(error) = result {
                 self.prefs_save_error.get_or_insert(error);
@@ -1947,6 +1948,19 @@ impl DesktopSurfacesState {
             ..PreferencesPatch::default()
         };
         self.dispatch_prefs_save(patch);
+    }
+
+    pub(crate) fn toggle_old_tool_cleanup(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        self.host_prefs.delete_old_tool_calls = !self.host_prefs.delete_old_tool_calls;
+        self.dispatch_prefs_save(PreferencesPatch {
+            delete_old_tool_calls: Some(self.host_prefs.delete_old_tool_calls),
+            ..PreferencesPatch::default()
+        });
     }
 
     pub(crate) fn toggle_hapstack(&mut self) {

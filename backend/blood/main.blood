@@ -775,19 +775,20 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
     }
 }
 
-// Prove the complete database once under the exclusive host lock. All
-// runtime writers see this same private store. Repeating the B-tree and
-// freelist walk on every other worker's WAL commit stalls the whole host.
-fn open_host_database(serve: bool) -> u64 needs { SQLite, std.sys.Fs } fails { std.sys.IoError } {
-    let checked = SQLite.open(PRIMARY_STORE)
-    if checked==0 || !serve { return checked }
-    defer { let _ = SQLite.close(checked) }
-    let identity = std.sys.Fs.lstat(PRIMARY_STORE)?.file_id()
-    if identity.is_none() { return 0 }
+// Runtime writers share one admission under the exclusive host lock. Reuse
+// it only for an unchanged, cleanly closed store. Otherwise walk every tree
+// and the freelist before opening the first runtime connection.
+fn open_host_database(serve: bool, saved: Option<std.sys.Stat>) -> u64 needs { SQLite, std.sys.Fs } fails { std.sys.IoError } {
+    if !serve { return SQLite.open(PRIMARY_STORE) }
+    let checked = if saved.is_none() { SQLite.open(PRIMARY_STORE) } else { 0u64 }
+    if checked==0 && saved.is_none() { return 0 }
+    defer { if checked!=0 { let _ = SQLite.close(checked) } }
+    let before = std.sys.Fs.lstat(PRIMARY_STORE)?
+    if before.file_id().is_none() || (saved is .Some(meta) && meta!=before) { return 0 }
     let db = SQLite.open_runtime()
     if db==0 { return 0 }
     let current = try std.sys.Fs.lstat(PRIMARY_STORE)
-    if current is .Ok(meta) && meta.file_id()==identity { return db }
+    if current is .Ok(meta) && meta.file_id()==before.file_id() && (saved.is_none() || meta==before) { return db }
     let _ = SQLite.close(db)
     0
 }
@@ -873,9 +874,27 @@ pub fn main() -> u8 {
                 if !bound { retire_split()? }
             }
             if archive=="1" && !std.sys.Fs.exists(PRIMARY_STORE)? { return 1u8 }
-            let db = open_host_database(!preparing && archive=="")?
+            // The updater never consumes the old host's shutdown receipt. It
+            // can bridge an older host only across this verified handoff.
+            let installed = packaged && !split && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE)
+            let updating = installed && backup.is_some()
+            let serve = !preparing && archive==""
+            let store: Option<HostStore> = if installed && (updating || (serve && leased)) {
+                managed_store(PRIMARY_STORE,pinned ?? "",expected ?? "")
+            } else { .None }
+            let saved: Option<std.sys.Stat> = if serve && store is .Some(host) { take_host_admission(host) ?? .None } else { .None }
+            let handoff: Option<str> = if updating && store is .Some(host) && backup is .Some(previous) {
+                update_handoff(host,previous) ?? .None
+            } else { .None }
+            let db = if updating { SQLite.open_source(PRIMARY_STORE) }
+                else { open_host_database(serve,saved)? }
             if db == 0 { return 1u8 }
-            defer { let _ = SQLite.close(db) }
+            let clean = false
+            defer {
+                let stopped = clean && !SQLite.in_transaction(db)
+                let code = SQLite.close(db)
+                if stopped && code==0 && store is .Some(host) { let _ = try save_host_admission(host,handoff) }
+            }
             {
                 if archive == "1" { return import_photos(db)? }
                 let execution = db
@@ -886,17 +905,24 @@ pub fn main() -> u8 {
                 require_v2_store(Tx { db })?
                 check_host_reader(Tx { db })?
                 if preparing && bound {
-                    let _ = check_blood_execution_version(Tx { db })?
+                    let schema = check_blood_execution_version(Tx { db })?
                     if !split && backup is .Some(previous) {
-                        save_update_store(db,PRIMARY_STORE,previous)?
+                        if updating {
+                            snapshot_stopped_host(db,PRIMARY_STORE,previous,pinned ?? "",expected ?? "")?
+                        } else { save_update_store(db,PRIMARY_STORE,previous)? }
                     }
                     // An installed host already has selection, provider and
                     // workspace state. Avoid a second initialization on update.
                     let output = prepare_host(Tx { db },release,root,executable,requested,pinned ?? "",expected ?? "")?
+                    // Only the old writer's committed shutdown, a verified
+                    // snapshot and an unchanged, sidecar-free file qualify.
+                    let stopped = handoff.is_some() && schema.schema_version>0 &&
+                        (first(Tx { db },"SELECT 1 FROM tot_quit_guard WHERE stopping=1",[],"") ?? "")=="1"
                     std.sys.Stdio.write_out("$output\n")?
+                    clean = stopped
                     return 0u8
                 }
-                init_execution(db)?
+                init_execution(db,saved.is_some())?
                 initialize(db)?
                 try { transaction(db,true,|mut tx: Tx| -> () { recover_persona_mains(tx)? })? } catch {
                     DbError { code } => {
@@ -959,8 +985,18 @@ pub fn main() -> u8 {
                         environment = local.clone()
                     }
                 }
+                let stmt_cache = std.sync.Shared.new_mutex(StmtCache { pools: Map.new(), active: Map.new() })
+                defer {
+                    drain_stmt_cache(stmt_cache,0)
+                    std.sync.Shared.release_mutex(move stmt_cache)
+                }
                 if environment!="" {
-                    startup_reconcile(db,execution,environment)?
+                    // Reuse the same prepared queries across historical usage
+                    // receipts, then release them before further schema setup.
+                    provide { SQLite.Cached(stmt_cache) } {
+                        startup_reconcile(db,execution,environment,saved.is_some())?
+                    }
+                    drain_stmt_cache(stmt_cache,0)
                 }
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
@@ -1019,11 +1055,6 @@ pub fn main() -> u8 {
                 defer std.sync.Shared.release_mutex(move inbox)
                 let changes = std.sync.Shared.new_mutex(HostChanges { recent: [] })
                 defer std.sync.Shared.release_mutex(move changes)
-                let stmt_cache = std.sync.Shared.new_mutex(StmtCache { pools: Map.new(), active: Map.new() })
-                defer {
-                    drain_stmt_cache(stmt_cache,0)
-                    std.sync.Shared.release_mutex(move stmt_cache)
-                }
                 let slow_cfg = SlowConfig {
                     usage_ready, port, is_viewer: false,
                     executable: executable.clone(), claude_executable: claude_executable.clone(),
@@ -1100,6 +1131,7 @@ pub fn main() -> u8 {
                         }
                     }
                 }
+                clean = true
                 0u8
             }
         } catch {

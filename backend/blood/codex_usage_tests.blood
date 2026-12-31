@@ -203,10 +203,12 @@ test "run-usage sync is idempotent, recovers across restarts, and preserves exte
             ('turn-ext','ext-thread','pt-ext','n-ext','a-ext',1,'completed',?1,?1,
                 '{"id":"turn-ext","turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":888,"outputTokens":88,"hasSubagents":false}}')"#, [now.clone()])?
 
-        sync_run_usage(host, tx, "tot-chat:s1", r#"["other"]"#)?
+        sync_run_usage(host, tx, "tot-chat:s1", r#"["other","r-pb"]"#)?
         assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "2"
-        sync_run_usage(host, tx, "tot-chat:s1", r#"["r-main"]"#)?
+        sync_run_usage(host, tx, "tot-chat:s1", r#"["r-main","r-main","r-pb"]"#)?
         assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "3"
+        sync_run_usage(host, tx, "tot-project-bot:pb1")?
+        assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "4"
         sync_run_usage(host, tx, "")?
         // 3 local turns + 2 seeded receipts = 5 total (external thread and subagent provider thread excluded).
         assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "5"
@@ -234,6 +236,25 @@ test "run-usage sync is idempotent, recovers across restarts, and preserves exte
         sync_run_usage(host, tx, "")?
         run_sql(host, "DROP TRIGGER no_repeat_usage", [])?
         run_sql(host, "DROP TRIGGER no_insert_usage", [])?
+
+        // A clean restart catches up from the last committed event. Only
+        // the turn in the new event is revisited, even for a late correction.
+        sync_startup_usage(host,tx,env,false)?
+        run_sql(host,"DELETE FROM settings WHERE key IN (?,?)",[main_key.clone(),pb_key.clone()])?
+        sync_startup_usage(host,tx,env,true)?
+        assert setting(host,main_key,"")?==""
+        for (id,turn) in [("first","turn-main"),("again","turn-main"),("sub","turn-sub"),("missing","unknown")] {
+            let _ = append_event(tx,Event {
+                id: "usage-correction-$id", kind: "thread", stream: "tot-chat:s1", event_type: "provider-turn.updated",
+                occurred: now.clone(), actor: "server", payload: std.json.decode<std.json.Value>("{\"id\":\"$turn\"}")?,
+                metadata: std.json.decode<std.json.Value>("{}")?
+            })?
+        }
+        sync_startup_usage(host,tx,env,true)?
+        assert setting(host,main_key,"")?!="" && setting(host,pb_key,"")?==""
+        assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "4"
+        sync_startup_usage(host,tx,env,false)?
+        assert setting(host,pb_key,"")?!=""
 
         // Upgrading a partial receipt preserves the original recordedAt timestamp.
         let orig_at = scalar(host, "SELECT ?->>'recordedAt'", w_saved, "")?

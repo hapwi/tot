@@ -40,7 +40,7 @@ When Tot finds an update, an **Updates available** icon appears beside Settings 
 
 Rune downloads the exact release assets using short-lived URLs from the connected host, verifies their sizes and checksums, and stages them beside the installed app. On Mac it also checks the bundle identifier, architecture and version. A Developer ID installation requires the expected team signature and a successful Gatekeeper assessment. Linux installs using the managed launcher update the original AppImage. If the app reports a manual installation is required, use the matching installer from the stable release.
 
-A paired desktop updates its own app. The hosting desktop also stages the matching Blood release, waits for work to finish, snapshots both databases and verifies the new process. See [the host lifecycle](app-host-lifecycle.md).
+A paired desktop updates its own app. The hosting desktop also stages the matching Blood release, waits for work to finish, snapshots the host database and verifies the new process. See [the host lifecycle](app-host-lifecycle.md).
 
 ## Choose a host or connect to an existing Tot
 

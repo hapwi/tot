@@ -264,7 +264,7 @@ priv fn tailnet_wanted(host: Tx) -> str needs { SQLite } fails { DbError } {
 
 // Keeps the helper running while private networking is on. Its sign-in link
 // only goes to Settings, never to a log.
-fn serve_tailnet(program: str, local: str, relay_hints: std.sync.Channel<u8>) needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+fn serve_tailnet(program: str, local: str, relay_hints: std.sync.Channel<u8>) needs { std.tasks.Tasks, SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
@@ -284,10 +284,10 @@ fn serve_tailnet(program: str, local: str, relay_hints: std.sync.Channel<u8>) ne
                     next_repair = std.sys.Clock.now()+30000000000
                 }
                 if failures>0 { tailnet_state(host,"disabled","","","")?; failures = 0 }
-                std.sys.Clock.sleep(std.time.millis(1000))
+                std.tasks.sleep(std.time.millis(1000)) ?? return
                 continue
             }
-            if failures>3 { std.sys.Clock.sleep(std.time.millis(1000)); continue }
+            if failures>3 { std.tasks.sleep(std.time.millis(1000)) ?? return; continue }
             let ended = run_tailnet(host,program,name,local,relay_hints)?
             if std.tasks.scope_cancelled() { return }
             if !ended { tailnet_state(host,"disabled","","","")?; failures = 0; continue }
@@ -295,7 +295,7 @@ fn serve_tailnet(program: str, local: str, relay_hints: std.sync.Channel<u8>) ne
             tailnet_state(host,"error","","","Tot’s private network stopped. ${if failures>3 { "Turn it off and on to try again." } else { "Tot is trying again." }}")?
             for _ in 0u64..failures*20 {
                 if std.tasks.scope_cancelled() || tailnet_wanted(host)?=="" { break }
-                std.sys.Clock.sleep(std.time.millis(250))
+                std.tasks.sleep(std.time.millis(250)) ?? return
             }
         }
     } catch { _ => std.sys.Stdio.eprintln("Tot's private network helper stopped.") }

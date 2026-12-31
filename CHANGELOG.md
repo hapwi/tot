@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
+- Tot does less background work while idle and no longer stalls updates while checking a finished project report. After a verified shutdown, it reuses database checks, skips completed migrations and catches up on changed turns. Crashes and unexpected database changes still trigger a full check.
+- Desktop updates can reuse more of the previous download, take faster recovery snapshots on supported filesystems, and reconnect sooner. On Linux, Tot can keep the updated host running while the desktop reopens.
 - Messages and queued follow-ups start faster on hosts with many saved attachments. A damaged attachment in another conversation no longer stops a message from starting.
 - In Blood mode, a bead rolls over the top of the Tot chat button and a thin wet edge lingers around the sides after the sidebar drips dry.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.

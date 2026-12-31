@@ -250,6 +250,13 @@ test "sidebar version ignores only writes the sidebar never reads" {
             let writer=Tx { db: worker }
             let quiet=sidebar_seen(tx)?
             assert quiet.is_some()
+            // Saving cleanup progress alone changes neither cache. Edits to
+            // the underlying turn items still count as content changes.
+            let before_cleanup=views_seen(tx)?
+            run_sql(writer,"INSERT INTO tot_retention_state(id,through_sequence) VALUES(1,42)",[])?
+            run_sql(writer,"INSERT INTO tot_retention_pending VALUES(42,1000)",[])?
+            run_sql(writer,"INSERT INTO tot_retention_compactions VALUES('i','t','p','now')",[])?
+            assert sidebar_seen(tx)?==quiet && views_seen(tx)?==before_cleanup
             for key in ["prompt-stash","ui-theme","review-decisions","pull-request-cards","pull-events:[]"] {
                 let before=views_seen(tx)?
                 save_setting(writer,key,"1")?
@@ -271,6 +278,8 @@ test "sidebar version ignores only writes the sidebar never reads" {
             for query in ["INSERT INTO future VALUES('new')","INSERT INTO messages VALUES('m','p','assistant','hi',NULL,'now')",
                 "INSERT INTO tot_environment VALUES(1,'env')",
                 "INSERT INTO orchestration_v2_projection_messages VALUES('m','worker','r','n','assistant',0,'now','now','{}')",
+                "INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES('i','worker',1,'command_execution','completed','now','{}')",
+                "UPDATE orchestration_v2_projection_turn_items SET payload_json='{\"expired\":true}' WHERE turn_item_id='i'",
                 "UPDATE settings SET key='project-pins:other' WHERE key='project-pins:env'"] {
                 let before=sidebar_seen(tx)?
                 run_sql(writer,query,[])?

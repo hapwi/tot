@@ -2,8 +2,8 @@ namespace tot
 
 // Execution database only. Workspace normalization and child-thread deletion
 // belong to the calling service, before dispatching a ProjectCommand.
-fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
-    migrate_execution(db)?
+fn init_execution(db: u64, resumed: bool=false) needs { SQLite } fails { DbError, std.Malformed } {
+    migrate_execution(db,resumed)?
 }
 
 fn apply_project(tx: Tx, event: Event) needs { SQLite } fails { DbError } {

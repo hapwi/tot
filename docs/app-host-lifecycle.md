@@ -12,6 +12,27 @@ start. A previous installation opens [the upgrade flow](../scripts/UPGRADE.md).
 The desktop can read old service records to identify the data to copy. It
 has no command to start the retired host or its execution server.
 
+## History cleanup
+
+The host automatically removes eligible old tool output and reasoning by
+default. To keep those details, turn off **Clean up old tool output** in
+**Settings → General → Storage**. This choice applies to everyone using
+that host and survives updates.
+
+Automatic cleanup starts at 1 GiB of database pages in use. **Clean up now**
+queues the same work even on a smaller database. Both use the same rules.
+
+- Ordinary conversations and project chats qualify after 30 days without
+  activity. Workers and delegated threads qualify after two days.
+- When a provider compacts its context, large tool results from before that
+  point can expire two days later. This applies only to that provider session.
+- Messages, answers, files, checkpoints, failed commands and inline results
+  stay available. Active work and history needed by a fork stay protected.
+
+The host works in short batches and saves its place across restarts. It reuses
+freed space for new turns, so the database file can stay the same size.
+Turning cleanup off stops future batches. It cannot restore expired output.
+
 ## Work and updates
 
 The desktop downloads the selected platform package and verifies its
@@ -25,12 +46,20 @@ queued work and outstanding effects can delay an update. Answer pending
 questions from **Review decision** in Updates. Waiting preserves the
 selected host. Notification and handoff identities stay in the database.
 
-At the switch, Blood checks the stored instance and execution environment,
-takes a temporary SQLite snapshot of each store and produces the new
-service configuration. Rune starts the candidate on the same port and
-verifies its identity, version and commit. It then atomically publishes the
-service description and receipt together. A failed switch attempts to
-restart the previously selected Blood service.
+At the switch, Blood holds the exclusive host lock and checks the stored
+instance and execution environment. For an existing single database, it
+snapshots the stopped database and its write-ahead log together, using a
+copy-on-write clone where supported. Blood reopens the snapshot and checks
+the page count, last event sequence and both identities. Imports and
+split-database migrations still get a full copy and integrity check.
+
+Rune starts the candidate on the same port. Blood can reuse the prior
+database check after a clean shutdown of the same supervised host. It
+still checks the file header, schema, host identity and execution environment.
+A first start, crash, changed database or pending recovery log requires the
+full check. Rune verifies the host identity, version and commit, then
+atomically publishes the service description and receipt together. A failed
+switch attempts to restart the previously selected Blood service.
 
 Only after the new receipt is durable does Rune remove this update’s
 snapshot directory. The prior receipt and any original stores from a
@@ -40,8 +69,10 @@ the new host stays selected and inactive files may remain.
 On a supported relaunch the supervisor offers the new desktop a short
 window to adopt the running host. Adoption requires the selected instance,
 version, commit and a one-use secret. Without a successful handoff the
-supervisor shuts down. Machines that tie the process group to the desktop
-service can use a normal restart.
+supervisor shuts down. On Linux, Tot tries to put the supervisor in a
+separate systemd user scope so closing the desktop service leaves the host
+available for adoption. If the supervisor must stay in the desktop service,
+Tot restarts the host when the app reopens.
 
 See [update channels](desktop-update-channels.md) for Stable and Latest.
 A release or a successful build does not change a running installation.

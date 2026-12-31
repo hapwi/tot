@@ -364,11 +364,8 @@ fn check_hapstack(host: Tx, only_when_due: bool) -> bool
 }
 
 // Quiet upkeep that must not hold up a request or a turn.
-fn serve_upkeep() needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
-    for _ in 0u64..8 {
-        if std.tasks.scope_cancelled() { return }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
+fn serve_upkeep() needs { std.tasks.Tasks, SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    std.tasks.sleep(std.time.millis(400)) ?? return
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
@@ -378,10 +375,6 @@ fn serve_upkeep() needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, s
             expire_private(Tx { db },std.sys.Clock.wall().ns/1000000)?
             if setting(Tx { db },"hapstack-effective","null")?!="null" { let _ = check_hapstack(Tx { db },true)? }
         } catch { _ => std.sys.Stdio.eprintln("Tot's upkeep will retry.") }
-        // Sleep in short steps, because quitting waits for this lane.
-        for _ in 0u64..240 {
-            if std.tasks.scope_cancelled() { return }
-            std.sys.Clock.sleep(std.time.millis(250))
-        }
+        std.tasks.sleep(std.time.millis(60000)) ?? return
     }
 }

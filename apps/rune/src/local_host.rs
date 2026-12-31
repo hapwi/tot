@@ -497,16 +497,6 @@ pub fn install_update(
     if !supports_host_relaunch(&metadata) {
         return relaunch().map_err(Into::into);
     }
-    // A systemd service can kill its whole cgroup when this app exits. Keep the
-    // existing restart path there, regardless of whether the swap helper is detached.
-    #[cfg(target_os = "linux")]
-    if !std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| {
-        !groups.lines().any(|line| line.rsplit('/').next().is_some_and(|unit| {
-            unit.ends_with(".service") && !unit.starts_with("user@")
-        }))
-    }) {
-        return relaunch().map_err(Into::into);
-    }
     let target = serde_json::from_value::<RelaunchTarget>(installed)
         .map_err(|_| "Could not verify the updated host receipt.")?;
     let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());

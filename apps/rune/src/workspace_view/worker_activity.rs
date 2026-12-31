@@ -363,6 +363,7 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
             } else {
                 let note = match content.state {
                     WorkerDetailState::Hidden => if command { "Output hidden" } else { "Tool payload hidden" },
+                    WorkerDetailState::Expired => "Output removed by history cleanup",
                     WorkerDetailState::Empty => "No output",
                     WorkerDetailState::Waiting => "Waiting for output…",
                     _ if has_detail_input => "No output recorded",

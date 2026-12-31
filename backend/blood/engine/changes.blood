@@ -80,6 +80,9 @@ priv fn outside_sidebar(t: Table,row: WriteRow) -> bool {
 }
 
 priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
+    // Private cleanup progress affects no view. Actual turn-item edits
+    // still invalidate chat, project and sidebar content below.
+    if t.name=="tot_retention_state" || t.name=="tot_retention_pending" || t.name=="tot_retention_compactions" { return }
     // Window leases and updater heartbeats cannot change a worker or task.
     // Unknown tables must still invalidate derived reads.
     if t.name!="tot_windows" && t.name!="tot_update_ephemeral" { c.views+=1 }
