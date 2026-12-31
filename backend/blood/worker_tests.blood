@@ -1371,8 +1371,92 @@ test "compiled chat attachments preserve bytes and reject reuse" {
             assert std.sys.Fs.read_text("$workspace/deliveries")? == "image-check\nfile-check\n"
             let updated = activity_fixture(origin,"messages?view=native","","")?
             assert updated.contains(fid) && updated.contains(aid) && !updated.contains("$dir/") && !updated.contains(wav)
+            check_sent_file_copies(tx,local,origin,dir,[(id,fixture),(fid,binary),(aid,wav)])?
         })?
     }
+}
+
+priv fn paired_bytes(origin: str, dir: str, id: str, instance: str, token: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","2","--noproxy","*","-o","$dir/copied","-w","%{http_code}","-H","Origin: $origin"] { std.sys.arg(mut curl,arg) }
+    if instance != "" {
+        for arg in ["-H","X-Tot-Instance: $instance","-H","Authorization: Bearer $token"] { std.sys.arg(mut curl,arg) }
+    }
+    std.sys.arg(mut curl,"$origin/api/photo?id=$id")
+    let status = std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+    if status != "200" { return status }
+    std.enc.base64_str(std.sys.Fs.read("$dir/copied")?,.Standard)
+}
+
+// A copy is a new pending upload for the requesting device. The sent original
+// keeps its bytes, message and owner.
+priv fn check_sent_file_copies(tx: Tx, local: Tx, origin: str, dir: str, sent: [(str, str)])
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random } fails { DbError, std.sys.IoError, std.Malformed, std.json.Bad, std.os.Errno } {
+    let originals = "SELECT json_group_array(json_array(id,owner,uploaded,meta,hex(data),thread_id,message_id,position)) FROM (SELECT * FROM tot_photos WHERE message_id IS NOT NULL ORDER BY id)"
+    let before = first(tx,originals,[],"")?
+    let pending = "SELECT count(*) FROM tot_photos WHERE message_id IS NULL"
+    let baseline = first(tx,pending,[],"")?
+    for item in sent {
+        let body = "{\"id\":\"${item.0}\"}"
+        let response = post_fixture(origin,"photo/copy",body,"","")?
+        assert response.ends_with("201")
+        let copy = scalar(tx,"SELECT ?->>'id'",response[0..response.len()-3].clone(),"")?
+        assert copy.len() == 36 && copy != item.0
+        assert paired_bytes(origin,dir,copy,"","")? == item.1
+        assert first(tx,r#"SELECT 1 FROM tot_photos c JOIN tot_photos s ON s.id=?2 WHERE c.id=?1 AND c.message_id IS NULL
+            AND c.thread_id IS NULL AND c.owner=s.owner AND typeof(c.data)=typeof(s.data) AND c.data=s.data
+            AND json_remove(c.meta,'$.id')=json_remove(s.meta,'$.id')"#,[copy.clone(),item.0.clone()],"")? == "1"
+        // A draft copy cannot be copied again. Discarding it leaves the original.
+        let discard = "{\"id\":\"$copy\"}"
+        assert post_fixture(origin,"photo/copy",discard,"","")?.ends_with("404")
+        assert post_fixture(origin,"photo/discard",discard,"","")?.ends_with("200")
+        assert paired_bytes(origin,dir,item.0,"","")? == item.1
+    }
+    assert post_fixture(origin,"photo/copy","{}","","")?.ends_with("400")
+    assert post_fixture(origin,"photo/copy",r#"{"id":"missing"}"#,"","")?.ends_with("404")
+    assert first(tx,pending,[],"")? == baseline
+
+    // An archived photo is copied into the draft store, never moved or claimed.
+    let archived = std.Uuid.v4()?.text()
+    let source = first(tx,"SELECT json_object('id',?,'claimed','archived-message')",[archived.clone()],"")?
+    save_setting(local,"photo:$archived",source)?
+    save_setting(local,"message-photos:archived-message",first(tx,"SELECT json_array(?)",[archived.clone()],"")?)?
+    run_sql(tx,"INSERT INTO messages(id,project_id,role,text,created_at) VALUES('archived-message','p','user','','2026-01-01')",[])?
+    run_sql(tx,r#"INSERT INTO tot_photo_archive SELECT ?1,'archived-message',value,
+        json_object('id',?1,'type','image','name','old/shot.png','mimeType','image/png','sizeBytes',10),
+        x'89504e470d0a1a0a00ff' FROM settings WHERE key='photo:'||?1"#,[archived.clone()])?
+    let body = "{\"id\":\"$archived\"}"
+    let response = post_fixture(origin,"photo/copy",body,"","")?
+    assert response.ends_with("201") && response.contains("old_shot.png")
+    let copy = scalar(tx,"SELECT ?->>'id'",response[0..response.len()-3].clone(),"")?
+    assert copy != archived && paired_bytes(origin,dir,copy,"","")? == "iVBORw0KGgoA/w=="
+    assert first(tx,"SELECT hex(data) FROM tot_photo_archive WHERE id=?",[archived],"")? == "89504E470D0A1A0A00FF"
+    assert first(tx,"SELECT 1 FROM tot_photos WHERE id=? AND typeof(data)='text'",[copy],"")? == "1"
+
+    // Copying needs both reading and chat access, and the copy stays with its device.
+    let instance = stored_json(local,"pairing:instanceId")?.as_str() ?? ""
+    let token = secret()?
+    let device = first(tx,r#"SELECT json_array(json_object('instanceId',?1,'deviceId','copier','endpoint',?2,'origin',?2,
+        'label','test','deviceLabel','test','createdAt',1,'revokedAt',NULL,'expiresAt',NULL,'invitationId',NULL,
+        'tokenHash',?3,'scopes',json_array('read')))"#,[instance.clone(),origin.clone(),digest(token)],"")?
+    let ask = "{\"id\":\"${sent[0].0}\"}"
+    for scopes in [r#"["read"]"#,r#"["chat:write"]"#] {
+        save_setting(local,"pairing:devices",first(tx,"SELECT json_set(?,'$[0].scopes',json(?))",[device.clone(),scopes.clone()],"")?)?
+        assert post_fixture(origin,"photo/copy",ask,instance,token)?.ends_with("403")
+    }
+    save_setting(local,"pairing:devices",first(tx,"SELECT json_set(?,'$[0].scopes',json('[\"read\",\"chat:write\"]'))",[device],"")?)?
+    let mine = post_fixture(origin,"photo/copy",ask,instance,token)?
+    assert mine.ends_with("201")
+    let private = scalar(tx,"SELECT ?->>'id'",mine[0..mine.len()-3].clone(),"")?
+    assert paired_bytes(origin,dir,private,instance,token)? == sent[0].1
+    assert paired_bytes(origin,dir,private,"","")? == "404"
+    assert post_fixture(origin,"photo/discard","{\"id\":\"$private\"}","","")?.ends_with("409")
+    // Copies expire like any other upload that was never sent.
+    run_sql(tx,"UPDATE tot_photos SET uploaded=unixepoch()-82801 WHERE id=?",[private.clone()])?
+    assert post_fixture(origin,"photo/copy",ask,"","")?.ends_with("201")
+    assert first(tx,"SELECT 1 FROM tot_photos WHERE id=?",[private],"")? == ""
+    assert first(tx,originals,[],"")? == before
 }
 
 priv fn upload_fixture(tx: Tx, origin: str, dir: str) -> str

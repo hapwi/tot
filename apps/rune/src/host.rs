@@ -1511,6 +1511,31 @@ impl Host {
         }
         Ok(record)
     }
+    /// Copies a sent attachment into a new draft upload without moving its bytes through this
+    /// device. `None` means the host cannot copy it, so download and upload it instead.
+    pub(crate) fn copy_attachment(&self, item: &Attachment) -> Result<Option<Attachment>, String> {
+        if self.attachment_url(item)?.path() != "/api/photo" { return Ok(None); }
+        let response = self.send_request(
+            self.client
+                .post(self.origin.join("/api/photo/copy").unwrap())
+                .timeout(Duration::from_secs(60))
+                .header("x-tot-request", "1")
+                .json(&json!({ "id": item.id })),
+        )?;
+        // Hosts without this route answer 404, or 401 or 403 when paired.
+        if response.status().is_client_error() { return Ok(None); }
+        let copy: Attachment = Self::decode_blocking_json(
+            self.validate_response(response)?, "The host returned an unreadable response.",
+        )?;
+        if copy.id.is_empty() || copy.id == item.id {
+            return Err("The host did not confirm this attachment.".into());
+        }
+        if item.size_bytes != 0 && copy.size_bytes != item.size_bytes {
+            let _ = self.discard_attachment(&copy.id);
+            return Err("The attachment copy is incomplete.".into());
+        }
+        Ok(Some(copy))
+    }
     /// Releases a draft attachment that was removed before sending.
     pub fn discard_attachment(&self, id: &str) -> Result<(), String> {
         let _: Value = self.execute(
