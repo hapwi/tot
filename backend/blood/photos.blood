@@ -79,7 +79,7 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
         let archived = statement(host,r#"SELECT preview->>'mimeType',data,preview->>'type',preview->>'name',typeof(data)
             FROM tot_downloadable_photos WHERE id=? LIMIT 1"#,[query_arg(req,"id","")])?
         defer { let _ = SQLite.finish(archived) }
-        if next_row(archived)? { return attachment_response(req,archived)? }
+        if next_row(archived)? { return resumable(req,"a",attachment_response(req,archived)?) }
     }
     transaction(execution,req.route_id()!=39,|mut tx: Tx| -> http.Response {
         let session = chat_owner(host,tx)?
@@ -108,8 +108,31 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
             (message_id IS NOT NULL OR (owner=? AND uploaded>unixepoch()-82800))"#,[id,owner])?
         defer { let _ = SQLite.finish(stmt) }
         if !next_row(stmt)? { return http.Response.status(404) }
-        attachment_response(req,stmt)?
+        resumable(req,"p",attachment_response(req,stmt)?)
     })?
+}
+
+// Attachment bytes never change under one ID, so the ID, its store and the size
+// form a strong validator. A range counts only with that validator: any other
+// request, including a plain Range, still receives the whole attachment.
+fn resumable(req: http.Request, source: str, move whole: http.Response) -> http.Response {
+    if whole.status != 200 { return whole }
+    let size = whole.body.len()
+    let tag = "\"$source-${query_arg(req,"id","")}-$size\""
+    let range = req.header("Range") ?? ""
+    if range != "" && http.if_range_matches(req.header("If-Range") ?? "",.None,.Some(tag.clone())) {
+        match http.parse_byte_range(range,size) {
+            .Unsatisfiable => return http.Response.status(416).with_header("Content-Range","bytes */$size"),
+            .Satisfied(part) => {
+                let rest = whole.body.as_bytes()[part.start..part.end].to_vec()
+                whole.status = 206
+                whole.body = .Bytes(rest)
+                whole = whole.with_header("Content-Range","bytes ${part.start}-${part.end-1}/$size")
+            },
+            _ => {},
+        }
+    }
+    whole.with_header("Accept-Ranges","bytes").with_header("ETag",tag)
 }
 
 fn photo_ids(tx: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
