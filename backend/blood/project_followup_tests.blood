@@ -191,3 +191,79 @@ test "a long project conversation settles uncertain and unsent follow-ups" {
         })?
     }
 }
+
+// Runs the real stream after its first follow-up is written. The provider
+// has already reported completion and sends only the given frames after it.
+// Otherwise it reads the request and exits.
+priv fn followup_stream(db: u64, turn: FollowupCase, after: [str], alive: bool) -> str
+    needs { std.sys.Host, WorkspaceFiles, SQLite, std.mem.Arena } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
+    let cmd = std.sys.command(if alive { "sleep" } else { "head" })
+    std.sys.arg(mut cmd,if alive { "5" } else { "-n1" })
+    let child = codex_spawn(cmd)?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    wire.pending.push(std.json.decode<std.json.Value>(r#"{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn-1","status":"completed"}}}"#)?)
+    for frame in after { wire.pending.push(std.json.decode<std.json.Value>(frame)?) }
+    let usage = make_codex_turn_token_usage_state()
+    let status = codex_stream(db,turn.plan,turn.started,mut child,mut wire,std.sys.Clock.now()+4_000_000_000,mut usage)?
+    assert wire.deltas.fragments==0
+    status
+}
+
+test "a finished project turn takes only the answer to its last follow-up" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        let late = r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"turn-1","itemId":"late","delta":"LATE"}}"#
+        let tool = r#"{"id":"late-tool","method":"item/tool/call","params":{"threadId":"native","turnId":"turn-1","callId":"late","tool":"tot_projects","arguments":{}}}"#
+        let refused = r#"{"id":"tot-1","error":{"code":-32600,"message":"no active turn to steer"}}"#
+        let accepted = r#"{"id":"tot-1","result":{"turnId":"turn-1"}}"#
+        // An answer to another request never decides this follow-up.
+        let stale = r#"{"id":"tot-9","error":{"code":-32600,"message":"no active turn to steer"}}"#
+        for name in ["refused","accepted","lost","closed"] {
+            std.r#test.with_temp_dir("follow-stream", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","written")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
+                let frames: Vec<str> = [late.clone(),tool.clone(),stale.clone()]
+                if name=="refused" { frames.push(refused.clone()) }
+                if name=="accepted" { frames.push(accepted.clone()) }
+                assert followup_stream(db,turn,frames,name!="closed")?=="completed"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE role='assistant'",[],"")?=="0"
+                assert "$name:${followup_queue(tx)?}"=="$name:${if name=="refused" { "follow-request-1,follow-request-2" } else { "follow-request-2" }}"
+                assert "$name:${followup_notices(tx)?}"=="$name:${if name=="lost" || name=="closed" { "1" } else { "0" }}"
+            })?
+        }
+    }
+}
+
+test "a photo sent behind unsent follow-ups keeps its message and place across a restart" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-photo", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let _ = followup_post(db,turn.bot,"follow-request-1","first")?
+            let photo = "11111111-1111-4111-8111-111111111111"
+            let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','')",[chat_owner(tx,tx)?],"")?
+            store_photo(tx,photo,owner,"{\"id\":\"$photo\",\"type\":\"image\",\"name\":\"p.png\",\"mimeType\":\"image/png\",\"sizeBytes\":3}",true,std.bytes.of_str("png"))?
+            let body = first(tx,"SELECT json_object('id',?,'messageId','follow-request-2','text','photo','photos',json_array(?))",[turn.bot.clone(),photo.clone()],"")?
+            let sent = project_message(tx,db,updates_test_post("/api/project-chat/photo-message",41u32,body,"")?,true)?
+            assert sent.status==200
+            followup_settle(db,turn,"completed")?
+            recover_local_starts(db)?
+            assert followup_queue(tx)?=="follow-request-1,follow-request-2"
+            assert first(tx,"SELECT b.source_id FROM tot_photos p JOIN tot_project_chat b ON b.thread_id=p.thread_id AND b.message_id=p.message_id WHERE p.id=?",[photo.clone()],"")?=="follow-request-2"
+            for (step,count) in [("turn-2","0"),("turn-3","1")] {
+                let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                capture_checkpoint(db,capture)?
+                let next = followup_turn(db,step)?
+                assert first(tx,"SELECT count(*) FROM tot_photos WHERE message_id=?",[next.plan.message.clone()],"")?==count
+                followup_settle(db,next,"completed")?
+            }
+            assert followup_notices(tx)?=="0"
+        })?
+    }
+}

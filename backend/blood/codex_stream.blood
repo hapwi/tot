@@ -79,6 +79,8 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         if frame.is_null() { continue }
         let method = attr(frame,"method")
+        // The turn is over. Only the awaited answer and final usage may still count.
+        if !ending.is_null() && method != "" && method != "thread/tokenUsage/updated" { continue }
         if decision_method(method) && frame.get_view("id").is_some() {
             let accepted = receive_decision(db,plan,started,frame)?
             if !accepted {
