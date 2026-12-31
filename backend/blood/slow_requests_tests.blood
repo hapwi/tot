@@ -62,7 +62,8 @@ test "worker activity pages run off the listener and project messages stay direc
         let rx = std.bytes.Bytes.new()
         rx.push_str("GET $target HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n")
         let head = http.parse_head(rx.view_of(),rx.len())?
-        assert slow_request(http.Request { head, route_id: route, body_span: std.bytes.Span { off: rx.len().to_u32(), len: 0 }, rx: move rx })==slow
+        let req = http.Request { head, route_id: route, body_span: std.bytes.Span { off: rx.len().to_u32(), len: 0 }, rx: move rx }
+        assert (slow_route(route) || worker_page(req))==slow
     }
 }
 
@@ -106,13 +107,14 @@ test "closed worker pages leave the queue unrun while open pages and other jobs 
             std.sync.Channel.close_drain(move replies,|move reply: SlowReply| { let _ = simulator_ack(move reply.flow,false) })
             std.sync.Channel.close_drain(move jobs,|move job: SlowJob| { drop_slow(move job) })
         }
-        assert queue_slow(jobs,queued_read(1,1,"/closed",wake,waiting,true)?)
-        assert queue_slow(jobs,queued_read(2,1,"/other",wake,waiting,false)?)
+        assert queue_slow(jobs,queued_read(1,1,"/closed",wake,waiting,true)?).is_none()
+        assert queue_slow(jobs,queued_read(2,1,"/other",wake,waiting,false)?).is_none()
         // Slot 1 was reused by a new connection after the first one closed.
-        assert queue_slow(jobs,queued_read(1,2,"/reused",wake,waiting,true)?)
-        assert queue_slow(jobs,queued_read(3,1,"/open",wake,waiting,true)?)
-        // A full queue still refuses the page and forgets it.
-        assert !queue_slow(jobs,queued_read(4,1,"/refused",wake,waiting,true)?)
+        assert queue_slow(jobs,queued_read(1,2,"/reused",wake,waiting,true)?).is_none()
+        assert queue_slow(jobs,queued_read(3,1,"/open",wake,waiting,true)?).is_none()
+        // A full queue hands a complete request back for the listener.
+        let .Some(back) = queue_slow(jobs,queued_read(4,1,"/inline",wake,waiting,true)?) else { assert false; return }
+        assert std.text.from_utf8_slice(back.path())?=="/inline"
         assert !take_waiting(waiting,http.ConnId { slot: 4, gen: 1 })
         assert take_waiting(waiting,http.ConnId { slot: 1, gen: 1 })
         assert !take_waiting(waiting,http.ConnId { slot: 2, gen: 1 })

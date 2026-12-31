@@ -74,10 +74,8 @@ fn slow_route(id: u32) -> bool {
 // Worker activity pages can walk a long thread too. The same route also serves
 // project conversations, which use a different query and stay on the listener.
 fn worker_page(req: http.Request) -> bool {
-    req.route_id()==27 && query_arg(req,"view","")=="worker-progress"
+    req.route_id()==27 && req.body_bytes().len==0 && req.rx.len()<=65536 && query_arg(req,"view","")=="worker-progress"
 }
-
-fn slow_request(req: http.Request) -> bool { slow_route(req.route_id()) || worker_page(req) }
 
 fn take_request(mut req: http.Request) -> http.Request {
     let rx = std.mem.replace<std.bytes.Bytes>(mut req.rx,std.bytes.Bytes.new())
@@ -86,14 +84,16 @@ fn take_request(mut req: http.Request) -> http.Request {
         allow: req.allow.clone(), pattern: req.pattern.clone(), rx }
 }
 
-// Returns false when the queue is full or closing.
-fn queue_slow(jobs: std.sync.Channel<SlowJob>, move job: SlowJob) -> bool {
+// Give the caller its request back when the queue is full or closing.
+fn queue_slow(jobs: std.sync.Channel<SlowJob>, move job: SlowJob) -> Option<http.Request> {
     match jobs.try_send(move job) {
-        .Ok(_) => true,
+        .Ok(_) => .None,
         .Err(error) => {
             let back = match move error { .Full { item } => move item, .Closed { item } => move item }
-            drop_slow(move back)
-            false
+            let SlowJob { id, req, wake, waiting, .. } = move back
+            let _ = claim_job(move waiting,id)
+            wake.release()
+            .Some(move req)
         }
     }
 }
@@ -107,7 +107,7 @@ struct SlowConfig {
 }
 
 // Open the worker's SQLite handle lazily on its first job so cold startup
-// never pays for five idle database connections and page caches up front.
+// never pays for idle database connections and page caches up front.
 fn serve_slow_lazy(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>,
     changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.sync.Shared<std.sync.Mutex<TerminalInbox>>,
     uploads: std.sync.Shared<std.sync.Mutex<UploadStage>>, cfg: SlowConfig)

@@ -1047,11 +1047,15 @@ pub fn main() -> u8 {
                 let relay_hints=std.sync.Channel.new<u8>(1)
                 defer std.sync.Channel.close_drain(move relay_hints,|move _v: u8| {})
                 let viewers = std.sync.Channel.new<SlowJob>(8)
+                // Long worker histories must not fill the queue for writes or multiply
+                // the memory needed for a single large read across all four workers.
+                let pages = std.sync.Channel.new<SlowJob>(64)
                 let jobs = std.sync.Channel.new<SlowJob>(64)
                 let replies = std.sync.Channel.unbounded<SlowReply>()
                 defer {
                     std.sync.Channel.close_drain(move replies,|move reply: SlowReply| { let _ = simulator_ack(move reply.flow,false) })
                     std.sync.Channel.close_drain(move jobs,|move job: SlowJob| { drop_slow(move job) })
+                    std.sync.Channel.close_drain(move pages,|move job: SlowJob| { drop_slow(move job) })
                     std.sync.Channel.close_drain(move viewers,|move job: SlowJob| { drop_slow(move job) })
                 }
                 // Only the HTTP connections publish topic counts. Provider jobs
@@ -1126,14 +1130,17 @@ pub fn main() -> u8 {
                             defer std.tasks.Task.cancel(move slow2)
                             let slow3 = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(jobs,replies,changes,inbox,uploads,slow_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move slow3)
+                            let reader = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(pages,replies,changes,inbox,uploads,slow_cfg.clone()) } }
+                            defer std.tasks.Task.cancel(move reader)
                             let viewer = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_slow_lazy(viewers,replies,changes,inbox,uploads,viewer_cfg.clone()) } }
                             defer std.tasks.Task.cancel(move viewer)
+                            defer pages.close()
                             defer viewers.close()
                             defer jobs.close()
                             // Host routes can launch parallel checkout scans, including on the
                             // listener. Use the same fixed environment as the HTTP workers.
                             provide { std.sys.Env.Fixed(variables.clone()), Host(changes, inbox, uploads, db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
-                                serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider,provider_sessions,uploads)?
+                                serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,pages,replies,any_provider,provider_sessions,uploads)?
                             }
                         }
                         }
