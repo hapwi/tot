@@ -33,21 +33,111 @@ fn worker_activity(tx: Tx, thread: str, item: str) -> http.Response needs { SQLi
     http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
 }
 
+const WORKER_TYPES: str = r#"'user_message','assistant_message','checkpoint','run_interrupt_request','run_interrupt_result',
+    'system_notice','error','thread_created','command_execution','file_change'"#
+
+// The rows a reader may see, taken from the ranked rows in candidates.
+const WORKER_ELIGIBLE: str = r#"
+        SELECT c.*,c.type IN ('assistant_message','user_message') conversation
+        FROM candidates c JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
+        WHERE c.type IN (WORKER_TYPES)
+          AND NOT (c.type='user_message' AND i.payload_json->>'createdBy' IS 'system')
+          AND NOT (c.type='assistant_message' AND i.payload_json->>'$.nativeItemRef.driver' IS 'claudeAgent'
+            AND coalesce(i.payload_json->>'$.nativeItemRef.nativeId','') GLOB '*:thinking:[0-9]*')"#
+
+// Rows already placed at a position, as [item, ordinal, type, position].
+const WORKER_PLACED: str = r#"candidates AS (
+        SELECT value->>'$[0]' turn_item_id,value->>'$[1]' ordinal,value->>'$[2]' type,value->>'$[3]' pos
+        FROM json_each(WORKER_ROWS)
+    )"#
+
+fn worker_sql(query: str, window: str) -> str {
+    let filled = std.text.replace(std.text.replace(query,"WORKER_WINDOW",window),"WORKER_ELIGIBLE",WORKER_ELIGIBLE)
+    std.text.replace(filled,"WORKER_TYPES",WORKER_TYPES)
+}
+
+// Collect the rows of one page when its range is too long to rank in one query.
+// Walk the thread in chunks from the end the page faces, counting positions, and
+// keep only the page, the row that proves its cursor and, when asked, the nearest
+// reply. The caller's read transaction gives every chunk the same snapshot.
+priv fn distant_rows(tx: Tx, thread: str, messages: bool, backwards: bool, first_pos: u64, end: u64, total: u64,
+    limit: u64, reply: bool) -> str needs { SQLite } fails { DbError } {
+    let order = if backwards { "DESC" } else { "ASC" }
+    let past = if backwards { "<" } else { ">" }
+    let visible = worker_sql("WITH WORKER_WINDOW, eligible AS (WORKER_ELIGIBLE)
+        SELECT conversation,json_array(turn_item_id,ordinal,type,pos) FROM eligible ORDER BY pos $order",
+        std.text.replace(WORKER_PLACED,"WORKER_ROWS","?1"))
+    let rows: Vec<str> = []
+    let replied = !reply
+    // The last row read. Finish the items that share its ordinal, then move on.
+    let ordinal = ""
+    let item = ""
+    let tied = false
+    // Rows of the requested view already passed, in walking order.
+    let passed = 0u64
+    let reach = if backwards { total-first_pos } else { end }
+    while passed<reach && (rows.len()<=limit || !replied) {
+        // Select plain columns only. An expression or a type filter here would
+        // make the engine read the rest of the thread for every chunk.
+        let scope = if ordinal=="" { "ORDER BY ordinal $order,turn_item_id $order" }
+            else if tied { "AND ordinal=$ordinal AND turn_item_id$past?2 ORDER BY turn_item_id $order" }
+            else { "AND ordinal$past$ordinal ORDER BY ordinal $order,turn_item_id $order" }
+        let args: Vec<str> = [thread.clone()]
+        if tied { args.push(item.clone()) }
+        let chunk = statement(tx,"SELECT turn_item_id,ordinal,type FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=?1 $scope LIMIT 16384",args.view_of())?
+        defer { let _ = SQLite.finish(chunk) }
+        let seen = 0u64
+        let placed: Vec<str> = []
+        while passed<reach && next_row(chunk)? {
+            seen += 1
+            let kind = column(chunk,2)?
+            let conversation = kind=="user_message" || kind=="assistant_message"
+            if seen==16384 {
+                item = column(chunk,0)?
+                ordinal = "${std.text.parse_i64(column(chunk,1)?) ?? fail DbError { code: 20 }}"
+            }
+            if messages && !conversation { continue }
+            let pos = if backwards { total-passed-1 } else { passed }
+            passed += 1
+            // With a full page, only an earlier reply is still missing.
+            if pos<first_pos || pos>=end || !(conversation || (rows.len()<=limit && WORKER_TYPES.contains("'$kind'"))) { continue }
+            placed.push("[${std.json.encode(column(chunk,0)?)},${column(chunk,1)?},\"$kind\",$pos]")
+            if placed.len()<512 { continue }
+            keep_visible(tx,visible,mut placed,mut rows,limit,mut replied)?
+            if rows.len()>limit && replied { break }
+        }
+        keep_visible(tx,visible,mut placed,mut rows,limit,mut replied)?
+        // A short tie group is finished. Any other short chunk ends the thread.
+        if seen<16384 && !tied { break }
+        tied = seen==16384
+    }
+    let picked = std.text.join(rows,",")
+    "[$picked]"
+}
+
+priv fn keep_visible(tx: Tx, visible: str, mut placed: Vec<str>, mut rows: Vec<str>, limit: u64, mut replied: bool)
+    needs { SQLite } fails { DbError } {
+    if placed.len()==0 { return }
+    let list = std.text.join(placed,",")
+    placed.clear()
+    let stmt = statement(tx,visible,["[$list]"])?
+    defer { let _ = SQLite.finish(stmt) }
+    while (rows.len()<=limit || !replied) && next_row(stmt)? {
+        let conversation = column(stmt,0)?=="1"
+        if rows.len()>limit && !conversation { continue }
+        rows.push(column(stmt,1)?)
+        if conversation { replied = true }
+    }
+}
+
 // Positions are indexes within the requested view before privacy filtering.
 // Keep the underlying ordinal as workerOrder so Rune can merge the two views.
 fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str, after: str) -> http.Response
     needs { SQLite } fails { DbError, std.json.Bad } {
     let backwards = recent || before != ""
     let limit = if messages && before == "" { "8" } else { "50" }
-    let query = r#"WITH WORKER_WINDOW, eligible AS (
-        SELECT c.*,c.type IN ('assistant_message','user_message') conversation
-        FROM candidates c JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
-        WHERE c.type IN ('user_message','assistant_message','checkpoint','run_interrupt_request','run_interrupt_result',
-                         'system_notice','error','thread_created','command_execution','file_change')
-          AND NOT (c.type='user_message' AND i.payload_json->>'createdBy' IS 'system')
-          AND NOT (c.type='assistant_message' AND i.payload_json->>'$.nativeItemRef.driver' IS 'claudeAgent'
-            AND coalesce(i.payload_json->>'$.nativeItemRef.nativeId','') GLOB '*:thinking:[0-9]*')
-    ), windowed AS (
+    let query = r#"WITH WORKER_WINDOW, eligible AS (WORKER_ELIGIBLE), windowed AS (
         SELECT * FROM eligible ORDER BY CASE WHEN ?2='true' THEN -pos ELSE pos END LIMIT CAST(?3 AS INTEGER)+1
     ), page AS (
         SELECT * FROM windowed ORDER BY CASE WHEN ?2='true' THEN -pos ELSE pos END LIMIT CAST(?3 AS INTEGER)
@@ -99,13 +189,14 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
     let end = if bound<total { bound } else { total }
     let span = if end>first_pos { end-first_pos } else { 0u64 }
     let latest = recent && before == "" && after == ""
-    let args = [thread.clone(),"$backwards",limit,if latest && !messages { "true" } else { "false" }]
+    let args = [thread.clone(),"$backwards",limit.clone(),if latest && !messages { "true" } else { "false" }]
     let sql = std.text.replace(std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW),"WORKER_TOTAL","$total")
     // Ranking a whole long thread exceeds the query limit. Rank only the items
     // next to the cursor, skipping to them in index order from the nearer end.
     // Widen the window until it proves the page, its cursor and the previous
-    // reply, or covers the whole span. Callers hold one read transaction, so
-    // the count and every window see the same snapshot.
+    // reply, or covers the whole span. If the span exceeds 32768 items, walk it
+    // in chunks instead of widening, which stay within the limit. Callers hold one read
+    // transaction, so the count and every window see the same snapshot.
     let raw = ""
     let size = 128u64
     while true {
@@ -130,8 +221,18 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
         )" }
         let complete = if count==span { "" } else { r#" AND (SELECT count(*) FROM windowed)>CAST(?3 AS INTEGER)
             AND (?4='false' OR EXISTS (SELECT 1 FROM eligible WHERE conversation))"# }
-        let scoped = std.text.replace(sql,"WORKER_WINDOW",window)
-        raw = first(tx,"$scoped$complete",args,"")?
+        let scoped = worker_sql(sql,window)
+        let far = size>128 && span>32768
+        if !far {
+            // Long identifiers can exceed the limit while skipping to the cursor.
+            try { raw = first(tx,"$scoped$complete",args,"")? } catch { DbError { code: 18 } => { far = true }, _ => ? }
+        }
+        if far {
+            let rows = distant_rows(tx,thread,messages,backwards,first_pos,end,total,std.text.parse_u64(limit) ?? 50,latest && !messages)?
+            let found = worker_sql(sql,std.text.replace(WORKER_PLACED,"WORKER_ROWS","?5"))
+            raw = first(tx,found,[args[0].clone(),args[1].clone(),args[2].clone(),args[3].clone(),rows],"")?
+            break
+        }
         if raw!="" || count==span { break }
         // A newest page is usually unproven because its last message is far back.
         // Rank a moderate thread once instead of widening in steps.

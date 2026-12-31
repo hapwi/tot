@@ -320,3 +320,41 @@ test "older worker pages load in very long threads and cross long private runs" 
         }
     }
 }
+
+test "worker pages search long private runs in bounded chunks" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads
+            VALUES('w','p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        // Items 60 to 35959 are private. Items 2000 to 18999 share one ordinal,
+        // which is more than one chunk, and the rest share theirs in threes.
+        // A few large messages make one query over this run exceed the limit.
+        for batch in 0..4 {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+                WITH RECURSIVE input(n) AS (VALUES(?1*9000) UNION ALL SELECT n+1 FROM input WHERE n<?1*9000+8999)
+                SELECT printf('%06d',n),'w',CASE WHEN n<2000 THEN n/3 WHEN n<19000 THEN 700 ELSE n/3 END,
+                    CASE WHEN n=5 THEN 'assistant_message' WHEN n<60 OR n>=35960 THEN 'checkpoint'
+                      WHEN n%2=0 THEN 'user_message' ELSE 'assistant_message' END,'completed','now',
+                    CASE WHEN n<60 OR n>=35960 THEN '{}' WHEN n%450=0 THEN json_object('createdBy','system','text',hex(zeroblob(1000000)))
+                      WHEN n%2=0 THEN '{"createdBy":"system"}'
+                      ELSE '{"nativeItemRef":{"driver":"claudeAgent","nativeId":"m:thinking:1"}}' END FROM input"#,["$batch"])?
+        }
+        // Each case is (messages, recent, before, after,
+        // [items, first position, nextPosition, historyBefore, hasMore, earlier position]).
+        for c in [(false,true,"","","[50,50,35999,50,1,5]"),(false,false,"35960","","[50,10,59,10,1,null]"),
+                  (false,false,"","59","[40,35960,35999,null,0,null]"),(false,false,"35990","30","[50,40,35989,40,1,null]"),
+                  (true,true,"","","[1,0,0,null,0,null]")] {
+            let .Text(page) = worker_window(tx,"w",c.0,c.1,c.2,c.3)?.body else { fail NotFound {} }
+            assert scalar(tx,r#"SELECT json_array(json_array_length(?1,'$.items'),?1->>'$.items[0].position',
+                ?1->>'nextPosition',?1->>'historyBefore',?1->>'hasMore',?1->>'$.earlierConversation.position')"#,page,"")? == c.4
+            // Outside the messages view, the item ID holds its own position.
+            assert c.0 || scalar(tx,r#"SELECT count(*) FROM json_each(?1,'$.items') WHERE
+                value->>'itemId' IS NOT printf('%06d',value->>'position')"#,page,"")? == "0"
+        }
+    }
+}

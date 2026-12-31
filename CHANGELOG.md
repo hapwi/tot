@@ -83,6 +83,7 @@
 - Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
 - Activity in long project worker threads opens much faster. The newest activity now loads in very long threads where it could fail with database error 18.
+- Worker activity also loads when hundreds of thousands of hidden items, or items since the last message, sit between visible ones. These pages no longer fail with database error 18.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.
 - Desktop Review no longer keeps every proof screenshot in memory. The open pull request’s images stay, along with some from recent ones, and an image that failed to load is tried again when you reopen its pull request.
