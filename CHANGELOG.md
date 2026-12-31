@@ -67,6 +67,7 @@
 - Authorized workers can file, comment on, close and reopen issues, open a pull request for their branch, read check logs and rerun selected jobs on the current revision.
 - Ask Tot to try a desktop browser tab at a specific size, switch its appearance, answer a page dialog or wait for a visible change. A requested silent recording saves to that desktop. You can stop and discard it from the toolbar.
 - Long worker threads open recent activity faster. Hidden items keep their place in history, and you can still see the last reply after a long run of activity.
+- Activity in long project worker threads opens much faster. The newest activity now loads in very long threads where it could fail with database error 18.
 - Read, filter and freeze terminal output on iPhone with full control access. Updated hosts keep desktop and iPhone actions tied to the run you opened, even if the terminal restarts. Unchanged output stays on the device.
 - Review shows running checks on iPhone. On desktop, expand long check lists and reload changed results before making a decision.
 - Review keeps same-named projects separate, opens the first pull request directly and fetches current results when you refresh. Narrow worker views lead with the current activity.
