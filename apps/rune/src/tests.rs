@@ -6649,7 +6649,7 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
         thread_id: "child".into(), title: "Saved worker".into(),
         model: Some("gpt-6-astra".into()), driver_kind: Some("codex".into()), reasoning_label: Some("High".into()),
         ..Default::default()
-    }]);
+    }].into());
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "open-team");
