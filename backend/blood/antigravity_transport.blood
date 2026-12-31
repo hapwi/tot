@@ -1389,7 +1389,8 @@ fn execute_antigravity(
     fallbacks: ProviderFallbacks,
     host_home: str,
     path_env: str,
-    base_env: [(str, str)]
+    base_env: [(str, str)],
+    pool: std.sync.Mutex<ProviderSessions>
 ) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let tx = Tx { db }
@@ -1486,20 +1487,91 @@ fn execute_antigravity(
     let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
     if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
 
-    let mcp = if has_tot_tools {
-        opencode_start_mcp_server(plan.thread)?
-    } else {
-        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    let key = provider_session_key(tx,plan,spec,main && !human)?
+    let live = match reuse_provider_session(pool,db,claim,plan,key)? {
+        .Some(existing) => move existing,
+        .None => {
+            let mcp = if has_tot_tools { opencode_start_mcp_server(plan.thread)? } else { inactive_mcp() }
+            errdefer opencode_close_mcp_server(move mcp)
+            ProviderSession { key, child: codex_spawn(cmd)?, mcp: move mcp }
+        }
     }
-    defer opencode_close_mcp_server(move mcp)
-
-    let child = codex_spawn(cmd)?
-    defer std.sys.IoChild.abort(move child)
-    let wire = codex_wire()
-    wire.startup_db = db
-    wire.startup_effect = claim.id.clone()
+    errdefer close_provider_session(move live)
+    live.wire.startup_db = db
+    live.wire.startup_effect = claim.id.clone()
     let deadline = std.sys.Clock.now() + 120_000_000_000
 
+    if live.native=="" {
+        open_antigravity_session(db,plan,mut live,role,auth_method,desired_mode,exec_info.harness_path=="",deadline)?
+    }
+    let session_id = live.native.clone()
+
+    // Prepend coordinator harness instructions on the first turn of each coordinator session.
+    let prompt_text = if direct && !is_resume {
+        let instructions = coordinator_instructions(plan.thread)
+        if files.prompt != "" { "$instructions\n\n${files.prompt}" } else { instructions }
+    } else {
+        files.prompt.clone()
+    }
+    let prompt_blocks = antigravity_prompt_blocks_json(tx, plan, prompt_text, live.supports_audio)?
+    let step_baseline = antigravity_conversation_step_baseline(profile_dir, session_id)
+
+    // Delivery boundary commit before sending `session/prompt`.
+    if direct {
+        commit_direct_codex(db, claim, plan, plan.mode, session_id)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_id)?
+    }
+    live.wire.startup_db = 0
+    live.wire.startup_effect = ""
+
+    let provider_turn_id = "provider-turn:provider:antigravity:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+
+    live.wire.serial += 1
+    let prompt_rpc_id = live.wire.serial
+    let prompt_req = first(tx, r#"SELECT json_object(
+        'jsonrpc', '2.0',
+        'id', CAST(?1 AS INTEGER),
+        'method', 'session/prompt',
+        'params', json_object(
+            'sessionId', ?2,
+            'prompt', json(?3)
+        )
+    )"#, ["$prompt_rpc_id", session_id.clone(), prompt_blocks], "")?
+    codex_send(mut live.child, prompt_req, deadline)?
+
+    let started = CodexStarted {
+        native_thread: session_id,
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+    let ctx_window = antigravity_catalog_model_context_window(plan.instance, plan.model)
+    let stream_cfg = AntigravityStreamConfig {
+        initial_prompt_rpc_id: prompt_rpc_id,
+        mode,
+        role,
+        steers_with_prompt: live.steers_with_prompt,
+        profile_dir,
+        attachments_dir,
+        step_baseline,
+        model_ctx_window: ctx_window
+    }
+    let status = antigravity_stream(
+        db, plan, started, stream_cfg, mut live.mcp, mut live.child, mut live.wire, std.sys.Clock.now() + 3_600_000_000_000
+    )?
+    finish_provider_session(pool,move live,status)
+}
+
+priv fn open_antigravity_session(db: u64, plan: CodexStart, mut live: ProviderSession,
+    role: AntigravityExecutionRole, auth_method: str, desired_mode: str, is_cli: bool, deadline: u64)
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, WorkspaceFiles, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    let is_resume = plan.native!=""
     let allow_client_write = (role is .MainHuman || role is .EditableWorker) && plan.interaction != "plan"
     let init_params = first(tx, r#"SELECT json_object(
         'protocolVersion', 2,
@@ -1509,7 +1581,7 @@ fn execute_antigravity(
         ),
         'clientInfo', json_object('name', 'tot', 'version', '0.1.0')
     )"#, [std.json.encode(allow_client_write)], "")?
-    let init_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
+    let init_res = antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "initialize", init_params, false, deadline)?
     let .Ok(init_val) = init_res else {
         fail CodexError { reason: "Antigravity ACP initialize failed." }
     }
@@ -1531,13 +1603,13 @@ fn execute_antigravity(
         scaps.is_object() && scaps.get_view("resume").is_some() && !(scaps.get("resume") ?? std.json.Value.Null).is_null()
     }
     let can_load = (agent_caps.get("loadSession") ?? std.json.Value.Null).as_bool() == .Some(true)
-    let mcp_servers_json = if mcp.active && http_mcp_ok {
-        antigravity_mcp_servers_json(tx, mcp)?
+    let mcp_servers_json = if live.mcp.active && http_mcp_ok {
+        antigravity_mcp_servers_json(tx, live.mcp)?
     } else { "[]" }
 
     // Authenticate eagerly with configured authMethod.
     let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
-    let auth_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
+    let auth_res = antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "authenticate", auth_params, false, deadline)?
     if auth_res is .Err(err_v) {
         if antigravity_is_sign_in_error(err_v) {
             fail CodexError { reason: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE.clone() }
@@ -1546,6 +1618,7 @@ fn execute_antigravity(
     }
 
     // Create or resume session (`preferResumeSession: true`: prefer `session/resume`, fallback `session/load`).
+    if is_resume { report_provider_startup(db,live.wire.startup_effect,live.key.spec.display_name,"resume")? }
     let setup_method = if !is_resume {
         "session/new"
     } else if can_resume {
@@ -1563,7 +1636,7 @@ fn execute_antigravity(
             [plan.cwd.clone(), mcp_servers_json.clone()], "")?
     }
     let discard_replay = setup_method == "session/load"
-    let setup_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, setup_method, setup_params, discard_replay, deadline)?
+    let setup_res = antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, setup_method, setup_params, discard_replay, deadline)?
     let .Ok(setup_val) = setup_res else {
         fail CodexError { reason: "Antigravity $setup_method failed." }
     }
@@ -1582,12 +1655,11 @@ fn execute_antigravity(
 
     // Apply session permission mode if it differs from currentModeId.
     let mode_info = antigravity_session_mode_info(setup_val)
-    let is_cli = exec_info.harness_path == ""
     let effective_mode = antigravity_session_mode(desired_mode, mode_info.1.view_of(), is_cli)
     if effective_mode != "" && effective_mode != mode_info.0 && (mode_info.0 != "" || effective_mode != "default") {
         let set_mode_params = first(tx, "SELECT json_object('sessionId',?1,'modeId',?2)",
             [session_id.clone(), effective_mode], "")?
-        let mode_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_mode", set_mode_params, false, deadline)?
+        let mode_res = antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "session/set_mode", set_mode_params, false, deadline)?
         if mode_res.is_err() {
             fail CodexError { reason: "Antigravity session/set_mode failed." }
         }
@@ -1617,11 +1689,11 @@ fn execute_antigravity(
         let model_res = if model_config_id != "" {
             let p = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
                 [session_id.clone(), model_config_id, requested_model.clone()], "")?
-            antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_config_option", p, false, deadline)?
+            antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "session/set_config_option", p, false, deadline)?
         } else {
             let p = first(tx, "SELECT json_object('sessionId',?1,'modelId',?2)",
                 [session_id.clone(), requested_model.clone()], "")?
-            antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_model", p, false, deadline)?
+            antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "session/set_model", p, false, deadline)?
         }
         match model_res {
             .Ok(mv) => {
@@ -1640,68 +1712,13 @@ fn execute_antigravity(
         if tl_info.0 != "" && requested_tl != tl_info.1 {
             let tl_params = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
                 [session_id.clone(), tl_info.0, requested_tl], "")?
-            let tl_res = antigravity_acp_call_with_mcp(db, plan, .None, mut mcp, mut child, mut wire, "session/set_config_option", tl_params, false, deadline)?
+            let tl_res = antigravity_acp_call_with_mcp(db, plan, .None, mut live.mcp, mut live.child, mut live.wire, "session/set_config_option", tl_params, false, deadline)?
             if tl_res.is_err() {
                 fail CodexError { reason: "Antigravity thought_level selection failed." }
             }
         }
     }
-
-    // Prepend coordinator harness instructions on the first turn of each coordinator session.
-    let prompt_text = if direct && !is_resume {
-        let instructions = coordinator_instructions(plan.thread)
-        if files.prompt != "" { "$instructions\n\n${files.prompt}" } else { instructions }
-    } else {
-        files.prompt.clone()
-    }
-    let prompt_blocks = antigravity_prompt_blocks_json(tx, plan, prompt_text, supports_audio)?
-    let step_baseline = antigravity_conversation_step_baseline(profile_dir, session_id)
-
-    // Delivery boundary commit before sending `session/prompt`.
-    if direct {
-        commit_direct_codex(db, claim, plan, plan.mode, session_id)?
-    } else {
-        if !verify_delegation(tx, plan)? {
-            fail CodexError { reason: "Worker access changed before turn start." }
-        }
-        commit_codex_running(db, claim, plan, session_id)?
-    }
-    wire.startup_db = 0
-    wire.startup_effect = ""
-
-    let provider_turn_id = "provider-turn:provider:antigravity:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
-    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
-
-    wire.serial += 1
-    let prompt_rpc_id = wire.serial
-    let prompt_req = first(tx, r#"SELECT json_object(
-        'jsonrpc', '2.0',
-        'id', CAST(?1 AS INTEGER),
-        'method', 'session/prompt',
-        'params', json_object(
-            'sessionId', ?2,
-            'prompt', json(?3)
-        )
-    )"#, ["$prompt_rpc_id", session_id.clone(), prompt_blocks], "")?
-    codex_send(mut child, prompt_req, deadline)?
-
-    let started = CodexStarted {
-        native_thread: session_id,
-        native_turn: "",
-        provider_turn: provider_turn_id
-    }
-    let ctx_window = antigravity_catalog_model_context_window(plan.instance, plan.model)
-    let stream_cfg = AntigravityStreamConfig {
-        initial_prompt_rpc_id: prompt_rpc_id,
-        mode,
-        role,
-        steers_with_prompt,
-        profile_dir,
-        attachments_dir,
-        step_baseline,
-        model_ctx_window: ctx_window
-    }
-    let _ = antigravity_stream(
-        db, plan, started, stream_cfg, mut mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
-    )?
+    live.native = session_id
+    live.steers_with_prompt = steers_with_prompt
+    live.supports_audio = supports_audio
 }

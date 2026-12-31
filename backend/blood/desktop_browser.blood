@@ -20,7 +20,7 @@ priv fn desktop_register(host: Tx, input: std.json.Value, device: str, auth: str
     let hosting = (input.get("hosting") ?? std.json.Value.Null).as_bool()==.Some(true)
     let engine = attr(input,"engine")
     if !valid_window_key(key) || hosting && (auth!="" || device!="local") ||
-        engine!="" && engine!="rune-webkit" && engine!="rune-chromium" { return "" }
+        engine!="" && engine!="rune-chromium" { return "" }
     let client = digest("$device:$key")
     let ticket = secret()?
     let id = first(session_store(host)?,r#"INSERT INTO desktop_clients(id,device,engine,hosting,ticket,expires,endpoint,auth)

@@ -117,6 +117,9 @@ fn commit_provider_turn(db: u64, claim: EffectClaim, plan: CodexStart, native_tu
     transaction(db,true,|mut tx: Tx| -> () {
         let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
         if !resolve_effect(tx,claim,"succeeded",now,"",0)? { fail DbError { code: 19 } }
+        // Clear the transient label as soon as the native turn is accepted.
+        // The start lease itself can outlive this point until completion.
+        run_sql(tx,"DELETE FROM tot_provider_startup WHERE run_id=? AND effect_id=?",[plan.run.clone(),claim.id.clone()])?
         let run = first(tx,"SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id=? AND thread_id=? AND status='running' AND provider_thread_id=?",
             [plan.run.clone(),plan.thread.clone(),plan.binding.clone()],"")?
         if run == "" { fail DbError { code: 19 } }

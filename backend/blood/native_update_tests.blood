@@ -50,3 +50,50 @@ test "native update copies private resources without following links or replacin
         })?
     }
 }
+
+test "stopped host snapshot keeps the WAL and verifies the reopened identity without a full writer scan" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-stopped", |dir: str| -> () {
+            let source = "$dir/live"
+            let dest = "$dir/recovery"
+            std.sys.Fs.create_dir_mode(dest,448u32)?
+            let db = SQLite.open(source)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            check_db(SQLite.exec(db,r#"PRAGMA journal_mode=WAL;
+                CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+                INSERT INTO settings VALUES('pairing:instanceId','"host"'),('connection','{"owner":"tot","environmentId":"env"}'),
+                    ('chat-t3-runtime','{"environmentId":"env"}');
+                CREATE TABLE tot_environment(id TEXT);
+                INSERT INTO tot_environment VALUES('env');
+                CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, body BLOB);
+                PRAGMA wal_checkpoint(TRUNCATE)"#))?
+            let reader = open_store(source)?
+            defer { let _ = SQLite.close(reader) }
+            snapshot_stopped_host(reader,source,dest,"host","env")?
+            assert !std.sys.Fs.exists("$dest/tot.db-wal")?
+            check_db(SQLite.exec(db,"INSERT INTO orchestration_events VALUES(7,zeroblob(40000))"))?
+            assert std.sys.Fs.lstat("$source-wal")?.len>0
+            assert try { snapshot_stopped_host(reader,source,dest,"host","env")?; false }
+                catch { DbError { code } => code==14, _ => ? }
+            let next = "$dir/next"
+            std.sys.Fs.create_dir_mode(next,448u32)?
+            snapshot_stopped_host(reader,source,next,"host","env")?
+            check_db(SQLite.exec(db,"DELETE FROM orchestration_events"))?
+            let kept = open_store("$next/tot.db")?
+            defer { let _ = SQLite.close(kept) }
+            assert first(Tx { db: kept },"SELECT length(body) FROM orchestration_events WHERE sequence=7",[],"")?=="40000"
+            assert (std.sys.Fs.lstat("$next/tot.db")?.mode & 63u16)==0
+            let wrong = "$dir/wrong"
+            std.sys.Fs.create_dir_mode(wrong,448u32)?
+            assert try { snapshot_stopped_host(reader,source,wrong,"other","env")?; false }
+                catch { DbError { code } => code==11, _ => ? }
+            let collision = "$dir/collision"
+            std.sys.Fs.create_dir_mode(collision,448u32)?
+            std.sys.Fs.symlink(source,"$collision/tot.db-shm")?
+            assert try { snapshot_stopped_host(reader,source,collision,"host","env")?; false }
+                catch { DbError { code } => code==14, _ => ? }
+            assert !std.sys.Fs.exists("$collision/tot.db")?
+        })?
+    }
+}

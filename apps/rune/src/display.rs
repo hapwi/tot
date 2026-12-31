@@ -1,10 +1,4 @@
 //! Window system selection, made once at startup before any thread runs.
-//!
-//! The Work area browser owns the Linux process setup (`tot_rune::prepare_process`): with an X
-//! display it makes the window an X11 one, including XWayland under a Wayland compositor, so
-//! WebKitGTK can embed in it. If X11 is missing or unreachable, the window uses native Wayland
-//! when available. This module calls that setup exactly once, honours a forced choice in
-//! `TOT_RUNE_WINDOW_BACKEND` (`x11` or `wayland`), and publishes the result there.
 pub const BACKEND_VAR: &str = "TOT_RUNE_WINDOW_BACKEND";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,15 +56,13 @@ pub fn select() -> Result<(), String> {
             present("WAYLAND_DISPLAY"),
         )?;
         if backend != Backend::X11 {
-            // SAFETY: single-threaded; keeps the browser setup from switching this window to X11.
+            // SAFETY: single-threaded; keep the selected display consistent for child processes.
             unsafe { std::env::remove_var("DISPLAY") };
         }
         backend
     };
     #[cfg(not(target_os = "linux"))]
     let backend = Backend::Native;
-    // The browser's process setup: on Linux it selects X11 when an X display remains.
-    let _ = tot_rune::prepare_process();
     let published = match backend {
         Backend::X11 => Some("x11"),
         Backend::Wayland => Some("wayland"),

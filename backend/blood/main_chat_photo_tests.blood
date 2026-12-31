@@ -1,0 +1,78 @@
+namespace tot
+
+test "main chat saves only its own previews in order and keeps earlier ones" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let session = stored_json(tx,"chat-session:s")?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+            ('plain','tot-chat:s','run','node','assistant',0,'1','now','{"text":"No files."}'),
+            ('answer','tot-chat:s','run','node','assistant',0,'2','now','{"text":"Two files."}')"#,[])?
+        // Saved out of order. Other chats reuse both message IDs, and the last
+        // upload was never sent.
+        run_sql(tx,r#"INSERT INTO tot_photos VALUES
+            ('u2','o',0,'{"id":"u2","name":"notes.txt","type":"file"}','x','tot-chat:s','msg',1),
+            ('u1','o',0,json_object('id','u1','name','a "quoted" \ <b> 🌿.png','type','image','url','stale'),'x','tot-chat:s','msg',0),
+            ('a2','published',0,'{"id":"a2","name":"2.png"}',zeroblob(9),'tot-chat:s','answer',1),
+            ('a1','published',0,'{"id":"a1","name":"1.pdf"}',zeroblob(9),'tot-chat:s','answer',0),
+            ('foreign1','o',0,'{"id":"foreign1"}','x','other','msg',0),
+            ('foreign2','o',0,'{"id":"foreign2"}','x','other','answer',0),
+            ('foreign3','o',0,'{"id":"foreign3"}','x','other','plain',0),
+            ('unsent','o',0,'{"id":"unsent"}','x',NULL,NULL,NULL)"#,[])?
+        for id in ["msg","answer","plain","missing"] {
+            assert photo_previews(tx,"tot-chat:s",id)? ==
+                first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id='tot-chat:s' AND message_id=?",[id.clone()],"")?
+        }
+        let user = "native-photo-previews:msg"
+        let reply = "native-photo-previews:tot-chat-message:env:answer"
+        // Damaged details in another chat cannot stop this one.
+        run_sql(tx,"INSERT INTO tot_photos VALUES('damaged','o',0,'{\"id\":','x','other','broken',0)",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+        sync_chat(tx,tx,session)?
+        let sent = setting(tx,user,"")?
+        let made = setting(tx,reply,"")?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1)=2 AND ?1->>'$[0].id'='u1' AND ?1->>'$[1].id'='u2'
+            AND ?1->>'$[0].name'='a "quoted" \ <b> 🌿.png' AND ?1->>'$[0].url'='/api/photo?id=u1'
+            AND ?1->>'$[1].url'='/api/photo?id=u2'"#,sent,"")? == "1"
+        assert setting(tx,"message-photos:msg","")? == r#"["u1","u2"]"#
+        assert made == r#"[{"id":"a1","name":"1.pdf","url":"/api/photo?id=a1"},{"id":"a2","name":"2.png","url":"/api/photo?id=a2"}]"#
+        // Nothing attached leaves no setting, and an attachment message is not the result.
+        assert first(tx,"SELECT count(*) FROM settings WHERE key GLOB 'native-photo-previews:*'",[],"")? == "2"
+        assert first(tx,"SELECT result FROM work WHERE id='msg'",[],"")? == "No files."
+
+        // Removed attachments leave the saved previews as they were.
+        run_sql(tx,"DELETE FROM tot_photos WHERE thread_id='tot-chat:s'",[])?
+        run_sql(tx,"DELETE FROM settings WHERE key='chat-projected:s'",[])?
+        sync_chat(tx,tx,session)?
+        assert setting(tx,user,"")? == sent && setting(tx,reply,"")? == made
+    }
+}
+
+test "an addressed message saves only the previews sent with it" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO tot_photos VALUES
+            ('p2','o',0,'{"id":"p2"}','x','lead','sent',1),
+            ('p1','o',0,'{"id":"p1"}','x','lead','sent',0),
+            ('foreign','o',0,'{"id":"foreign"}','x','other','sent',0)"#,[])?
+        for message in ["sent","empty"] {
+            record_addressed(tx,tx,ProjectSend { env:"env",bot:"bot",project:"p",title:"Lead",root:"/p",
+                source:"from-$message",message:message.clone(),raw:"{}",ids:"[]",device:"d",text:"Hi",identity:"",session:"s",
+                after:"",reply:"",target:"",addressed:true,origin:"",note:"" },"lead","now")?
+        }
+        assert setting(tx,"native-photo-previews:from-sent","")? ==
+            r#"[{"id":"p1","url":"/api/photo?id=p1"},{"id":"p2","url":"/api/photo?id=p2"}]"#
+        assert setting(tx,"native-photo-previews:from-empty","missing")? == "missing"
+        assert first(tx,"SELECT count(*) FROM messages",[],"")? == "2"
+    }
+}

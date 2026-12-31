@@ -162,7 +162,7 @@ private final class RoutinesModel {
     func loadContext(_ store: TotStore) async {
         guard let api = store.api else { return }
         if let machines: MachinesPayload = try? await api.get("/api/machines") { canEdit = machines.host.canManageDevices }
-        if let list: PersonaNames = try? await api.get("/api/act-as") {
+        if let list: PersonaNames = try? await api.get(BackendClient.personasPath) {
             personas = Dictionary(list.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         }
         if let list: ProjectNames = try? await api.get("/api/projects") {

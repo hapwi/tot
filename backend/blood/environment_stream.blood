@@ -142,7 +142,7 @@ priv fn open_remote(host: Tx, feed: RemoteFeed, slots: str)
 // One independent reader per paired computer. Multiplex its accepted threads
 // by request id, rebuilding the subscriptions whenever their owners change.
 priv fn remote_lane(slot: str, slots: str)
-    needs { SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.tasks.Tasks, SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
@@ -153,7 +153,7 @@ priv fn remote_lane(slot: str, slots: str)
         let current = remote_feed(host,slot,remote_now()) ?? .None
         if current is .Some(feed) {
             if (try confirm_remote_results(host,feed,remote_now())) is .Err {
-                std.sys.Clock.sleep(std.time.millis(1000))
+                std.tasks.sleep(std.time.millis(1000)) ?? return
                 continue
             }
         }
@@ -163,23 +163,23 @@ priv fn remote_lane(slot: str, slots: str)
             if std.tasks.scope_cancelled() { return }
             if !(remote_bound(host,feed,remote_now()) ?? false) { delay = 1; continue }
             if (try remote_state(host,feed,"disconnected","The worker stream disconnected. Saved work and cursors are preserved.",remote_now())) is .Err {
-                std.sys.Clock.sleep(std.time.millis(1000))
+                std.tasks.sleep(std.time.millis(1000)) ?? return
                 continue
             }
             if std.sys.Clock.now()-before>30000000000 { delay = 1 }
             for _ in 0..delay {
                 if std.tasks.scope_cancelled() || !(remote_current(host,feed,remote_now()) ?? false) || (remote_slots(host,remote_now()) ?? "")!=slots { break }
-                std.sys.Clock.sleep(std.time.millis(1000))
+                std.tasks.sleep(std.time.millis(1000)) ?? return
             }
             if delay<32 { delay *= 2 }
         } else {
             if current is .Some(feed) {
                 if (try remote_state(host,feed,"authorized","",remote_now())) is .Err {
-                    std.sys.Clock.sleep(std.time.millis(1000))
+                    std.tasks.sleep(std.time.millis(1000)) ?? return
                     continue
                 }
             }
-            std.sys.Clock.sleep(std.time.millis(1000))
+            std.tasks.sleep(std.time.millis(1000)) ?? return
         }
     }
 }
@@ -198,10 +198,7 @@ fn expire_remote_grants(host: Tx, now: i64) needs { SQLite } fails { DbError } {
 fn serve_environment_streams()
     needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
-    for _ in 0u64..8 {
-        if std.tasks.scope_cancelled() { return }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
+    std.tasks.sleep(std.time.millis(400)) ?? return
     let db = SQLite.open_runtime()
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
@@ -210,7 +207,7 @@ fn serve_environment_streams()
     let fixed = std.sys.EnvMap.from(vars.view_of()) ?? return
     while !std.tasks.scope_cancelled() {
         if (try expire_remote_grants(Tx { db },remote_now())) is .Err {
-            std.sys.Clock.sleep(std.time.millis(1000))
+            std.tasks.sleep(std.time.millis(1000)) ?? return
             continue
         }
         let slots = remote_slots(Tx { db },remote_now()) ?? "[]"
@@ -220,19 +217,19 @@ fn serve_environment_streams()
                 start_remote_lane(names[i],slots,fixed)
             })
         }
-        std.sys.Clock.sleep(std.time.millis(1000))
+        std.tasks.sleep(std.time.millis(1000)) ?? return
     }
 }
 
 priv fn start_remote_lane(slot: str, slots: str, fixed: std.sys.EnvMap)
-    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
     provide { std.sys.Env.Fixed(fixed.clone()) } {
         run_remote_lane(slot,slots)
     }
 }
 
 priv fn run_remote_lane(slot: str, slots: str)
-    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
     provide { RemoteHTTPS } {
         remote_lane(slot,slots)
     }

@@ -272,6 +272,56 @@ fn composer_activity_tracks_project_receipts_before_the_catalog_catches_up() {
 }
 
 #[test]
+fn provider_viewer_tracks_focus_and_only_expanded_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+        thread_id: Some("main".into()), ..Default::default()
+    }));
+    let viewed = |s: &crate::State| s.viewed_provider_thread(&s.target()).map(str::to_owned);
+    assert_eq!(viewed(&s).as_deref(), Some("main"));
+    s.window_focused = false;
+    assert!(viewed(&s).is_none());
+    s.window_focused = true;
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    assert_eq!(viewed(&s).as_deref(), Some("child"));
+    s.work_area = true;
+    s.work_area_state.bench.expanded = true;
+    assert!(viewed(&s).is_none());
+    s.work_area_state.mini_chat.open = true;
+    assert_eq!(viewed(&s).as_deref(), Some("child"));
+    s.work_area_state.mini_chat.minimized = true;
+    assert!(viewed(&s).is_none());
+}
+
+#[test]
+fn provider_startup_follows_the_visible_thread_and_clears_on_turn_start() {
+    for embedded in [false, true] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.catalog = serde_json::from_value(serde_json::json!({
+            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"lead","starting":true}],
+            "providerStartup": {"main":"Starting Codex MCP servers", "lead":"Resuming Claude session"}
+        })).unwrap();
+        s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+            thread_id: Some("main".into()), state: "sending".into(), ..Default::default()
+        }));
+        let mut rt = Runtime::new(s, view, (600., 740.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "composer-phrase-Starting Codex MCP servers…").is_some());
+        rt.update(|s, _| s.page = Page::Project("project".into()));
+        settle(&mut rt);
+        assert!(find(&rt, "composer-phrase-Resuming Claude session…").is_some());
+        rt.update(|s, _| {
+            s.catalog.provider_startup.remove("lead");
+            s.catalog.project_bots[0].starting = false;
+            s.catalog.project_bots[0].working = true;
+        });
+        settle(&mut rt);
+        assert!(crate::activity::composer_activity(&rt.state).startup.is_none());
+        assert!(find(&rt, "working-indicator").is_some());
+    }
+}
+
+#[test]
 fn composer_activity_separates_live_work_and_preserves_layout() {
     use crate::host::{Catalog, CoordinatorSession};
 
@@ -1129,7 +1179,7 @@ fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() 
         s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
             thread_id: "saved".into(), title: "Verify earlier layout".into(),
             ..Default::default()
-        }]);
+        }].into());
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
         press(&mut rt, "open-team");
@@ -1173,7 +1223,7 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
                 thread_id: "stopped-neon".into(), title: "Make Tot interactions faster".into(),
                 model: Some("gemini-4-neon".into()), driver_kind: Some("antigravity".into()),
                 status: Some("interrupted".into()), settled: Some(true), reasoning_label: None,
-            }]);
+            }].into());
             s.expanded_settled.insert("project".into());
             s.show_team = !flight;
             s.show_flight_inspector = flight;
@@ -1266,7 +1316,7 @@ fn composer_flight_popover_fits_and_scrolls_to_the_last_snoozed_worker() {
         s.catalog.project_bots[0].workers.push(last);
         s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
             thread_id: "settled".into(), title: "Finished history".into(), ..Default::default()
-        }]);
+        }].into());
         let mut rt = Runtime::new(s, view, dims, Env::new(true, 1.));
         for font in crate::APP_FONTS { rt.add_font(*font); }
         rt.set_font_families(crate::APP_FAMILIES.0, crate::APP_FAMILIES.1);
@@ -1378,7 +1428,7 @@ fn team_inset_native_snapshots() {
             s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
                 thread_id: "saved".into(), title: "Verify earlier layout".into(),
                 ..Default::default()
-            }]);
+            }].into());
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,

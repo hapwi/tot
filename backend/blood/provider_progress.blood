@@ -1,0 +1,48 @@
+namespace tot
+
+// The start lease is the authority. A cancelled, replaced or acknowledged
+// start cannot publish progress for another turn, even in the same thread.
+fn provider_startup_phases(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT coalesce(json_group_object(s.thread_id,p.phase),'{}')
+        FROM tot_provider_startup p JOIN tot_codex_starts s USING(run_id,effect_id)
+        JOIN orchestration_v2_effect_outbox e USING(effect_id,thread_id)
+        WHERE e.status='running'"#,[],"{}")?
+}
+
+fn report_provider_startup(db: u64, effect: str, name: str, phase: str) needs { SQLite } fails { DbError } {
+    let label = match phase {
+        "resume" => "Resuming $name session",
+        "connecting" => "Connecting to $name",
+        "mcp" => "Starting $name MCP servers",
+        _ => "Starting $name"
+    }
+    transaction(db,true,|mut tx: Tx| -> () {
+        run_sql(tx,r#"INSERT OR REPLACE INTO tot_provider_startup(run_id,effect_id,phase)
+            SELECT run_id,effect_id,? FROM tot_codex_starts WHERE effect_id=?"#,[label.clone(),effect.clone()])?
+    })?
+}
+
+fn provider_startup_progress(mut wire: CodexWire, phase: str) needs { SQLite } fails { DbError } {
+    if wire.startup_db==0 || wire.startup_phase==phase { return }
+    wire.startup_phase = phase.clone()
+    if wire.starting_servers.len()==0 {
+        report_provider_startup(wire.startup_db,wire.startup_effect,wire.startup_name,phase)?
+    }
+}
+
+// Only consume startup events on a freshly launched process. Before the
+// thread/start response this process has exactly one opening thread.
+fn codex_mcp_progress(mut wire: CodexWire, params: std.json.Value) needs { SQLite } fails { DbError } {
+    let thread = attr(params,"threadId")
+    let name = attr(params,"name")
+    if thread=="" || name=="" || (wire.startup_native!="" && wire.startup_native!=thread) { return }
+    let was_starting = wire.starting_servers.len()>0
+    if attr(params,"status")=="starting" {
+        let _ = wire.starting_servers.insert(name.clone())
+    } else { let _ = wire.starting_servers.remove(name) }
+    let starting = wire.starting_servers.len()>0
+    if starting!=was_starting {
+        report_provider_startup(wire.startup_db,wire.startup_effect,wire.startup_name,
+            if starting { "mcp" } else { wire.startup_phase.clone() })?
+    }
+}

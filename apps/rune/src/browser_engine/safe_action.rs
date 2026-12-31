@@ -1,4 +1,4 @@
-//! Closed WebKit operation vocabulary. Arguments are JSON data in an isolated
+//! Closed browser operation vocabulary. Arguments are JSON data in an isolated
 //! script world, never remote source, CDP commands, or credentials.
 use serde_json::{Map, Value, json};
 

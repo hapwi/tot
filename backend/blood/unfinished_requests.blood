@@ -52,7 +52,7 @@ fn request_gate(host: Tx, session: std.json.Value, row: std.json.Value) -> str
 }
 
 fn pending_reconciliation(host: Tx, work_id: str) -> bool needs { SQLite } fails { DbError } {
-    scalar(host,r#"SELECT 1 FROM settings WHERE key GLOB 'task-lifecycle-command:*'
+    scalar(host,r#"SELECT 1 FROM settings WHERE key>='task-lifecycle-command:' AND key<'task-lifecycle-command;'
         AND value->>'$.receipt.authority.workId'=?
         AND value->>'$.receipt.status' IN ('queued','running') LIMIT 1"#,work_id,"")? == "1"
 }
@@ -62,7 +62,7 @@ priv fn request_reconciliations(host: Tx, work_id: str) -> str needs { SQLite } 
         'requestId',substr(key,length('task-lifecycle-command:')+1),
         'workId',value->>'$.receipt.workId','status',value->>'$.receipt.status',
         'reason',value->>'$.receipt.reason') ORDER BY pos),'[]') FROM (
-        SELECT key,value,rowid pos FROM settings WHERE key GLOB 'task-lifecycle-command:*'
+        SELECT key,value,rowid pos FROM settings WHERE key>='task-lifecycle-command:' AND key<'task-lifecycle-command;'
           AND value->>'$.receipt.authority.workId'=? ORDER BY rowid DESC LIMIT 21)"#,work_id,"[]")?
 }
 
@@ -321,8 +321,8 @@ fn settle_told_tasks(host: Tx, now: str) needs { SQLite } fails { DbError } {
 fn settle_finished_task_requests(host: Tx, now: str) needs { SQLite } fails { DbError, std.json.Bad } {
     let rows: Vec<str> = Vec.new()
     {
-        let stmt = prepare(host,r#"SELECT value FROM settings WHERE key>='chat-retained-request:' AND key<'chat-retained-request;'
-            AND value->>'status' IN ('pending','blocked') AND value->>'retained'=1 ORDER BY rowid"#)?
+        let stmt = prepare(host,r#"SELECT s.value FROM tot_active_requests r JOIN settings s ON s.key=r.key
+            WHERE r.kind='retained' AND s.value->>'status' IN ('pending','blocked') AND s.value->>'retained'=1 ORDER BY s.rowid"#)?
         defer { let _ = SQLite.finish(stmt) }
         while next_row(stmt)? { rows.push(column(stmt,0)?) }
     }
@@ -433,8 +433,8 @@ fn recover_stranded_requests(host: Tx, tx: Tx, session: std.json.Value) needs { 
     let dispatching_keys: Vec<str> = Vec.new()
     let dispatching_vals: Vec<str> = Vec.new()
     {
-        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
-            AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'phase'='dispatching'"#,
+        let stmt = statement(host,r#"SELECT s.key,s.value FROM tot_active_requests r JOIN settings s ON s.key=r.key
+            WHERE r.kind='review' AND s.value->>'sessionId'=?1 AND s.value->>'epoch'=?2 AND s.value->>'phase'='dispatching'"#,
             [sid.clone(),epoch.clone()])?
         defer { let _ = SQLite.finish(stmt) }
         while next_row(stmt)? {
@@ -461,8 +461,9 @@ fn recover_stranded_requests(host: Tx, tx: Tx, session: std.json.Value) needs { 
     }
     if attr(session,"state") != "idle" || attr(session,"activeInputId") != "" { return }
     let tracked = first(host,r#"WITH outstanding AS (
-        SELECT value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;' AND value->>'sessionId'=?1
-          AND value->>'epoch'=?2 AND value->>'phase'!='sent')
+        SELECT s.value FROM tot_active_requests r JOIN settings s ON s.key=r.key
+        WHERE r.kind='review' AND s.value->>'sessionId'=?1
+          AND s.value->>'epoch'=?2 AND s.value->>'phase'!='sent')
         SELECT coalesce(json_group_array(w.value),'[]') FROM outstanding s,json_each(s.value,'$.workIds') w"#,[sid.clone(),epoch.clone()],"[]")?
     for raw in session_requests(host,session)? {
         let row = std.json.decode<std.json.Value>(raw)?
@@ -511,8 +512,8 @@ fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, n
     let keys: Vec<str> = Vec.new()
     let vals: Vec<str> = Vec.new()
     {
-        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
-            AND value->>'phase'='pending' AND value->>'sessionId'=?1 AND value->>'epoch'=?2 ORDER BY rowid"#,
+        let stmt = statement(host,r#"SELECT s.key,s.value FROM tot_active_requests r JOIN settings s ON s.key=r.key
+            WHERE r.kind='review' AND s.value->>'phase'='pending' AND s.value->>'sessionId'=?1 AND s.value->>'epoch'=?2 ORDER BY s.rowid"#,
             [sid.clone(),epoch.clone()])?
         defer { let _ = SQLite.finish(stmt) }
         while next_row(stmt)? {
@@ -639,8 +640,8 @@ fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, n
         let other_keys: Vec<str> = Vec.new()
         let other_vals: Vec<str> = Vec.new()
         {
-            let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
-                AND key!=?1 AND value->>'phase'='pending' AND value->>'sessionId'=?2 AND value->>'epoch'=?3"#,
+            let stmt = statement(host,r#"SELECT s.key,s.value FROM tot_active_requests r JOIN settings s ON s.key=r.key
+                WHERE r.kind='review' AND s.key!=?1 AND s.value->>'phase'='pending' AND s.value->>'sessionId'=?2 AND s.value->>'epoch'=?3"#,
                 [key.clone(),sid.clone(),epoch.clone()])?
             defer { let _ = SQLite.finish(stmt) }
             while next_row(stmt)? {

@@ -66,12 +66,80 @@ priv fn copy_host_resources(source: str, target: str, depth: u64)
     }
 }
 
-// Called with the exclusive execution lock and both identities checked.
-// Include committed WAL pages in the private snapshot Rune removes after
-// the switch is durable. Never copy a live SQLite file as ordinary files.
-fn save_update_store(db: u64, name: str, previous: str)
-    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed } {
+priv fn check_snapshot_dir(previous: str) needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
     let info = std.sys.Fs.lstat(previous)?
     if !previous.starts_with("/") || info.kind!=.Dir || (info.mode & 63u16)!=0 { fail DbError { code: 14 } }
+}
+
+// Imports and split-store migrations still require a complete checked copy.
+fn save_update_store(db: u64, name: str, previous: str)
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed } {
+    check_snapshot_dir(previous)?
     provide { std.mem.Arena } { copy_store(db,"$previous/$name")? }
+}
+
+priv fn snapshot_file(path: str) -> Option<std.sys.Stat>
+    needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => {
+            if info.kind!=.File { fail DbError { code: 14 } }
+            .Some(info)
+        },
+        .Err(e) => if e.kind is .NotFound { .None } else { fail e },
+    }
+}
+
+priv fn clone_stopped_file(source: str, target: str, size: u64)
+    needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    // Blood uses fclonefileat on macOS and copy_file_range on Linux,
+    // with a bounded streaming fallback on filesystems without cloning.
+    let copied = std.sys.Fs.copy_file_with(source,target,std.sys.CopyOptions { overwrite: .FailIfExists })?
+    let fd = std.sys.Fs.open(target,.ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd)?
+    if copied!=size || info.len!=size || (info.mode & 63u16)!=0 { fail DbError { code: 14 } }
+    std.sys.Fs.sync(fd,.Stable)?
+}
+
+priv fn update_head(tx: Tx) -> (str,str) needs { SQLite } fails { DbError } {
+    let pages = first(tx,"PRAGMA page_count",[],"")?
+    if pages=="" || pages=="0" { fail DbError { code: 11 } }
+    (pages,first(tx,"SELECT sequence FROM orchestration_events ORDER BY sequence DESC LIMIT 1",[],"0")?)
+}
+
+// Only after the previous host stopped, under the exclusive execution lock.
+// Like T3's service launcher, keep main and the WAL together, never the
+// transient shared index. Reopen with a fresh index before allowing writes.
+fn snapshot_stopped_host(db: u64, source: str, previous: str, instance: str, environment: str)
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    check_snapshot_dir(previous)?
+    let target = "$previous/$PRIMARY_STORE"
+    for suffix in ["","-wal","-shm","-journal"] {
+        if snapshot_file("$target$suffix")?.is_some() { fail DbError { code: 14 } }
+    }
+    let .Some(main) = snapshot_file(source)? else { fail DbError { code: 14 } }
+    let wal = snapshot_file("$source-wal")?
+    // Let the pager resolve rollback journals and normalize older file modes.
+    let head = if snapshot_file("$source-journal")?.is_some() || (main.mode & 63u16)!=0 ||
+        (wal is .Some(w) && w.len>0 && (w.mode & 63u16)!=0) {
+        let expected = update_head(Tx { db })?
+        check_db(SQLite.backup(db,target))?
+        expected
+    } else {
+        // Pin the WAL through both copies. Publish main last, so a stopped
+        // copy cannot leave a database missing its committed log.
+        transaction(db,false,|mut tx: Tx| -> (str,str) {
+            let expected = update_head(tx)?
+            if wal is .Some(w) && w.len>0 { clone_stopped_file("$source-wal","$target-wal",w.len)? }
+            clone_stopped_file(source,target,main.len)?
+            if snapshot_file(source)?!=.Some(main) || snapshot_file("$source-wal")?!=wal ||
+                snapshot_file("$source-journal")?.is_some() { fail DbError { code: 5 } }
+            expected
+        })?
+    }
+    let copy = open_store(target)?
+    defer { let _ = SQLite.close(copy) }
+    let tx = Tx { db: copy }
+    if update_head(tx)?!=head || !bound_host(tx,tx,instance,environment)? { fail DbError { code: 11 } }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(previous))?
 }

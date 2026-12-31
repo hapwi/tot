@@ -109,7 +109,7 @@ fn record_addressed(host: Tx, tx: Tx, send: ProjectSend, thread: str, at: str) n
     let note = std.text.replace(first(host,"SELECT json_object('invoke',?,'name',?)",[send.bot.clone(),send.title.clone()],"")?,"<","\\u003c")
     run_sql(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at) VALUES(?1,'__workspace__','user',?2,NULL,?3)
         ON CONFLICT(id) DO NOTHING"#,[source.clone(),"${send.text}\n\n<tot-act-as>$note</tot-act-as>",at.clone()])?
-    let previews = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),send.message.clone()],"")?
+    let previews = photo_previews(tx,thread,send.message)?
     if previews != "" { save_setting(host,"native-photo-previews:$source",previews)? }
     if send.reply != "" {
         save_setting(host,"message-reply:$source",std.json.encode(send.reply))?

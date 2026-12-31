@@ -1658,6 +1658,8 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
         }
     };
     let apply = |staged: &StagedUpdate| {
+        assert!(staged.stage_dir.join("squashfs-root/AppRun").is_file(),
+            "the managed launcher should reuse the already verified extraction");
         assert_eq!(staged.staged_payload.parent().unwrap().parent().unwrap(), install_dir);
         let mut dummy = Command::new("/bin/sh").args(["-c", "sleep 0.2"]).spawn().unwrap();
         start_update_helper(&env, staged, dummy.id()).unwrap();

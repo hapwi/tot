@@ -44,12 +44,14 @@ priv struct UpdatesReleaseCacheRow {
     private_until: i64,
 }
 
-priv fn updates_read_release_cache(db: u64) -> UpdatesReleaseCacheRow needs { SQLite } fails { DbError } {
+priv fn updates_read_release_cache(db: u64, include_releases: bool=true) -> UpdatesReleaseCacheRow needs { SQLite } fails { DbError } {
     transaction(db, false, |mut tx: Tx| -> UpdatesReleaseCacheRow {
         if first(tx, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_desktop_releases_cache'", [], "")? != "1" {
             return UpdatesReleaseCacheRow { checked_at: 0i64, releases_json: "[]", private_until: 0i64 }
         }
-        let stmt = prepare(tx, "SELECT checked_at, releases_json, private_until FROM tot_desktop_releases_cache WHERE singleton=1")?
+        let stmt = prepare(tx, if include_releases {
+            "SELECT checked_at, releases_json, private_until FROM tot_desktop_releases_cache WHERE singleton=1"
+        } else { "SELECT checked_at, '[]', private_until FROM tot_desktop_releases_cache WHERE singleton=1" })?
         defer { let _ = SQLite.finish(stmt) }
         if !next_row(stmt)? {
             return UpdatesReleaseCacheRow { checked_at: 0i64, releases_json: "[]", private_until: 0i64 }
@@ -86,8 +88,12 @@ priv fn updates_mark_private_access(db: u64, until: i64) needs { SQLite } fails 
 }
 
 priv fn updates_parse_releases_array(raw: str) -> Vec<std.json.Value> {
+    let .Ok(val) = try std.json.decode<std.json.Value>(raw) else { return [] }
+    updates_release_rows(val)
+}
+
+priv fn updates_release_rows(val: std.json.Value) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = Vec.new()
-    let .Ok(val) = try std.json.decode<std.json.Value>(raw) else { return out }
     if !val.is_array() { return out }
     for i in 0u64..val.len() {
         let item = val.at(i) ?? std.json.Value.Null
@@ -101,6 +107,33 @@ priv fn updates_parse_releases_array(raw: str) -> Vec<std.json.Value> {
         }
     }
     out
+}
+
+// Each download ticket consults this catalog. Keep the fields used for
+// release selection, notes and authorization, not every uploader and URL.
+priv fn updates_compact_catalog(data: std.json.Value) -> Vec<std.json.Value> {
+    let list: Vec<std.json.Value> = []
+    for release in updates_release_rows(data) {
+        if !updates_is_published_release(release) { continue }
+        let row = std.json.object()
+        for key in ["tag_name","draft","prerelease","published_at","body"] {
+            row.push(key.clone(),release.get(key) ?? .Null)
+        }
+        let assets = release.get("assets") ?? std.json.Value.Null
+        let files: Vec<std.json.Value> = []
+        if assets.is_array() {
+            for i in 0u64..assets.len() {
+                let asset = assets.at(i) ?? std.json.Value.Null
+                if !asset.is_object() { continue }
+                let file = std.json.object()
+                for key in ["name","id","size","digest"] { file.push(key.clone(),asset.get(key) ?? .Null) }
+                files.push(std.json.ObjectBuilder.finish(move file))
+            }
+        }
+        row.push("assets",std.json.Value.List { items: files.items })
+        list.push(std.json.ObjectBuilder.finish(move row))
+    }
+    list
 }
 
 priv fn updates_next_link_url(link_header: str) -> str {
@@ -161,10 +194,7 @@ priv fn updates_github_api_get(db: u64, path: str, slurp: bool, now: i64) -> Res
         cur_url = next_url
     }
     if http_ok && slurp {
-        let .Ok(encoded) = try std.json.decode<std.json.Value>(std.json.encode(pages)) else {
-            return .Err("Tot could not check for updates. Check the connection to GitHub and try again.")
-        }
-        return .Ok(encoded)
+        return .Ok(std.json.Value.List { items: pages.items })
     }
 
     // Fallback: host's existing gh CLI authorization for private repositories.
@@ -190,7 +220,7 @@ priv fn updates_github_api_get(db: u64, path: str, slurp: bool, now: i64) -> Res
 priv fn updates_desktop_releases_list(db: u64, refresh: bool, now: i64) -> Result<Vec<std.json.Value>, str>
     needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { DbError } {
-    let cache = updates_read_release_cache(db)?
+    let cache = updates_read_release_cache(db,!refresh)?
     if !refresh && cache.checked_at > 0 && now - cache.checked_at < UPDATES_CACHE_TTL_MS {
         return .Ok(updates_parse_releases_array(cache.releases_json))
     }
@@ -198,7 +228,7 @@ priv fn updates_desktop_releases_list(db: u64, refresh: bool, now: i64) -> Resul
         .Ok(v) => v,
         .Err(msg) => return .Err(msg)
     }
-    let list = updates_parse_releases_array(std.json.encode(data))
+    let list = updates_compact_catalog(data)
     updates_write_release_cache(db, now, std.json.encode(list), cache.private_until)?
     .Ok(list)
 }
@@ -253,7 +283,7 @@ priv fn updates_direct_asset_ticket(db: u64, release: std.json.Value, name: str,
     let api_base = updates_api_base()
     let asset_url = "$api_base/repos/$UPDATES_DISTRIBUTION_REPO/releases/assets/${asset.id}"
     let allow_http = updates_allow_loopback_http(asset_url)
-    let cache = updates_read_release_cache(db)?
+    let cache = updates_read_release_cache(db,false)?
     let known_private = now < cache.private_until
 
     let resp_status = 0u16

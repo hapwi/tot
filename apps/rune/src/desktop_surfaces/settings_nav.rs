@@ -126,6 +126,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     setting(SettingsTab::General, "Detailed replies", "settings-detailed-replies", "verbose explain", SettingsAccess),
     setting(SettingsTab::General, "Progress updates", "settings-progress-updates", "status notifications", SettingsAccess),
     setting(SettingsTab::General, "Suggested replies", "settings-prompt-suggestions", "prompt suggestions tab", SettingsAccess),
+    setting(SettingsTab::General, "Clean up old tool output", "settings-old-tool-cleanup", "storage database history retention reasoning", SettingsAccess),
     setting(SettingsTab::General, "Custom instructions", "settings-instructions", "rules guidance prompt", SettingsAccess),
     #[cfg(not(target_os = "ios"))]
     setting(SettingsTab::General, "Record audio for models", "settings-record-audio", "microphone voice dictation", Nothing),

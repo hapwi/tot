@@ -1,6 +1,6 @@
 namespace tot
 
-fn poll_push(host: Tx, tx: Tx, push: ApplePush, now: i64) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+fn poll_push(host: Tx, tx: Tx, push: ApplePush, mut routines_seen: str, now: i64) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
     let active: Vec<str> = []
     let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
     for c in devices(host)? {
@@ -12,7 +12,7 @@ fn poll_push(host: Tx, tx: Tx, push: ApplePush, now: i64) needs { SQLite, std.sy
     run_sql(host,"UPDATE native_live_activities SET ended_at=?1 WHERE ended_at=0 AND created_at<?1-43200000",["$now"])?
     run_sql(host,"DELETE FROM native_live_activities WHERE ended_at>0 AND ended_at<?1-86400000",["$now"])?
     push_activities(host,tx,push,now)?
-    collect_push(host,tx,now)?
+    collect_push(host,tx,mut routines_seen,now)?
     for _ in 0u64..16 {
         if std.tasks.scope_cancelled() { return }
         // A previous network send may have taken seconds. Recheck grants at dispatch.
@@ -56,14 +56,21 @@ fn queue_push(host: Tx, event: std.json.Value, now: i64) needs { SQLite } fails 
         [id,"$now",body,"tot-${group[0..24]}",std.json.encode(event),category])?
 }
 
-fn collect_push(host: Tx, tx: Tx, now: i64) needs { SQLite } fails { DbError, std.json.Bad } {
+fn collect_push(host: Tx, tx: Tx, mut routines_seen: str, now: i64) needs { SQLite } fails { DbError, std.json.Bad } {
+    // Read the version before the scan. A commit in between then costs one
+    // more scan, never a missed alert.
+    let version = state_version(host)?
     let floor = first(host,"SELECT min(created_at) FROM native_push_subscriptions HAVING count(*)>0",[],"")?
     if floor=="" { return }
     let env = channel_environment(host,tx)?
-    let events = scalar(host,r#"SELECT json_group_array(json_object('id','routine:'||id,'kind','routine-'||(value->>'status'),
+    // Every run stays in history. NOT IN reads the recorded alerts once; a
+    // correlated EXISTS keeps each run's full JSON and fails on long histories.
+    let events = if routines_seen==version { "[]" } else { scalar(host,r#"SELECT json_group_array(json_object('id','routine:'||id,'kind','routine-'||(value->>'status'),
         'routineRunId',id,'routineId',routine_id,'at',value->>'finishedAt','environmentId','','threadId',''))
         FROM tot_routine_runs WHERE json_extract(value,'$.finishedAt')>=CAST(? AS INTEGER)
-        AND value->>'status' IN ('succeeded','failed') AND NOT EXISTS(SELECT 1 FROM push_events e WHERE e.id='routine:'||tot_routine_runs.id)"#,floor,"[]")?
+        AND value->>'status' IN ('succeeded','failed') AND id NOT IN (SELECT substr(id,9) FROM push_events WHERE id>='routine:' AND id<'routine;')"#,floor,"[]")? }
+    // Remember only a scan with nothing to send. Failed inserts scan again.
+    if events=="[]" { routines_seen = version }
     let cursor = setting(host,"native-push-through","0")?
     let through = cursor.clone()
     if env!="" {

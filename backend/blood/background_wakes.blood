@@ -11,34 +11,45 @@ priv const RESULT_RECHECK_MS: i64 = 5000
 
 // Fast read-only probe so the chat worker loop acquires zero write locks while idle.
 fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
-    // Avoid joining historical runs when every worker already has a receipt.
-    if first(tx,"SELECT 1 FROM tot_worker_results WHERE message_id IS NULL LIMIT 1",[],"")? != "" &&
-       first(tx,r#"SELECT 1 FROM tot_worker_results w
-        LEFT JOIN tot_worker_continuations c ON c.worker_run=w.worker_run
-        JOIN orchestration_v2_projection_runs r ON r.run_id=coalesce(c.run_id,w.worker_run)
-        WHERE w.message_id IS NULL AND r.status IN ('completed','failed') LIMIT 1"#,[],"")? != "" {
-        return true
+    // Resolve the current run before the lookup. Joining on coalesce(...)
+    // scans run history even when just one worker has no receipt.
+    {
+        let waiting = prepare(tx,"SELECT worker_run FROM tot_worker_results INDEXED BY tot_worker_pending WHERE message_id IS NULL")?
+        defer { let _ = SQLite.finish(waiting) }
+        while next_row(waiting)? {
+            let worker = column(waiting,0)?
+            let run = scalar(tx,"SELECT run_id FROM tot_worker_continuations WHERE worker_run=?",worker,worker)?
+            if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE run_id=? AND status IN ('completed','failed')",run,"")? != "" {
+                return true
+            }
+        }
     }
     let env = first(tx,"SELECT id FROM tot_environment",[],"")?
     if env == "" { return false }
     let now_ms = window_now(host)?
-    if first(host,r#"SELECT 1 FROM worker_wakes WHERE key GLOB 'worker-wake:*'
-        AND key NOT GLOB 'worker-wake:ordered-*' AND environment_id=?1
-        AND (phase IN ('dispatching','uncertain','accepted')
-          OR (phase='pending'
-            AND coalesce(julianday(next_attempt_at),0)<=julianday(strftime('%Y-%m-%dT%H:%M:%fZ','now')))) LIMIT 1"#,
+    // Equality probes on phase use worker_wakes_phase instead of scanning retired wakes.
+    for phase in ["dispatching","uncertain","accepted"] {
+        if first(host,r#"SELECT 1 FROM worker_wakes WHERE phase=?1 AND environment_id=?2
+            AND key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*' LIMIT 1"#,
+            [phase.clone(),env.clone()],"")? != "" {
+            return true
+        }
+    }
+    if first(host,r#"SELECT 1 FROM worker_wakes WHERE phase='pending' AND environment_id=?1
+        AND key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
+        AND coalesce(julianday(next_attempt_at),0)<=julianday(strftime('%Y-%m-%dT%H:%M:%fZ','now')) LIMIT 1"#,
         [env.clone()],"")? != "" {
         return true
     }
-    if first(host,r#"SELECT 1 FROM settings WHERE key>='chat-request-review:' AND key<'chat-request-review;'
-        AND (value->>'phase'='dispatching'
-          OR (value->>'phase'='pending' AND coalesce(CAST(value->>'retryAt' AS INTEGER),0)<=CAST(?1 AS INTEGER))) LIMIT 1"#,
+    if first(host,r#"SELECT 1 FROM tot_active_requests r JOIN settings s ON s.key=r.key
+        WHERE r.kind='review'
+          AND (s.value->>'phase'='dispatching'
+            OR (s.value->>'phase'='pending' AND coalesce(CAST(s.value->>'retryAt' AS INTEGER),0)<=CAST(?1 AS INTEGER))) LIMIT 1"#,
         ["$now_ms"],"")? != "" {
         return true
     }
     if routine_work_pending(host,tx)? || relay_answers(host,tx,false)? { return true }
-    if first(tx,"SELECT 1 FROM tot_project_handoffs WHERE report IS NULL LIMIT 1",[],"")?!="" &&
-       ready_project_origins(host,tx,env,"[]","")?!="[]" { return true }
+    if ready_project_origins(host,tx,env,"[]","")?!="[]" { return true }
     if first(host,"SELECT 1 FROM work WHERE status='waiting_for_workers' LIMIT 1",[],"")? != "" {
         return true
     }
@@ -46,28 +57,44 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
     if sid != "" {
         let chat = stored_json(host,"chat-session:$sid")?
         if attr(chat,"environmentId")==env && remote_notification(host,chat,now_ms)?!="" && main_chat_idle(host,tx,chat)? { return true }
-        // A blocked request only becomes actionable again on a user
-        // decision. Stopped workers cannot deliver a result by polling.
-        if first(host,r#"WITH pending AS (
-            SELECT value->>'workId' id,value->>'status' state FROM settings
-            WHERE key>='chat-retained-request:' AND key<'chat-retained-request;' AND value->>'sessionId'=?1
-              AND value->>'retained'=1 AND value->>'status' IN ('pending','blocked'))
-            SELECT 1 FROM pending p JOIN work w ON w.id=p.id
-            LEFT JOIN settings d ON d.key='task-dismissal:'||w.id
-            LEFT JOIN settings a ON a.key='task-user-acceptance:'||w.id
-            LEFT JOIN settings k ON k.key='workers:'||w.id
-            WHERE d.key IS NOT NULL OR a.key IS NOT NULL OR (p.state='pending' AND (
-                w.status='awaiting_request_review' OR (w.status NOT IN ('interrupted','cancelled','rolled_back')
-                  AND json_array_length(k.value)>0)))
-            LIMIT 1"#,[sid],"")? != "" {
-            return true
-        }
+        if retained_work_pending(host,sid)? { return true }
     }
     if !marked(host,"ordered-work")? { return false }
     let raw = chat_owner(host,tx)?
     if raw=="" { return false }
     let session = std.json.decode<std.json.Value>(raw)?
     dispatchable_step(host,tx,session,main_chat_idle(host,tx,session)?)?!=""
+}
+
+// A pending review has its own wake above. An awaiting flag alone can
+// outlive that review and would reopen a write transaction on every poll.
+priv fn retained_work_pending(host: Tx, sid: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = statement(host,r#"WITH pending AS (
+        SELECT s.value->>'workId' id,s.value->>'status' state,s.value request FROM tot_active_requests r
+        JOIN settings s ON s.key=r.key
+        WHERE r.kind='retained' AND s.value->>'sessionId'=?1
+          AND s.value->>'retained'=1 AND s.value->>'status' IN ('pending','blocked'))
+        SELECT w.id,CASE WHEN d.key IS NOT NULL OR a.key IS NOT NULL OR json_array_length(k.value)>0
+          OR p.request->>'retention'='explicit' OR p.request->>'waitingForCheckout' IS NOT NULL
+          OR p.request->>'pendingWorkerDelivery' IS NOT NULL THEN 1 ELSE 0 END
+        FROM pending p JOIN work w ON w.id=p.id
+        LEFT JOIN settings d ON d.key='task-dismissal:'||w.id
+        LEFT JOIN settings a ON a.key='task-user-acceptance:'||w.id
+        LEFT JOIN settings k ON k.key='workers:'||w.id
+        WHERE d.key IS NOT NULL OR a.key IS NOT NULL OR (p.state='pending' AND (
+            w.status='awaiting_request_review' OR (w.status NOT IN ('interrupted','cancelled','rolled_back')
+              AND json_array_length(k.value)>0)))"#,[sid.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if column(rows,1)?=="1" { return true }
+        // A task can also receive results through an associated request.
+        let id = column(rows,0)?
+        if owner_id(host,id)?!=id || scalar(host,
+            "$TASK_CANDIDATES$TASK_WORK SELECT 1 FROM owned WHERE json_array_length(assignments)>0 LIMIT 1",id,"")?=="1" {
+            return true
+        }
+    }
+    false
 }
 
 // Reconcile local wakes left in dispatching/uncertain/accepted after a crash
@@ -443,12 +470,13 @@ fn chat_quiescent(tx: Tx, session: std.json.Value) -> bool needs { SQLite } fail
         return false
     }
     let thread = attr(session,"threadId")
-    if first(tx,r#"SELECT 1 FROM tot_pending_inputs p WHERE p.thread_id=?1
+    if first(tx,r#"SELECT 1 FROM tot_pending_inputs p INDEXED BY tot_retention_decisions WHERE p.thread_id=?1
         AND p.status IN ('pending','answering','sent')
         AND NOT EXISTS(SELECT 1 FROM tot_optional_inputs o WHERE o.key=p.key) LIMIT 1"#,
         [thread.clone()],"")? != "" { return false }
-    if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
-        AND status IN ('starting','running','preparing','queued','waiting') LIMIT 1"#,thread,"")? != "" {
+    if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs INDEXED BY tot_active_runs
+        WHERE status NOT IN ('completed','failed','interrupted','cancelled','rolled_back')
+          AND thread_id=?1 AND status IN ('starting','running','preparing','queued','waiting') LIMIT 1"#,thread,"")? != "" {
         return false
     }
     true
