@@ -1,0 +1,42 @@
+namespace tot
+
+test "project context is read selectively by the owning lead" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bot-context", |dir: str| -> () { wh_case(dir,"bot_context")? })?
+    }
+}
+
+fn bot_context_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    h.bot = attr(wh_call(h,"act-as","",200)?.get("projectBots")?.at(0)?,"id")
+    let body = ""
+    for _ in 0..500 { body.push("SAPPHIRE-DOCUMENT ") }
+    let change = first(h.host,r#"SELECT json_object('projectId',?1,'change',json_object(
+        'kind','add','revision',0,'name','Design notes','text',?2))"#,[h.project.clone(),body.clone()],"")?
+    let docs = wh_call(h,"projects/context",change,200)?
+    let id = attr(docs.get("documents")?.at(0)?,"id")
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"${h.bot}\",\"messageId\":\"project-context-0001\",\"text\":\"Earlier Ochre choice\"}",200)?
+    wh_idle(h)?
+    let prompt = attr(wh_event(h,"turn",0)?,"text")
+    std.sys.Stdio.eprintln("Lead prompt: ${prompt.len()} bytes for ${body.len()} bytes of reference text")
+    assert prompt.contains("Design notes") && !prompt.contains("SAPPHIRE-DOCUMENT")
+    assert prompt.contains(id) && prompt.contains(DEFAULT_PROJECT_INSTRUCTIONS)
+    let page = wh_tool(mut h,"Read the design notes.","tot_project_context","{\"documentId\":\"$id\"}",true)?
+    assert attr(page,"text").starts_with("SAPPHIRE-DOCUMENT") && attr(page,"text").len()==4096
+    let rest = wh_tool(mut h,"Continue the notes.","tot_project_context","{\"documentId\":\"$id\",\"offset\":4096}",true)?
+    assert "${attr(page,"text")}${attr(rest,"text")}"==body[0..8192]
+    let fact = "{\"key\":\"theme.accent\",\"category\":\"decision\",\"projectId\":\"${h.project}\",\"value\":\"Ochre ink\"}"
+    let _ = wh_call(h,"memory/fact",fact,200)?
+    let _ = wh_call(h,"memory/fact",r#"{"key":"theme.accent","category":"decision","value":"Ochre outside this project"}"#,200)?
+    let matches = wh_tool(mut h,"Recall decisions.","tot_project_context",r#"{"query":"Ochre"}"#,true)?
+    assert attr(matches.get("currentFacts")?.at(0)?,"value")=="Ochre ink"
+    assert std.json.encode(matches).contains("Earlier Ochre choice") && !std.json.encode(matches).contains("outside this project")
+    let _ = wh_call(h,"memory/fact",fact.replace("Ochre ink","Ochre paper"),200)?
+    let updated = wh_tool(mut h,"Recall changes.","tot_project_context",r#"{"query":"Ochre"}"#,true)?
+    assert attr(updated.get("currentFacts")?.at(0)?,"value")=="Ochre paper" && !std.json.encode(updated).contains("Ochre ink")
+    let _ = wh_call(h,"memory/forget","{\"key\":\"theme.accent\",\"projectId\":\"${h.project}\"}",200)?
+    let forgotten = wh_tool(mut h,"Recall changes.","tot_project_context",r#"{"query":"Ochre"}"#,true)?
+    assert forgotten.get("currentFacts")?.len()==0 && !std.json.encode(forgotten).contains("Ochre paper")
+    let _ = wh_tool(mut h,"Reject a foreign scope.","tot_project_context",r#"{"query":"Ochre","projectId":"other"}"#,false)?
+    assert !worker_tools().contains("tot_project_context") && !main_tools(h.tx)?.contains("tot_project_context")
+}

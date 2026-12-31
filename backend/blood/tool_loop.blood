@@ -36,7 +36,7 @@ fn check_tool_loop(mut streak: ToolStreak, tool: str, args: std.json.Value, now:
 fn tool_feedback(mut streak: ToolStreak, tool: str, action: str, ok: bool, text: str, now: u64) -> str {
     // Successful writes, external apps and explicit waits can legitimately
     // return identical receipts. Only compare successes for known reads.
-    let read = tool == "tot_recall" || tool == "tot_browser_snapshot" || tool == "tot_browser_status" ||
+    let read = tool == "tot_recall" || tool == "tot_project_context" || tool == "tot_browser_snapshot" || tool == "tot_browser_status" ||
         (tool.starts_with("tot_") && (action == "list" || action == "read" || action == "inspect"))
     if ok && !read { streak = ToolStreak {}; return "" }
     let output = digest(text)

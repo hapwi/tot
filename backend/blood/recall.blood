@@ -154,6 +154,23 @@ struct ChatMatches {
     @std.Json(rename: "earlierMessages") messages: Vec<std.json.Value>
 }
 
+fn matching_facts(host: Tx, scope: str, phrase: str, secrets: regex.Matcher) -> Vec<std.json.Value>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    json_rows(host,r#"SELECT json_object('key',f.key,'value',substr(f.value,1,600),
+            'updatedAt',f.updated_at,'corrected',json(CASE WHEN f.corrected THEN 'true' ELSE 'false' END)),f.value
+        FROM memory_search s JOIN memory_facts f ON f.scope=s.scope AND f.key=s.entity
+        WHERE memory_search MATCH ?1 AND s.kind='fact' AND f.scope=?2
+          AND f.status IN ('current','open')
+        ORDER BY f.corrected DESC,rank,f.updated_at DESC LIMIT 4"#,[phrase.clone(),scope.clone()],secrets,true)?
+}
+
+fn forgotten_values(host: Tx) -> str needs { SQLite } fails { DbError } {
+    // Resolve exclusions once per snapshot instead of searching the settings
+    // table again for each full-text hit.
+    first(host,r#"SELECT json_group_array(lower(json_extract(value,'$')))
+        FROM settings WHERE key>='memory-forgotten:' AND key<'memory-forgotten;' AND value!='null'"#,[],"[]")?
+}
+
 fn recall_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
     needs { SQLite } fails { DbError,std.json.Bad } {
     let query = attr(args,"query").trim()
@@ -161,18 +178,10 @@ fn recall_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
     let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return "Recall is unavailable." }
     let .Ok(terms) = try search_terms(query) else { return "Recall is unavailable." }
     if terms.phrase=="" || regex.is_match(secrets,query) { return "Use distinctive, non-secret keywords." }
-    let facts = json_rows(host,r#"SELECT json_object('key',f.key,'value',substr(f.value,1,600),
-            'updatedAt',f.updated_at,'corrected',json(CASE WHEN f.corrected THEN 'true' ELSE 'false' END)),f.value
-        FROM memory_search s JOIN memory_facts f ON f.scope=s.scope AND f.key=s.entity
-        WHERE memory_search MATCH ? AND s.kind='fact' AND f.scope='__workspace__'
-          AND f.status IN ('current','open')
-        ORDER BY f.corrected DESC,rank,f.updated_at DESC LIMIT 4"#,[terms.phrase.clone()],secrets,true)?
+    let facts = matching_facts(host,WORKSPACE,terms.phrase,secrets)?
     // Exclude other chats, control wakes, private requests, the turn asking
     // the question and forgotten values. Screen the original before clipping.
-    // Resolve exclusions once per snapshot instead of searching the settings
-    // table again for each full-text hit.
-    let forgotten = first(host,r#"SELECT json_group_array(lower(json_extract(value,'$')))
-        FROM settings WHERE key>='memory-forgotten:' AND key<'memory-forgotten;' AND value!='null'"#,[],"[]")?
+    let forgotten = forgotten_values(host)?
     // Rank in the full-text index before fetching message bodies and checking
     // ownership. Exclude the boundary score so a tie cannot hide a newer hit.
     // If fewer than six survive, repeat without a cutoff in the same snapshot.

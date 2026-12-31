@@ -19,8 +19,8 @@ fn delegate_schema() -> str {
 }
 
 fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    first(tx,"SELECT json_array(json_set(?1->0,'$.inputSchema.properties.outcome',json(?10)),json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?11))",
-        [delegate_schema(),REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL,ORGANIZE_TOOL,APPLY_WORKER_TOOL,WORKER_CONTROL_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,OUTCOME_SCHEMA,THREAD_WAIT_TOOL],"")?
+    first(tx,"SELECT json_array(json_set(?1->0,'$.inputSchema.properties.outcome',json(?10)),json(?2),json(?3),json(?4),json(?5),json(?6),json(?7),json(?8),json(?9),json(?11),json(?12))",
+        [delegate_schema(),REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL,ORGANIZE_TOOL,APPLY_WORKER_TOOL,WORKER_CONTROL_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,OUTCOME_SCHEMA,THREAD_WAIT_TOOL,PROJECT_CONTEXT_TOOL],"")?
 }
 
 // Project handoffs use a registered ID. Only explicit registration accepts a path.
@@ -214,7 +214,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     let permitted = if plan.thread.starts_with("tot-chat:") {
         tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_recall" || tool=="tot_project_handoff" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
     } else if plan.thread.starts_with("tot-project-bot:") {
-        tool=="tot_thread_start" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_attach_file" || tool=="tot_skills"
+        tool=="tot_project_context" || tool=="tot_thread_start" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_attach_file" || tool=="tot_skills"
     } else if plan.thread.starts_with("tot-persona:") { tool=="tot_routine" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_request_secret" } else { tool=="tot_terminal" || tool=="tot_skills" || tool=="tot_request_secret" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
@@ -254,7 +254,7 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
     let args = member(params,"arguments")
     let listing = tool=="tot_projects" && args.is_object() &&
         (args.len()==0 || (args.len()==1 && attr(args,"action")=="list"))
-    let write = tool!="tot_recall" && !listing
+    let write = tool!="tot_recall" && tool!="tot_project_context" && !listing
     transaction(db,write,|mut host: Tx| -> str {
         transaction(db,write,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
@@ -279,6 +279,10 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
                 // A resumed native thread retains its original dynamic tools.
                 // Enforce the smaller wake allowlist on every actual dispatch.
                 let tool = attr(params,"tool")
+                if tool=="tot_project_context" {
+                    let _ = active_codex_run(tx,plan,started)?
+                    return project_context_tool(host,tx,plan,args)?
+                }
                 if tool=="t3_thread_organize" {
                     let _ = active_codex_run(tx,plan,started)?
                     return organize_worker(host,tx,plan,params.get("arguments") ?? std.json.Value.Null)?
