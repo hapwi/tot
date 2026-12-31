@@ -54,8 +54,23 @@ fn take_host_admission(store: HostStore) -> Option<std.sys.Stat> needs { std.sys
     if bytes.view_of()==std.bytes.of_str(stamp) { .Some(meta) } else { .None }
 }
 
-fn save_host_admission(store: HostStore) needs { std.sys.Fs } fails { std.sys.IoError } {
+// Older hosts fully admitted their writer but did not leave a .clean file.
+// Rune creates the private backup directory *before* it asks the running
+// host to commit tot_quit_guard and close. A stale guard alone is insufficient.
+// Capture the exact stopped file before opening the read-only update handle.
+fn update_handoff(store: HostStore, backup: str) -> Option<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("${store.path}.clean")? { return .None }
+    let .Some((info,stamp)) = clean_store_stamp(store)? else { return .None }
+    let slot = std.sys.Fs.lstat(backup)?
+    if slot.kind!=.Dir || (slot.mode & 63u16)!=0 || slot.modified.ns<=0 ||
+        info.modified.ns<=slot.modified.ns { return .None }
+    .Some(stamp)
+}
+
+fn save_host_admission(store: HostStore, expected: Option<str> = .None) needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some((_,stamp)) = clean_store_stamp(store)? else { return }
+    if expected is .Some(before) && before!=stamp { return }
     let receipt = std.path.OsPath.from_str("${store.path}.clean")
     let fd = std.sys.Fs.open_mode_os(receipt,.CreateNew,384u32)?
     defer std.sys.Fs.close_quiet(move fd)

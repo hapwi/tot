@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
-- Tot reopens faster after a clean shutdown by reusing its database checks and catching up on changed turns. After a crash or an outside database change, it still runs the full check.
+- Tot reuses database checks after a verified shutdown, including on the first update from an older version. It catches up on changed turns and reads less data to reconnect and load recent messages. Crashes and unexpected database changes still trigger a full check.
 - Desktop updates can reuse more of the previous download, take faster recovery snapshots on supported filesystems, and reconnect sooner. On Linux, Tot can keep the updated host running while the desktop reopens.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.

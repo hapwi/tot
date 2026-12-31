@@ -238,25 +238,17 @@ priv fn thread_image_photos(raw: str, msg_id: str) -> str fails { std.json.Bad }
 priv fn load_message_meta(host: Tx, rows: [MessageRow]) -> Map<str,str> needs { SQLite } fails { DbError } {
     let meta: Map<str,str> = Map.new()
     if rows.len==0 { return meta }
-    // Fast-path when no message-level settings exist in the store at all.
-    let has_any = first(host,r#"SELECT 1 FROM settings
-        WHERE (key>='message-' AND key<'message.')
-           OR (key>='native-photo-previews:' AND key<'native-photo-previews;')
-           OR (key>='provider-input:' AND key<'provider-input;') LIMIT 1"#, [], "")?
-    if has_any=="" { return meta }
-    let w = std.json.Writer.with_capacity(rows.len*32)
+    // Drive the indexed join from this page, not the whole settings table.
+    let w = std.json.Writer.with_capacity(rows.len*384)
     w.begin_array()
-    for r in rows { w.str(r.id) }
+    for r in rows {
+        for prefix in ["message-source:","message-thread-images:","message-photos:","message-reply-target:",
+                       "native-photo-previews:","provider-input:","persona-photo-intake:"] {
+            w.str("$prefix${r.id}")
+        }
+    }
     w.end_array()
-    let ids_json = w.finish()
-    let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key IN (
-        SELECT 'message-source:'||value FROM json_each(?1)
-        UNION ALL SELECT 'message-thread-images:'||value FROM json_each(?1)
-        UNION ALL SELECT 'message-photos:'||value FROM json_each(?1)
-        UNION ALL SELECT 'message-reply-target:'||value FROM json_each(?1)
-        UNION ALL SELECT 'native-photo-previews:'||value FROM json_each(?1)
-        UNION ALL SELECT 'provider-input:'||value FROM json_each(?1)
-        UNION ALL SELECT 'persona-photo-intake:'||value FROM json_each(?1))"#, [ids_json])?
+    let stmt = statement(host,"SELECT s.key,s.value FROM json_each(?1) k JOIN settings s ON s.key=k.value",[w.finish()])?
     defer { let _ = SQLite.finish(stmt) }
     while next_row(stmt)? {
         meta.insert(column(stmt,0)?,column(stmt,1)?)

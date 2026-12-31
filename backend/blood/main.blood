@@ -873,14 +873,18 @@ pub fn main() -> u8 {
                 if !bound { retire_split()? }
             }
             if archive=="1" && !std.sys.Fs.exists(PRIMARY_STORE)? { return 1u8 }
-            // A bound update only reads identity, schema and service settings.
-            // Leave a clean shutdown receipt for the replacement's first writer.
-            let updating = !split && backup.is_some() && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE)
+            // The updater never consumes the old host's shutdown receipt. It
+            // can bridge an older host only across this verified handoff.
+            let installed = packaged && !split && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE)
+            let updating = installed && backup.is_some()
             let serve = !preparing && archive==""
-            let store: Option<HostStore> = if serve && packaged && leased && !split && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE) {
+            let store: Option<HostStore> = if installed && (updating || (serve && leased)) {
                 managed_store(PRIMARY_STORE,pinned ?? "",expected ?? "")
             } else { .None }
-            let saved: Option<std.sys.Stat> = if store is .Some(host) { take_host_admission(host) ?? .None } else { .None }
+            let saved: Option<std.sys.Stat> = if serve && store is .Some(host) { take_host_admission(host) ?? .None } else { .None }
+            let handoff: Option<str> = if updating && store is .Some(host) && backup is .Some(previous) {
+                update_handoff(host,previous) ?? .None
+            } else { .None }
             let db = if updating { SQLite.open_source(PRIMARY_STORE) }
                 else { open_host_database(serve,saved)? }
             if db == 0 { return 1u8 }
@@ -888,7 +892,7 @@ pub fn main() -> u8 {
             defer {
                 let stopped = clean && !SQLite.in_transaction(db)
                 let code = SQLite.close(db)
-                if stopped && code==0 && store is .Some(host) { let _ = try save_host_admission(host) }
+                if stopped && code==0 && store is .Some(host) { let _ = try save_host_admission(host,handoff) }
             }
             {
                 if archive == "1" { return import_photos(db)? }
@@ -900,7 +904,7 @@ pub fn main() -> u8 {
                 require_v2_store(Tx { db })?
                 check_host_reader(Tx { db })?
                 if preparing && bound {
-                    let _ = check_blood_execution_version(Tx { db })?
+                    let schema = check_blood_execution_version(Tx { db })?
                     if !split && backup is .Some(previous) {
                         if updating {
                             snapshot_stopped_host(db,PRIMARY_STORE,previous,pinned ?? "",expected ?? "")?
@@ -909,7 +913,12 @@ pub fn main() -> u8 {
                     // An installed host already has selection, provider and
                     // workspace state. Avoid a second initialization on update.
                     let output = prepare_host(Tx { db },release,root,executable,requested,pinned ?? "",expected ?? "")?
+                    // Only the old writer's committed shutdown, a verified
+                    // snapshot and an unchanged, sidecar-free file qualify.
+                    let stopped = handoff.is_some() && schema.schema_version>0 &&
+                        (first(Tx { db },"SELECT 1 FROM tot_quit_guard WHERE stopping=1",[],"") ?? "")=="1"
                     std.sys.Stdio.write_out("$output\n")?
+                    clean = stopped
                     return 0u8
                 }
                 init_execution(db)?

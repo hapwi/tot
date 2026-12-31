@@ -1,5 +1,25 @@
 namespace tot
 
+test "reconnecting chat loads metadata only for the requested message keys" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        initialize(db)?
+        let rows: Vec<MessageRow> = [MessageRow { pos: 1, id: "a:b", role: "user", text: "one", project_id: "p",
+            work_id: "", has_work: false, created_at: "now" }]
+        save_setting(tx,"persona-photo-intake:a:b","[]")?
+        assert load_message_meta(tx,rows.view_of())?.lookup("persona-photo-intake:a:b")==.Some("[]")
+        save_setting(tx,"message-source:a","other")?
+        save_setting(tx,"message-source:a:b","source")?
+        save_setting(tx,"message-reply-target:a:b","reply")?
+        save_setting(tx,"provider-input:a:b","input")?
+        let meta = load_message_meta(tx,rows.view_of())?
+        assert meta.len()==4 && meta.lookup("message-source:a:b")==.Some("source")
+        assert meta.lookup("message-reply-target:a:b")==.Some("reply") && meta.lookup("provider-input:a:b")==.Some("input")
+    }
+}
+
 test "settings lookups retain outer joins, filters and exact computed keys" {
     provide { std.sys.Host, SQLite.Blood } {
         let db = SQLite.open(":memory:")
