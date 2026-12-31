@@ -39,7 +39,7 @@ For new authorized Actions releases, use the manual `releaseTag` path so the fin
 
 Before dispatching a release, verify the GitHub mirror and Source both have the approved commit at `main`. GitHub Actions still creates the final stable tag after validation. As part of the authorized release, once that tag exists (even if publication then fails), verify it resolves to the approved commit and copy the exact tag to Source as an admin. Fetch only that tag from `github` and push it to `origin` without force. Stop on any conflict.
 
-After publication, verify the stable version on both forges. The [Source release notes job](../scripts/github-mirror/README.md#stable-releases) waits for the matching tag, checks the published assets and creates only the release page. It cannot approve, build or publish a new version on GitHub. Run it manually on protected Source `main` for an immediate update or let the hourly check pick it up.
+After publication, verify the stable version on both forges. The [Source release notes job](../scripts/github-mirror/README.md#stable-releases) waits for the matching tag, checks the published assets and creates only the release page. It cannot approve, build or publish a new version on GitHub. Run it manually on GitHub `main` for an immediate update or let the hourly check pick it up.
 
 The historical `v0.5.1` attempt failed packaged startup in workflow run `41401807119`. Its public tag points to `29796832832366a6678e6b09cc8727fc0c21e075`, and draft `431143302` contains only the installer. Preserve those identities. The existing `0.5.2` candidate is unchanged by this retry-policy correction. No retry, publication, installation or activation is authorized by this record.
 
