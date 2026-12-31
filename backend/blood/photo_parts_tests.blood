@@ -105,7 +105,21 @@ test "an upload in parts resumes, stores once and refuses bad input" {
                 assert device_part(origin,dir,"$part=1000",all[1000..3000],bin,instance,writer)? == "{\"received\":0}|200"
                 assert device_part(origin,dir,"id=$shared&discard=1",[],bin,instance,writer)?.ends_with("|200")
                 assert part_post(origin,dir,"$part=1000",[],bin)? == "{\"received\":1000}|200"
-                assert device_part(origin,dir,"$part=0",all,bin,instance,writer)?.ends_with("|201")
+                // Giving up after a lost last answer also removes the stored file, but never a sent one.
+                let pending = "SELECT count(*) FROM tot_photos WHERE length(data)=?+0 AND owner LIKE '%writer%'"
+                for sent in [false,true] {
+                    assert device_part(origin,dir,"$part=0",all,bin,instance,writer)?.ends_with("|201")
+                    assert scalar(tx,pending,"3000","")? == "1"
+                    if sent { run_sql(tx,"UPDATE tot_photos SET message_id='sent' WHERE owner LIKE '%writer%'",[])? }
+                    assert device_part(origin,dir,"id=$shared&discard=1",[],bin,instance,writer)?.ends_with("|200")
+                    assert scalar(tx,pending,"3000","")? == if sent { "1" } else { "0" }
+                }
+                // Revoking a device stops an upload it already started.
+                assert device_part(origin,dir,"$part=0",all[0..1000],bin,instance,writer)?.ends_with("|200")
+                save_setting(tx,"pairing:devices","[]")?
+                let refused = device_part(origin,dir,"$part=1000",all[1000..3000],bin,instance,writer)?
+                assert refused.ends_with("|401") || refused.ends_with("|403")
+                assert scalar(tx,pending,"3000","")? == "1"
             }
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)

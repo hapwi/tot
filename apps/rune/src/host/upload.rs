@@ -19,7 +19,7 @@ enum Answer {
     Received(usize),
     Saved(Box<Attachment>),
     /// An older host, or one already holding enough unfinished uploads.
-    Unavailable,
+    Unavailable(StatusCode),
 }
 enum Failure { Retry(String), Stop(String) }
 
@@ -75,7 +75,10 @@ impl Host {
             let sent = Instant::now();
             let error = match self.send_part(key, name, mime, at, bytes.len(), &bytes[at..end]) {
                 Ok(Answer::Saved(record)) => return Ok(Some(*record)),
-                Ok(Answer::Unavailable) => return Ok(None),
+                // Access ended partway. The single request would send the file to be refused again.
+                Ok(Answer::Unavailable(StatusCode::FORBIDDEN)) if furthest > 0 =>
+                    return Err("This device can no longer upload to Tot.".into()),
+                Ok(Answer::Unavailable(_)) => return Ok(None),
                 Ok(Answer::Received(have)) if have <= bytes.len() => {
                     let took = sent.elapsed();
                     at = have;
@@ -119,7 +122,7 @@ impl Host {
         // An older host answers a paired device with 403 here. A device that really may not
         // upload gets the same refusal from the single request.
         if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::TOO_MANY_REQUESTS) {
-            return Ok(Answer::Unavailable);
+            return Ok(Answer::Unavailable(status));
         }
         let busy = status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT;
         let response = self.validate_response(response)
@@ -147,6 +150,7 @@ mod tests {
     struct Store {
         parts: bool,
         paired: bool,
+        revoke_after: Option<usize>,
         kept: Vec<u8>,
         sent: usize,
         /// Requests, counted from zero, whose connection closes: before or after the host keeps the part.
@@ -181,8 +185,8 @@ mod tests {
             let (status, reply) = if path == "/api/photos" {
                 store.whole.push(body);
                 ("201 Created", saved.to_owned())
-            } else if !store.parts {
-                (if store.paired { "403 Forbidden" } else { "404 Not Found" }, String::new())
+            } else if !store.parts || store.revoke_after.is_some_and(|n| store.requests >= n) {
+                (if store.paired || store.revoke_after.is_some() { "403 Forbidden" } else { "404 Not Found" }, String::new())
             } else {
                 let query: HashMap<_, _> = url::form_urlencoded_pairs(path);
                 if query.contains_key("discard") {
@@ -251,6 +255,14 @@ mod tests {
         let store = store.lock().unwrap();
         assert_eq!((store.discards, store.saved), (1, 0));
         assert!(store.requests <= 2 * ATTEMPTS as usize + 1);
+    }
+
+    #[test]
+    fn access_ending_partway_does_not_resend_the_file() {
+        let store = Arc::new(Mutex::new(Store { parts: true, revoke_after: Some(1), ..Default::default() }));
+        assert!(serve(store.clone()).upload_attachment_bytes("a", "text/plain", file(2 * WHOLE)).is_err());
+        let store = store.lock().unwrap();
+        assert_eq!((store.requests, store.whole.len(), store.saved), (1, 0, 0));
     }
 
     #[test]

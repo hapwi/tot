@@ -77,6 +77,15 @@ fn upload_part(db: u64, execution: u64, req: http.Request, stage: std.sync.Share
     let key = query_arg(req,"id","")
     if (try std.Uuid.parse(key)) is .Err { return denied(400,"Invalid upload.") }
     if query_arg(req,"discard","")=="1" {
+        // The client gave up without learning that its last part was stored.
+        let saved = std.sync.Shared.with_mutex(stage,|mut held: UploadStage| -> str {
+            if staged_index(held,key,owner) is .Some(i) { held.entries[i].saved.clone() } else { "" }
+        })
+        if saved!="" {
+            transaction(execution,true,|mut tx: Tx| {
+                run_sql(tx,"DELETE FROM tot_photos WHERE id=?->>'id' AND owner=? AND message_id IS NULL",[saved.clone(),owner.clone()])?
+            })?
+        }
         std.sync.Shared.with_mutex(stage,|mut held: UploadStage| {
             if staged_index(held,key,owner) is .Some(i) { let _ = try held.entries.remove(i) }
         })
@@ -84,6 +93,10 @@ fn upload_part(db: u64, execution: u64, req: http.Request, stage: std.sync.Share
     }
     let .Some(offset) = upload_number(query_arg(req,"offset","")) else { return denied(400,"Invalid upload.") }
     let .Some(total) = upload_number(query_arg(req,"total","")) else { return denied(400,"Invalid upload.") }
+    let name = ""
+    let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {
+        return denied(400,"Invalid file name.")
+    }
     let bytes = req.body_bytes()
     let mime = req.header("Content-Type") ?? "application/octet-stream"
     if upload_refused(mime,total) is .Some(rejected) { return rejected }
@@ -106,11 +119,7 @@ fn upload_part(db: u64, execution: u64, req: http.Request, stage: std.sync.Share
         if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
         transaction(execution,true,|mut tx: Tx| -> http.Response {
             if photo_owner(host,tx,chat_device(host,req)?)?!=owner { return denied(409,"Reconnect to the original Tot Chat session.") }
-            let filename = ""
-            let .Ok(_) = try std.enc.push_percent_decode(mut filename,req.header("X-Tot-File-Name") ?? "photo") else {
-                return denied(400,"Invalid file name.")
-            }
-            save_upload(tx,owner,filename,mime,data.view_of())?
+            save_upload(tx,owner,name,mime,data.view_of())?
         })?
     })
     std.sync.Shared.with_mutex(stage,|mut held: UploadStage| {
