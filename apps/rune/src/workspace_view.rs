@@ -3889,7 +3889,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let draft_rows = pr_events.iter()
         .filter(|(_, item)| item.state == "draft" && !merged_events.contains(item.url.as_str()))
-        .map(|(_, item)| item.url.as_str()).collect::<Vec<_>>();
+        .map(|(_, item)| item.url.clone()).collect::<Vec<_>>();
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s, &draft_rows);
     let pr_row = |item: &review::PullEvent| review::chat_event(
         item, merged_events.contains(item.url.as_str()), column, s.embedded, &c,
@@ -4050,7 +4050,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let verified_merges = if message.role == "assistant" {
             message.thread_run().and_then(|run| merged_pr_runs.get(&run)).map(Vec::as_slice).unwrap_or_default()
         } else { &[] };
-        let has_pull_host = pull_request_links::contains_pull_host(body);
+        // Merged activity segments have their own ordering. Verified PR
+        // decorations borrow this frame's lookup and must stay current.
+        let deferred = transcript.windowed() && message.deployment.is_none()
+            && (!in_worker || s.worker_log.segments.is_empty()) && verified_merges.is_empty();
+        // Deferred replies resolve their links when the layout asks for the row.
+        let has_pull_host = !deferred && pull_request_links::contains_pull_host(body);
         let live_prs = if message.role == "assistant" && !streaming && has_pull_host {
             chat_live_prs
         } else { Default::default() };
@@ -4073,11 +4078,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let group = transcript_rows::Group {
             same_speaker_group, earlier_request, continues_project_reply, follows_merge, first_request, from_main, show_files,
         };
-        // Merged activity segments have their own ordering. Verified PR
-        // decorations borrow this frame's lookup and must stay current.
-        let indexable = (!in_worker || s.worker_log.segments.is_empty())
-            && verified_merges.is_empty() && !has_pull_host;
-        if indexable && transcript.windowed() {
+        if deferred {
             transcript.defer(continuation.unwrap_or(entry), index, group, &participants);
         } else {
             transcript = transcript.child(style.render(s, message, (project, speaker, body), group,
@@ -4133,7 +4134,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Scroll extent ends at the last child, so padding alone can't clear the floating card.
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
-    let transcript = scroll.child(transcript.finish(style));
+    let transcript = scroll.child(transcript.finish(style, draft_rows));
 
     let mut stage = col()
         .key("transcript-stage")
