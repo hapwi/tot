@@ -607,3 +607,92 @@ fn inline_review_pins_both_sides_and_preserves_drafts_on_a_new_revision() {
     assert_eq!(pull.review.notes.len(),2);
     assert!(pull.review_body("source".into()).is_none());
 }
+
+#[test]
+fn large_pull_request_file_lists_build_nearby_rows_and_reach_every_file() {
+    const FILES: usize = 240;
+    let fixture = Fixture::start();
+    let (mut rt, id) = runtime_at(&fixture, true, 620.);
+    rt.state.wa.show_pulls("source", "Demo", None);
+    let id = rt.state.wa.active_tab().map_or(id, |tab| tab.id);
+    wait_for(&mut rt, "pull-17");
+    click(&mut rt, "pull-17");
+    wait_for(&mut rt, "pull-tab-files");
+    let pull = rt.state.wa.extra_mut(id).unwrap().pull.as_mut().unwrap();
+    pull.detail.as_mut().unwrap().files = (0..FILES)
+        .map(|i| super::super::models::PullRequestFile { path: format!("src/file-{i}.rs"), additions: 2, deletions: 1 })
+        .collect();
+    pull.viewed.extend((1..FILES).step_by(2).map(|i| format!("src/file-{i}.rs")));
+    let settle = |rt: &mut Runtime<App>| for _ in 0..60 { rt.frame(1. / 60.); };
+    let top = |rt: &Runtime<App>, row: usize| {
+        let key = format!("pull-file-{row}");
+        rt.elements().iter().find(|el| el.key.as_deref() == Some(&key)).map(|el| el.rect[1])
+    };
+    let built = |rt: &Runtime<App>| rt.elements().iter()
+        .filter(|el| el.label.as_deref().is_some_and(|label| label.starts_with("Changes to "))).count();
+    click(&mut rt, "pull-tab-files");
+    settle(&mut rt);
+    assert!(built(&rt) < FILES, "every row was built");
+    let start = top(&rt, 0).unwrap();
+
+    // Assistive technology hears the full count although only nearby rows exist.
+    let tree = rt.accessibility_tree();
+    let list = tree.nodes.iter().find(|(_, node)| node.label() == Some("Changed files")).unwrap();
+    assert_eq!(list.1.size_of_set(), Some(FILES));
+
+    // Unbuilt rows already take their exact space, so the scrollbar and later positions are right.
+    let height = |rt: &Runtime<App>| rt.elements().iter()
+        .find(|el| el.key.as_deref() == Some("pull-files-rows")).unwrap().rect[3];
+    assert_eq!(height(&rt), 34. * FILES as f32);
+
+    // Tab reaches every file in order, scrolling it into view, and Shift+Tab returns the same way.
+    click(&mut rt, "pull-hide-viewed");
+    click(&mut rt, "pull-hide-viewed");
+    let back = KeyEvent { key: Key::Tab, mods: Mods { shift: true, ..Default::default() } };
+    let mut step = |row: usize, event: KeyEvent| {
+        rt.key(event);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.presented_focus_key(), Some(format!("pull-file-{row}").as_str()));
+        if row % 40 == 0 || row == FILES - 1 {
+            settle(&mut rt);
+            let y = top(&rt, row).unwrap();
+            assert!((0. ..850.).contains(&y), "row {row} focused offscreen at {y}");
+        }
+    };
+    for row in 0..FILES { step(row, Key::Tab.into()); }
+    for row in (0..FILES - 1).rev() { step(row, back.clone()); }
+    assert_eq!(height(&rt), 34. * FILES as f32);
+    for _ in 0..5 { rt.wheel(300., 600., 120.); rt.frame(1. / 60.); }
+    settle(&mut rt);
+    assert_eq!(top(&rt, 0), Some(start));
+
+    // Shift+Tab from before everything wraps to the final row, however far down it is.
+    while rt.presented_focus_key().is_some_and(|key| key != format!("pull-file-{}", FILES - 1)) {
+        key(&mut rt, back.clone());
+        assert!(!rt.presented_focus_key().is_some_and(|key| key.starts_with("pull-file-"))
+            || rt.presented_focus_key() == Some(format!("pull-file-{}", FILES - 1).as_str()));
+    }
+    for row in (FILES - 5..FILES - 1).rev() {
+        key(&mut rt, back.clone());
+        assert_eq!(rt.presented_focus_key(), Some(format!("pull-file-{row}").as_str()));
+    }
+    settle(&mut rt);
+
+    // A row far down opens its own file.
+    let row = (0..FILES).find(|&row| top(&rt, row).is_some_and(|y| y > 400.)).unwrap();
+    assert!(row > 60);
+    click(&mut rt, &format!("pull-file-{row}"));
+    assert_eq!(rt.state.wa.pull_file(id), Some(format!("src/file-{row}.rs")));
+    click(&mut rt, "pull-file-back");
+    for _ in 0..90 { rt.wheel(300., 600., 120.); rt.frame(1. / 60.); }
+    settle(&mut rt);
+
+    // Hiding viewed files drops back to a list short enough to build whole, in source order.
+    let pull = rt.state.wa.extra_mut(id).unwrap().pull.as_mut().unwrap();
+    pull.viewed.extend((0..60).map(|i| format!("src/file-{i}.rs")));
+    click(&mut rt, "pull-hide-viewed");
+    settle(&mut rt);
+    assert_eq!(built(&rt), 90);
+    assert_eq!(top(&rt, 62).unwrap() - top(&rt, 60).unwrap(), 34.);
+    assert!(top(&rt, 61).is_none());
+}

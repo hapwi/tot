@@ -331,6 +331,7 @@
 - Freeze the terminal output view while a process keeps running, filter lines and copy the received output.
 - Press Ctrl+K or ⌘K to find a project or worker by name. Use `@` for active and settled threads or `>` for tools. On desktop, open a project’s files, changes, pull requests, changelog or brief alongside the current chat.
 - In a pull request, mark a file viewed to jump to the next unread diff. Hide viewed files or reopen one to undo the mark. Progress stays in the open tab and resets when the revision changes.
+- Pull requests with more than 100 changed files open, scroll and refresh their Files list faster on desktop, and use less memory.
 
 - The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
 
