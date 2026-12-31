@@ -11,7 +11,8 @@
 - The project sidebar refreshes much faster in large workspaces after you stash a prompt, edit your custom style or refresh pull requests.
 - Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
-- Viewing Tot or a project lead keeps its recently used managed threads ready for follow-ups. Codex leads can review results without restarting their session, while review permissions still apply on each turn.
+- Viewing Tot or a project lead keeps its recently used threads ready for follow-ups. Codex leads can review results without restarting their session. Each review keeps its own permissions.
+- Tot can forward a complete correction in your own words. Project leads get short, checked evidence with eligible results so they can review the work in fewer steps.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
 - Read-only project threads can inspect text files in their assigned checkout without starting a shell when their lead has edit access.
 - Claude, Pi, Grok, Antigravity and OpenCode can find optional tools and connected apps on demand. Codex now defers small app catalogs too, and resumed project threads pick up changes to app access.

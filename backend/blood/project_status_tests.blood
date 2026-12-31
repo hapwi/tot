@@ -36,6 +36,8 @@ test "Main selects project leads by ID and each status handoff carries only its 
             let nico = std.json.decode<std.json.Value>(first(tx,args,["project-status-02","nicolette-0002"],"")?)?
             assert !handoff_project(tx,tx,plan,nico)?.starts_with("{")
             finish_steers(tx,plan.thread,plan.run,scalar(tx,"SELECT ?->>'effect'",request,"")?,"succeeded","now")?
+            let missing = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_remove(?,'$.brief')",std.json.encode(nico),"")?)?
+            assert !handoff_project(tx,tx,plan,missing)?.starts_with("{")
             assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="0"
             let pickem = std.json.decode<std.json.Value>(first(tx,args,["project-status-01","NFL Pick’em"],"")?)?
             assert main_tools(tx)?.contains("statusInputId")
@@ -97,10 +99,11 @@ test "a saved project reply wakes only its failed parent after restart and survi
             let main = load_codex_start(tx,job)?
             commit_codex_running(db,job,main,"main-thread")?
             commit_codex_turn(db,job,main,"main-turn")?
-            let args = first(tx,"SELECT json_object('projectId',project_id,'brief','Check Demo.') FROM projection_projects WHERE title='Demo'",[],"")?
+            let args = first(tx,"SELECT json_object('projectId',project_id) FROM projection_projects WHERE title='Demo'",[],"")?
             assert handoff_project(tx,tx,main,std.json.decode<std.json.Value>(args)?)?.starts_with("{")
             let .Some(work) = claim_effect(db,"project","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
             let lead = load_codex_start(tx,work)?
+            assert lead.text.split("Check Demo.").len()==2
             let started = CodexStarted { native_thread:"project-thread",native_turn:"project-turn" }
             commit_codex_running(db,work,lead,started.native_thread)?
             commit_codex_turn(db,work,lead,started.native_turn)?

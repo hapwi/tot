@@ -252,6 +252,7 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
         let words = "Make the button $change."
         let brief = "Update the existing assignment to $change."
         let correction = "{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\",\"clientRequestId\":\"update\",\"message\":\"${prefix}apply $change\",\"evidence\":\"$words\"}}"
+        if change=="green" { correction=scalar(h.tx,"SELECT json_remove(?,'$.arguments.message')",correction,"")? }
         script.push("{\"match\":\"$brief\",\"reply\":\"Update sent.\",\"call\":$correction}")
         script.push("{\"match\":\"$words\",\"reply\":\"Sent to Demo.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"$brief\"}}}")
         let after = if change=="blue" { "fixture-request-0001" } else { "fixture-correction-blue" }
@@ -280,11 +281,11 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
         let a = wh_event(h,"steer",0)?
         let b = wh_event(h,"steer",1)?
         assert attr(a,"turn")==attr(hold,"turn") && attr(b,"turn")==attr(hold,"turn")
-        assert attr(a,"text")=="apply blue" && attr(b,"text")=="apply green"
+        assert attr(a,"text")=="apply blue" && attr(b,"text")=="Make the button green."
         let deadline = wh_deadline()
         while first(h.tx,"SELECT count(*) FROM tot_worker_steers s JOIN orchestration_v2_effect_outbox e USING(command_id) WHERE e.status='succeeded'",[],"")?!="2" { wh_pause(deadline) }
     } else {
-        assert first(h.tx,"SELECT group_concat(message,',' ORDER BY rowid) FROM tot_worker_followups WHERE status='pending'",[],"")?=="/apply blue,apply green"
+        assert first(h.tx,"SELECT group_concat(message,',' ORDER BY rowid) FROM tot_worker_followups WHERE status='pending'",[],"")?=="/apply blue,Make the button green."
     }
     std.sys.write_text("${h.root}/release","")?
     let runs = wh_settled(h,w.thread,if live { 1u64 } else { 3u64 })?
@@ -316,7 +317,7 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
         assert scalar(h.tx,r#"SELECT group_concat(m.payload_json->>'text',',' ORDER BY r.ordinal) FROM tot_worker_followups f
             JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
             JOIN orchestration_v2_projection_messages m ON m.message_id=f.command_id
-            WHERE f.status='started' AND f.thread_id=?"#,w.thread,"")?=="/apply blue,apply green"
+            WHERE f.status='started' AND f.thread_id=?"#,w.thread,"")?=="/apply blue,Make the button green."
     }
 
     // A new request after delivery owes its own report, even when the

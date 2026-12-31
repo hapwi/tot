@@ -5,6 +5,12 @@ server integration. Its version pins, paths, fixtures and setup commands
 belong to that implementation. For current operation and tests use
 [the Blood host guide](blood-rune.md).
 
+## Keeping follow-ups warm
+
+At `186f76ade33697597301e4e568455f527b9779f1`, the reference server manages idle and viewed sessions in `apps/server/src/orchestration-v2/ProviderSessionManager.ts`. Its `Adapters/CodexAdapter.ts` supplies permission settings for each turn. Tot applies those principles to a conversation that spans Main, a project lead and an ordinary project thread. A temporary review restriction previously changed the lead's process key on every transition between work and review, even when the native thread ID stayed the same.
+
+The Blood host now distinguishes configured access from per-turn limits and extends viewing interest to already loaded threads owned by the viewed conversation. Compare process starts and resumes separately from token usage. A direct reference edit needs one conversation. Tot also pays for routing the request, reviewing the result and reporting back.
+
 ## Tot-owned synchronization, controls and media
 
 The Tot client adapts the reference lifecycle in `packages/client-runtime/src/connection/supervisor.ts` and `state/threads.ts`: bounded snapshot loading, cursor replay, completion markers, separate synchronization and socket liveness deadlines, and jittered read-only recovery. `web/src/lib/chat/sync.ts` owns the lifecycle used by conversation and project-thread stores. Loaded conversation data and authenticated RPC readiness are separate from timeline catch-up: fresh messages can dispatch with native auto intent while replay continues. Initial history, transport loss and uncertain receipts retain their guards. A stalled subscription resubscribes without closing a healthy socket; uncertain mutations retain their original receipts and are never automatically replayed. This is a Tot adapter of those rules, not a wholesale import of the reference application's Effect runtime, environment registry or relay routing.

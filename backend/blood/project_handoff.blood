@@ -2,9 +2,9 @@ namespace tot
 
 const PROJECT_HANDOFF_TOOL: str = r#"{
     "name":"tot_project_handoff",
-    "description":"Send one project's question, work or correction to its lead using a registered ID. Send corrections immediately. A receipt confirms acceptance only. The lead reports back automatically.",
-    "inputSchema":{"type":"object","additionalProperties":false,"required":["projectId","brief"],
-        "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000,"description":"Resolve references. Include only this project's goal, constraints, requested model and checks."},
+    "description":"Forward the current user message to a registered project's lead. Send corrections immediately. The lead reports back automatically. A receipt confirms acceptance only.",
+    "inputSchema":{"type":"object","additionalProperties":false,"required":["projectId"],
+        "properties":{"projectId":{"type":"string"},"brief":{"type":"string","minLength":1,"maxLength":8000,"description":"Omit for self-contained requests. Add missing context or project scope only. Required for status, scheduled work and report continuations."},
             "statusInputId":{"type":"string","minLength":1,"description":"For project updates only, copy the inputId of the human message requesting this report. Omit for tasks, corrections and report continuations."}}}
 }"#
 
@@ -106,7 +106,10 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
     let project = attr(args,"projectId")
     let brief = attr(args,"brief").trim()
     let status = args.get_view("statusInputId").is_some()
-    if args.len()!=(if status { 3 } else { 2 }) || brief=="" || units(brief)>8000 || !valid_id(project) { return "Choose one project and give its lead a brief." }
+    let forward = !status && args.len()==1 && !args.get_view("brief").is_some()
+    if !valid_id(project) || (!forward && (args.len()!=(if status { 3 } else { 2 }) || brief=="" || units(brief)>8000)) {
+        return "Choose one project and give its lead a brief."
+    }
     let env = connected_environment(host)?
     let original = main_tool_request(host,tx,plan)?
     if status {
@@ -120,6 +123,7 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
     let turn = plan.run.clone()
     let retry = original==""
     if retry {
+        if forward { return "Name the remaining work in brief when continuing a report." }
         let prior = report_request(host,tx,plan,project,env)?
         if prior.is_null() { return "Only an open request from this project's current report can continue here." }
         origin = attr(prior,"origin")
@@ -170,7 +174,7 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
         SELECT source_id,?,?,run_id FROM tot_project_inputs WHERE source_id=? ON CONFLICT(source_id) DO NOTHING"#,
         [origin.clone(),latest.clone(),source.clone()])?
     let receipt = first(tx,r#"SELECT json_object('status','accepted','projectId',b.project_id,
-        'next','After all requested handoffs and independent work, end this turn. Do not wait or poll. The host will wake you with the combined report automatically.',
+        'next','After other handoffs and independent work, end this turn. Reports arrive automatically.',
         'environmentId',b.environment_id,'threadId',b.thread_id,'runId',b.run_id,'messageId',b.message_id,
         'delivery',CASE WHEN EXISTS(SELECT 1 FROM tot_project_steers WHERE source_id=h.source_id) THEN 'steered'
           WHEN r.status='queued' THEN 'queued' ELSE 'started' END)

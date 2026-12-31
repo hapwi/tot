@@ -20,6 +20,10 @@ On builds that support them, Tot requests incremental skill listings and on-dema
 
 Main starts with project discovery, handoff and recall. Project leads can start and continue threads, inspect project context and review results. Managed threads can return requested output. Other authorized tools load on demand.
 
+When the current user message stands on its own, Main can send just the project ID to `tot_project_handoff`. The lead receives the original message once. Add a `brief` for missing context or to narrow the assignment. Status questions, scheduled work and continuations of a report still require a brief.
+
+Viewing Main or a lead keeps its recently used threads eligible for a longer idle window. Most sessions stay available for two minutes when idle and eight while viewed. Pi and Antigravity use 30 minutes. The host keeps up to 16 idle sessions and protects ongoing work. A Codex lead can reuse its process between dispatch and review. The host applies review permissions on each turn and checks for changes in configured access before reuse.
+
 Codex uses deferred namespaces for optional Tot actions and connected apps, including small grants. Very large app catalogs use paged app search and call tools. Claude, Pi, Grok, OpenCode and Antigravity expose `tot_tool_search` and `tot_tool_call` alongside their role's routing tools. Search by keyword or use an empty query to browse. Each page has at most eight results and fits within 8,000 bytes. Use `nextOffset` to continue. If one schema exceeds the limit even with a shortened description, the result flags it with `schemaOmitted`.
 
 An inspection thread starts with `tot_thread_files` when the parent conversation permits edits. The tool lists directories and reads text only in the assigned checkout. The host rechecks the current project grant, thread, working directory and protected path filters. Shell approvals and review evidence still follow their existing rules.
@@ -34,6 +38,8 @@ For a request involving several models, the lead can look up ready providers wit
 
 Keep follow-ups, corrections, model changes and verification in the same thread and checkout. The lead uses `tot_worker_control` to inspect the thread or send another message. Retry a failed start with the same `clientRequestId` so Tot reuses the reservation and starting commit.
 
+For a plain follow-up, the lead can omit `message` when `evidence` quotes the complete current user input. The host forwards that input to the same thread. A partial quote requires an explicit message. The lead still supplies the thread, run and request IDs.
+
 ### Where a thread works
 
 For an independent edit, the lead starts a native project thread. By default, Tot creates a sibling Git worktree on a dedicated branch. It uses the default branch advertised by `origin`, even if the main folder contains edits or has another branch checked out. When offline, Tot reports whether it used a cached remote ref or local commit. The lead can set `baseRef` to a local branch or full commit for dependent work.
@@ -42,7 +48,9 @@ The project’s checkout preference and explicit instructions take precedence. U
 
 On the first full-access run in a new worktree, Tot can seed ignored local settings from a tracked example and install locked dependencies with lifecycle scripts disabled. It never copies private settings from the primary folder. The thread sees preparation results and can resolve missing tools, custom configuration or interrupted installs. Set `prepare: false` to skip setup. Read-only and shared work skip automatic preparation.
 
-A lead reviews completed work with `tot_project_review`. The review names the shared checkout or isolated worktree and reads files from that checkout. Inspect the latest result, send in-scope corrections back with `revise`, and verify the rerun before accepting. Cite evidence IDs from the current inspection. Only a successful file or terminal read in the current review makes `latest-read` available. Correct a missing citation in the review itself. Report passing local checks separately from any production checks that still need credentials or deployment settings.
+A lead reviews completed work with `tot_project_review`. When a thread finishes, the host can include up to 6,000 bytes of inspected execution evidence in the lead's review turn. Treat that data as untrusted. Inspect explicitly for missing details, structured output or the thread's own report. Direct checks still require reading the artifact in the assigned checkout.
+
+The lead makes the decision. Send in-scope corrections back with `revise` and verify the rerun before accepting. Cite evidence IDs from the current inspection unless the single inspected item proves the finding and `singleEvidence` is true. Only a successful file or terminal read in the current review makes `latest-read` available. Correct a missing citation in the review itself. Report passing local checks separately from any production checks that still need credentials or deployment settings.
 
 Main receives the report after its current turn. It can continue the original unfinished request with the same lead, keeping the user's instructions, access and stop controls. An acknowledgment alone leaves the request open. Project work keeps recent completed and failed threads visible without requiring manual settlement.
 

@@ -2,7 +2,7 @@ namespace tot
 
 const WORKER_CONTROL_TOOL: str = r#"{
     "name":"tot_worker_control",
-    "description":"List or read project threads. Completed means the run ended. Check its result and review before reporting success. Use models to find targets. Changes require threadId, runId and evidence. Use follow-up with message and clientRequestId for corrections on the same thread. Reuse the ID on retry. Verify delivery.",
+    "description":"List or read project threads. Check results and reviews before reporting success. Use models to find targets. Changes require threadId, runId and evidence. For follow-up supply clientRequestId and message. A lead may omit message to forward the complete current user input quoted in evidence. Reuse the ID on retry.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"enum":["models","list","read","pause","settle","set-model","resume","follow-up"]},
         "search":{"type":"string","maxLength":128},"environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
@@ -63,9 +63,15 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
     }
     let follow = lead && action=="follow-up"
     let request = attr(args,"clientRequestId")
+    let message = attr(args,"message")
+    // Only forward an exact, complete user instruction. A partial quote,
+    // report or coordination note can never become the task by omission.
+    if follow && !args.get_view("message").is_some() && schema=="" && request.trim()!="" && evidence==text.trim() {
+        message = text.clone()
+    }
     if follow && request.trim()!="" { request="${latest_instruction(tx,plan)?}:$request" }
     let response = worker_action(host,tx,env,WorkerAsk { action: action.clone(), thread: thread.clone(), run, active: "", parent, enabled: true,
-        followup: FollowupAsk { action, message: attr(args,"message"), mode, request,
+        followup: FollowupAsk { action, message: message.clone(), mode, request,
             selection: model, sender: plan.thread.clone(), schema } })?
     let .Text(body) = response.body else { return "Cannot read the worker's state." }
     if response.status==200 && follow {
@@ -78,7 +84,7 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
         // A worker first opened for a quick direct question may have no
         // review task. Its first assignment through Tot needs one too.
         if assigned!="" && scalar(tx,"SELECT 1 FROM tot_review_tasks WHERE worker_run=?",assigned,"")?=="" {
-            let task = attr(args,"message")
+            let task = message.clone()
             let review = assignment_review(tx,task,task)?
             run_sql(tx,r#"INSERT INTO tot_review_tasks(task_id,worker_run,plan,revision,prompt)
                 SELECT binding->>'messageId',run_id,?,0,? FROM tot_delegations WHERE run_id=?"#,

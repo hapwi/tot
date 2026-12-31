@@ -916,6 +916,12 @@ fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value)
     if focus_id == target_id {
         run_sql(host,"DELETE FROM settings WHERE key=?",["chat-request-focus:${plan.message}"])?
     }
+    // Main already supplied the reason. Preserve the full receipt in storage
+    // without replaying the user's text and internal session IDs to the model.
+    if action=="addressed" {
+        return scalar(host,r#"SELECT json_object('workId',?1->>'workId','status',?1->>'status',
+            'revision',?1->>'revision')"#,next,"")?
+    }
     next
 }
 
