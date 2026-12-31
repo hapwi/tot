@@ -46,6 +46,7 @@
 - Recognize sites by their icons, drag Work tabs into order, middle-click to close, and switch with Ctrl+1 through Ctrl+9 (⌘ on Mac). Use mouse back and forward buttons, pinch to zoom, and reopen searches even after closing the last tab.
 - Reopen Tot faster and scroll long conversations with less work offscreen. Tot clears temporary caches on restart and reuses their database layout when it is unchanged.
 - Follow a multi-step request in In flight on desktop and iPhone. See what each bot is waiting for, open its worker thread, review the finish criteria, and pause, resume, cancel or retry eligible steps.
+- In flight refreshes faster in long conversations with few project tasks.
 - Tot carries verified results into dependent assignments and checks the latest worker run before starting them. A blocked step keeps its evidence for the next attempt.
 - Edit and resend a copy of your instructions on desktop or iPhone without losing a draft.
 - Removed the code checkpoint picker from project and worker conversations on desktop and iPhone. You can ask Tot to review or undo changes in chat.
