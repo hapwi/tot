@@ -269,9 +269,14 @@ test "Codex transport matches native identities and preserves interleaved notifi
                     assert first(tx,r#"SELECT count(*) < 64 FROM orchestration_events
                         WHERE event_type='message.updated' AND payload_json->>'role'='assistant'"#,[],"")? == "1"
                 }
-                assert first(tx,r#"SELECT payload_json->>'text' FROM orchestration_events
-                    WHERE event_type='message.updated' AND payload_json->>'role'='assistant' AND payload_json->>'streaming'=1
-                    ORDER BY sequence DESC LIMIT 1"#,[],"")? == "$prefix response"
+                let streamed = ""
+                for row in read_events(tx,EventFilter { threads_only: true, stream: "t/1", event_type: "message.updated", limit: 1000 })? {
+                    if attr(row.event.payload,"role") == "assistant" &&
+                       std.json.encode(row.event.payload.get("streaming") ?? std.json.Value.Null) == "true" {
+                        streamed = attr(row.event.payload,"text")
+                    }
+                }
+                assert streamed == "$prefix response"
                 replay_thread(db,"t/1")?
                 assert first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
                     JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)
