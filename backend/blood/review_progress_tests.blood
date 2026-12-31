@@ -62,13 +62,16 @@ test "warm review citations bind to inspected provider items and survive exact r
         init_execution(db)?
         let tx = Tx { db }
         let target = r#"{"taskId":"task","threadId":"worker","runId":"run","revision":0,"plan":{"criteria":["Rename"],"proof":"execution"}}"#
+        let hunk = "@@ -1 +1 @@\n-Title\n+Renamed\n"
+        let diff = patch_section("title.css","title.css","update",hunk)
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
           (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
-          ('turn-item:provider:codex:native-item:edit','worker','run',1,'file_change','completed','now','{"fileName":"title.css","diffStr":"Title"}'),
-          ('turn-item:provider:codex:native-item:check','worker','run',2,'command_execution','completed','now','{"input":"bun test","exitCode":0,"output":"tests passed"}')"#,[])?
+          ('turn-item:provider:codex:native-item:edit','worker','run',1,'file_change','completed','now',json_object('fileName','title.css','diffStr',?)),
+          ('turn-item:provider:codex:native-item:check','worker','run',2,'command_execution','completed','now','{"input":"bun test","exitCode":0,"output":"tests passed"}')"#,[diff.clone()])?
         let warm = review_inspect(tx,tx,target,"key","null","lead",true)?
         assert !warm.contains("turn-item:provider:")
-        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.evidence[0].id'='e1' AND ?1->>'$.evidence[0].excerpt'='Title'
+        assert scalar(tx,"SELECT ?->>'$.evidence[0].excerpt'",warm,"")?==hunk
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.evidence[0].id'='e1' AND ?1->>'$.evidence[0].file'='title.css'
             AND ?1->>'$.evidence[1].id'='e2' AND ?1->>'$.evidence[1].command'='bun test'
             AND ?1->>'$.evidence[1].exitCode'=0 AND ?1->>'$.evidence[1].excerpt'='tests passed'"#,warm,"")?=="1"
         let inspected = setting(tx,"key","null")?
@@ -87,7 +90,12 @@ test "warm review citations bind to inspected provider items and survive exact r
             AND ?1->>'$.evidenceIds[1]'='turn-item:provider:codex:native-item:edit'"#,stored,"")?=="1"
         let manual = review_inspect(tx,tx,target,"manual","null","lead")?
         assert manual.contains("turn-item:provider:codex:native-item:check")
+        assert scalar(tx,"SELECT ?->>'$.evidence[0].excerpt'",manual,"")?==diff
         assert review_decide(tx,target,"manual",setting(tx,"manual","null")?,"lead",accept)?==""
+        let moved = patch_section("title.css","new.css","update",hunk)
+        run_sql(tx,"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.diffStr',?) WHERE type='file_change'",[moved.clone()])?
+        let renamed = review_inspect(tx,tx,target,"renamed","null","lead",true)?
+        assert scalar(tx,"SELECT ?->>'$.evidence[0].excerpt'",renamed,"")?==moved
     }
 }
 

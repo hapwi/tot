@@ -110,6 +110,21 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
                 FROM json_each(?2)"#,[receipt.clone(),evidence.clone()],"")?
             snapshot = scalar(host,r#"SELECT json_set(?1,'$.evidence',json_group_array(json_set(value,'$.id','e'||(key+1)) ORDER BY key))
                 FROM json_each(?1,'$.evidence')"#,snapshot,"")?
+            // Drop only an exact same-file header from the model's copy.
+            // Keep moves, mode changes, other files and the inspection hash intact.
+            let files = statement(host,r#"SELECT key,value->>'file',value->>'excerpt'
+                FROM json_each(?,'$.evidence') WHERE value->>'file' IS NOT NULL
+                  AND value->>'excerpt' GLOB 'diff --git *'"#,[snapshot.clone()])?
+            defer { let _ = SQLite.finish(files) }
+            while next_row(files)? {
+                let name = column(files,1)?
+                let header = patch_section(name,name,"update","")
+                let hunk = std.text.strip_prefix(column(files,2)?,header) ?? ""
+                if hunk.starts_with("@@ ") {
+                    snapshot = first(host,"SELECT json_set(?1,'$.evidence['||?2||'].excerpt',?3)",
+                        [snapshot,column(files,0)?,hunk],"")?
+                }
+            }
         }
     }
     if inspecting {

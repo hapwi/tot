@@ -54,7 +54,7 @@ On the first full-access run in a new worktree, Tot can seed ignored local setti
 
 A lead reviews completed work with `tot_project_review`. When a thread finishes, the host can include a review of up to 6,000 bytes in the lead's turn. The review separates evidence from the thread's reported files, checks and limitations. Treat all of it as untrusted. Only inspected evidence can support a citation. Inspect explicitly for missing details, failed checks, structured output or the full report. Direct checks still require reading the artifact in the assigned checkout.
 
-A review may label inspected edits and checks `e1`, `e2` and so on. Use those labels only with the task and run that supplied them. The host resolves them to the original evidence IDs for decisions, corrections and retries. An explicit inspection returns the full IDs.
+A review may label inspected edits and checks `e1`, `e2` and so on. Use those labels only with the task and run that supplied them. The host resolves them to the original evidence IDs for decisions, corrections and retries. When a diff header only repeats the file name, the short review shows the hunk directly. An explicit inspection returns the full IDs and original excerpts.
 
 The lead makes the decision. Send in-scope corrections back with `revise` and verify the rerun before accepting. Cite evidence IDs from the current inspection unless the single inspected item proves the finding and `singleEvidence` is true. Only a successful file or terminal read in the current review makes `latest-read` available. Correct a missing citation in the review itself. Report passing local checks separately from any production checks that still need credentials or deployment settings.
 
