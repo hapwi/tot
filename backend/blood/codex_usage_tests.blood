@@ -235,6 +235,22 @@ test "run-usage sync is idempotent, recovers across restarts, and preserves exte
         run_sql(host, "DROP TRIGGER no_repeat_usage", [])?
         run_sql(host, "DROP TRIGGER no_insert_usage", [])?
 
+        // A clean restart catches up from the last committed event. Only
+        // the turn in the new event is revisited, even for a late correction.
+        sync_startup_usage(host,tx,env,false)?
+        run_sql(host,"DELETE FROM settings WHERE key IN (?,?)",[main_key.clone(),pb_key.clone()])?
+        sync_startup_usage(host,tx,env,true)?
+        assert setting(host,main_key,"")?==""
+        let _ = append_event(tx,Event {
+            id: "usage-correction", kind: "thread", stream: "tot-chat:s1", event_type: "provider-turn.updated",
+            occurred: now.clone(), actor: "server", payload: std.json.decode<std.json.Value>(r#"{"id":"turn-main"}"#)?,
+            metadata: std.json.decode<std.json.Value>("{}")?
+        })?
+        sync_startup_usage(host,tx,env,true)?
+        assert setting(host,main_key,"")?!="" && setting(host,pb_key,"")?==""
+        sync_startup_usage(host,tx,env,false)?
+        assert setting(host,pb_key,"")?!=""
+
         // Upgrading a partial receipt preserves the original recordedAt timestamp.
         let orig_at = scalar(host, "SELECT ?->>'recordedAt'", w_saved, "")?
         assert orig_at != ""

@@ -40,6 +40,18 @@ HTTP connections share topic counts for recent committed WAL snapshots.
 Readers match the publication pinned by their transaction. A gap or a write
 from an untracked connection invalidates all topics. Stores without a shared
 WAL still use `PRAGMA data_version`.
+
+The first supervised start proves B-tree and freelist ownership. After all
+workers exit and the last writer closes cleanly without sidecars, the
+[host](../host_admission.blood) saves a one-use `tot.db.clean` receipt
+in the private state directory. It binds the installation and environment to
+the database file identity, size, change and modification timestamps and
+SQLite header. The next start consumes the receipt under the execution
+lock before opening a writer. Only a match allows the existing trusted
+writer path. A missing or stale receipt falls back to full admission.
+This optimization assumes exclusive local ownership. It cannot detect
+silent changes to a page that leave the header and file metadata intact.
+
 The pager backs up committed pages, including WAL contents, to a new
 private file. [Stopped host updates](../../../docs/app-host-lifecycle.md)
 can instead clone the database and WAL under the exclusive host lock.

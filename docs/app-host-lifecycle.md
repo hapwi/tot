@@ -32,11 +32,13 @@ copy-on-write clone where supported. Blood reopens the snapshot and checks
 the page count, last event sequence and both identities. Imports and
 split-database migrations still get a full copy and integrity check.
 
-Rune starts the candidate on the same port. Blood checks the full database
-before admitting writers. Rune verifies the host identity, version and
-commit, then atomically publishes the service description and receipt
-together. A failed switch attempts to restart the previously selected Blood
-service.
+Rune starts the candidate on the same port. Blood can reuse the prior
+database check after a clean shutdown of the same supervised host. It
+still checks the file header, schema, host identity and execution environment.
+A first start, crash, changed database or pending recovery log requires the
+full check. Rune verifies the host identity, version and commit, then
+atomically publishes the service description and receipt together. A failed
+switch attempts to restart the previously selected Blood service.
 
 Only after the new receipt is durable does Rune remove this update’s
 snapshot directory. The prior receipt and any original stores from a

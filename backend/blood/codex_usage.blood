@@ -344,17 +344,37 @@ fn record_provider_turn_usage(host: Tx, binding: RunUsageBinding, turn_json: str
     true
 }
 
+// Advance with the receipts in the startup transaction. Clean restarts only
+// revisit provider turns projected since the previous pass, including late
+// corrections and turns completed by recovery. Imports and crashes rescan.
+fn sync_startup_usage(host: Tx, tx: Tx, environment: str, resumed: bool)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let key = "usage-through-v1:$environment"
+    let head = first(tx,"SELECT sequence FROM orchestration_events ORDER BY sequence DESC LIMIT 1",[],"0")?
+    let previous = if resumed { setting(host,key,"")? } else { "" }
+    if previous==head { return }
+    let last = std.text.parse_i64(previous) ?? -1i64
+    let current = std.text.parse_i64(head) ?? -1i64
+    sync_run_usage(host,tx,"","",if last>=0 && last<current { last } else { -1i64 })?
+    save_setting(host,key,head)?
+}
+
 // Sync terminal local Codex provider turns for this environment into host
 // run-usage:* settings. Never alters external environments, imported/external
 // threads, or existing unrelated run-usage receipts.
-fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="") needs { SQLite } fails { DbError, std.json.Bad } {
+fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="", after: i64=-1) needs { SQLite } fails { DbError, std.json.Bad } {
     let env = first(tx, "SELECT id FROM tot_environment", [], "")?
     if env == "" || connected_environment(host)? != env ||
        attr(stored_json(host, "chat-t3-runtime")?, "environmentId") != env {
         return
     }
     let now = worker_now(host)?
-    let rows = statement(tx, r#"WITH owned(thread_id,project_id) AS (
+    let changed = if after<0 { "" } else {
+        // Seek on the sequence primary key. An aggregate_kind predicate
+        // selects the stream index and reads every historical thread event.
+        " AND v.provider_turn_id IN (SELECT payload_json->>'id' FROM orchestration_events WHERE sequence>$after AND event_type='provider-turn.updated')"
+    }
+    let query = r#"WITH owned(thread_id,project_id) AS (
             SELECT thread_id,'tot-chat-project:' || ?1 FROM tot_chat_origin
             WHERE environment_id=?1 AND thread_id='tot-chat:' || session_id
             UNION
@@ -378,8 +398,8 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str, runs: str="") needs { SQ
           AND v.run_attempt_id IS NOT NULL
           AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'grok', 'pi', 'antigravity')
           AND p.owner_node_id IS NULL
-          AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'
-        ORDER BY v.completed_at, v.rowid"#, [env.clone(), thread_filter.clone(), runs.clone()])?
+          AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'"#
+    let rows = statement(tx, "$query$changed ORDER BY v.completed_at, v.rowid", [env.clone(), thread_filter.clone(), runs.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let binding = RunUsageBinding {

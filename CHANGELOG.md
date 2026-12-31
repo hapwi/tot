@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot reopens faster after a clean shutdown by reusing its database checks and catching up on changed turns. After a crash or an outside database change, it still runs the full check.
 - Desktop updates can reuse more of the previous download, take faster recovery snapshots on supported filesystems, and reconnect sooner. On Linux, Tot can keep the updated host running while the desktop reopens.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.

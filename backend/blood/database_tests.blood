@@ -1,5 +1,52 @@
 namespace tot
 
+test "clean host admission is single use and rejects changed databases and recovery files" {
+    provide { std.sys.Host, SQLite.Blood } {
+        std.r#test.with_temp_dir("tot-admission", |dir: str| -> () {
+            let path = "$dir/tot.db"
+            let db = SQLite.open(path)
+            assert db!=0
+            check_db(SQLite.exec(db,"PRAGMA journal_mode=WAL; CREATE TABLE t(value TEXT); INSERT INTO t VALUES('one')"))?
+            check_db(SQLite.close(db))?
+            let .Some(store) = managed_store(path,"host","env") else { assert false; return }
+            assert managed_store(path,"","env").is_none()
+            assert take_host_admission(store)?.is_none()
+            save_host_admission(store)?
+            assert take_host_admission(store)?==.Some(std.sys.Fs.lstat(path)?)
+            assert take_host_admission(store)?.is_none()
+            let .Some(other) = managed_store(path,"host","other") else { assert false; return }
+            save_host_admission(store)?
+            assert take_host_admission(other)?.is_none()
+            for suffix in ["-wal","-shm","-journal"] {
+                save_host_admission(store)?
+                std.sys.write_text("$path$suffix","")?
+                assert take_host_admission(store)?.is_none()
+                save_host_admission(store)?
+                assert !std.sys.Fs.exists("$path.clean")?
+                std.sys.Fs.remove("$path$suffix")?
+            }
+            save_host_admission(store)?
+            let before = std.sys.Fs.lstat(path)?
+            let writer = SQLite.open(path)
+            assert writer!=0
+            check_db(SQLite.exec(writer,"UPDATE t SET value='two'"))?
+            check_db(SQLite.close(writer))?
+            std.sys.Fs.set_times(path,.Omit,.At { value: before.modified })?
+            assert before.len==std.sys.Fs.lstat(path)?.len && take_host_admission(store)?.is_none()
+            save_host_admission(store)?
+            std.sys.Fs.rename(path,"$dir/old")?
+            let _ = std.sys.Fs.copy_file_with("$dir/old",path,std.sys.CopyOptions { mode: .Preserve })?
+            let .Some(replaced) = managed_store(path,"host","env") else { assert false; return }
+            assert take_host_admission(replaced)?.is_none()
+            save_host_admission(store)?
+            assert !std.sys.Fs.exists("$path.clean")?
+            std.sys.Fs.symlink(path,"$path.clean")?
+            assert take_host_admission(replaced)?.is_none()
+            assert std.sys.Fs.lstat("$path.clean")?.kind==.Symlink
+        })?
+    }
+}
+
 test "Blood storage orders nested JSON and preserves nulls, strings and blobs" {
     provide { std.sys.Host, SQLite.Blood } {
         let db = SQLite.open(":memory:")

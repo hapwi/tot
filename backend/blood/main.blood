@@ -774,19 +774,20 @@ layer Host(changes: std.sync.Shared<std.sync.Mutex<HostChanges>>, inbox: std.syn
     }
 }
 
-// Prove the complete database once under the exclusive host lock. All
-// runtime writers see this same private store. Repeating the B-tree and
-// freelist walk on every other worker's WAL commit stalls the whole host.
-fn open_host_database(serve: bool) -> u64 needs { SQLite, std.sys.Fs } fails { std.sys.IoError } {
-    let checked = SQLite.open(PRIMARY_STORE)
-    if checked==0 || !serve { return checked }
-    defer { let _ = SQLite.close(checked) }
-    let identity = std.sys.Fs.lstat(PRIMARY_STORE)?.file_id()
-    if identity.is_none() { return 0 }
+// Runtime writers share one admission under the exclusive host lock. Reuse
+// it only for an unchanged, cleanly closed store. Otherwise walk every tree
+// and the freelist before opening the first runtime connection.
+fn open_host_database(serve: bool, saved: Option<std.sys.Stat>) -> u64 needs { SQLite, std.sys.Fs } fails { std.sys.IoError } {
+    if !serve { return SQLite.open(PRIMARY_STORE) }
+    let checked = if saved.is_none() { SQLite.open(PRIMARY_STORE) } else { 0u64 }
+    if checked==0 && saved.is_none() { return 0 }
+    defer { if checked!=0 { let _ = SQLite.close(checked) } }
+    let before = std.sys.Fs.lstat(PRIMARY_STORE)?
+    if before.file_id().is_none() || (saved is .Some(meta) && meta!=before) { return 0 }
     let db = SQLite.open_runtime()
     if db==0 { return 0 }
     let current = try std.sys.Fs.lstat(PRIMARY_STORE)
-    if current is .Ok(meta) && meta.file_id()==identity { return db }
+    if current is .Ok(meta) && meta.file_id()==before.file_id() && (saved.is_none() || meta==before) { return db }
     let _ = SQLite.close(db)
     0
 }
@@ -873,12 +874,22 @@ pub fn main() -> u8 {
             }
             if archive=="1" && !std.sys.Fs.exists(PRIMARY_STORE)? { return 1u8 }
             // A bound update only reads identity, schema and service settings.
-            // The replacement still performs full writer admission before serving.
+            // Leave a clean shutdown receipt for the replacement's first writer.
             let updating = !split && backup.is_some() && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE)
+            let serve = !preparing && archive==""
+            let store: Option<HostStore> = if serve && packaged && leased && !split && std.sys.Env.var("TOT_NATIVE_DATABASE")==.Some(PRIMARY_STORE) {
+                managed_store(PRIMARY_STORE,pinned ?? "",expected ?? "")
+            } else { .None }
+            let saved: Option<std.sys.Stat> = if store is .Some(host) { take_host_admission(host) ?? .None } else { .None }
             let db = if updating { SQLite.open_source(PRIMARY_STORE) }
-                else { open_host_database(!preparing && archive=="")? }
+                else { open_host_database(serve,saved)? }
             if db == 0 { return 1u8 }
-            defer { let _ = SQLite.close(db) }
+            let clean = false
+            defer {
+                let stopped = clean && !SQLite.in_transaction(db)
+                let code = SQLite.close(db)
+                if stopped && code==0 && store is .Some(host) { let _ = try save_host_admission(host) }
+            }
             {
                 if archive == "1" { return import_photos(db)? }
                 let execution = db
@@ -965,7 +976,7 @@ pub fn main() -> u8 {
                     }
                 }
                 if environment!="" {
-                    startup_reconcile(db,execution,environment)?
+                    startup_reconcile(db,execution,environment,saved.is_some())?
                 }
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
@@ -1105,6 +1116,7 @@ pub fn main() -> u8 {
                         }
                     }
                 }
+                clean = true
                 0u8
             }
         } catch {
