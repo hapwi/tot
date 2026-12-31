@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS tot_composer_inputs (
 CREATE TABLE IF NOT EXISTS tot_chat_predecessors (
     run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, observed_run_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tot_bot_context (
+    run_id TEXT PRIMARY KEY, binding TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    prompt TEXT, memory_size INTEGER NOT NULL, work_size INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_bot_context_binding ON tot_bot_context(binding);
 CREATE TABLE IF NOT EXISTS tot_chat_guidance (
     id INTEGER PRIMARY KEY, preferences TEXT NOT NULL UNIQUE
 );

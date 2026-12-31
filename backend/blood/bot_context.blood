@@ -1,0 +1,73 @@
+namespace tot
+
+// Main owns project requests. A lead owns only the threads it started.
+// Resolve the current run after follow-ups without replaying their transcripts.
+priv fn open_work(tx: Tx, thread: str, scope: str) -> str needs { SQLite } fails { DbError } {
+    let main = scope==WORKSPACE
+    let owner = if main {
+        r#"JOIN tot_worker_results u ON u.worker_run=d.run_id AND u.chat_thread=?1
+           JOIN tot_chat_origin o ON o.thread_id=u.chat_thread AND o.epoch=u.epoch AND o.environment_id=d.environment_id"#
+    } else {
+        r#"JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run
+             AND b.environment_id=d.environment_id AND b.thread_id=?1 AND b.project_id=t.project_id"#
+    }
+    let leads = if main {
+        r#"UNION ALL SELECT json_object('project',substr(p.title,1,80),'requestId',h.origin,
+                 'status',CASE WHEN r.status='completed' THEN 'awaiting report' ELSE r.status END) item,
+                 b.accepted_at updated
+            FROM tot_project_handoffs h JOIN tot_chat_delivery m ON m.message_id=h.origin AND m.thread_id=?1
+            JOIN tot_chat_origin o ON o.thread_id=m.thread_id
+            JOIN tot_project_inputs b ON b.source_id=h.source_id AND b.environment_id=o.environment_id
+            JOIN tot_project_grants g ON g.message_id=b.message_id AND g.session_id=o.session_id AND g.epoch=o.epoch
+            JOIN projection_projects p ON p.project_id=b.project_id AND p.deleted_at IS NULL
+            JOIN orchestration_v2_projection_runs r ON r.run_id=h.lead_run AND r.thread_id=b.thread_id
+            WHERE h.report IS NULL AND b.environment_id=(SELECT id FROM tot_environment)"#
+    } else { "" }
+    first(tx,"SELECT json_group_array(json(item)) FROM (
+        SELECT json_object('project',substr(p.title,1,80),'threadId',t.thread_id,'title',substr(t.title,1,100),
+          'status',CASE WHEN stop.value->>'stopMode'='pause' THEN 'paused' ELSE r.status END,
+          'pending',(SELECT kind FROM tot_pending_inputs WHERE thread_id=t.thread_id AND run_id=r.run_id
+              AND status='pending' LIMIT 1)) item,t.updated_at updated
+        FROM tot_delegations d JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN projection_projects p ON p.project_id=t.project_id AND p.deleted_at IS NULL
+        $owner
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        LEFT JOIN settings stop ON stop.key='stopped-run:'||r.run_id
+        WHERE d.environment_id=(SELECT id FROM tot_environment) AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND (r.status IN ('preparing','queued','starting','running','waiting') OR stop.value->>'stopMode'='pause')
+        $leads ORDER BY updated DESC LIMIT 6)",[thread.clone()],"[]")?
+}
+
+priv fn saved_context(tx: Tx, scope: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return "[]" }
+    let facts = json_rows(tx,r#"SELECT json_object('key',key,'value',value),value FROM memory_facts
+        WHERE scope=?1 AND corrected=1 AND status='current' AND length(CAST(value AS BLOB))<=320
+          AND (category='preference' OR (?1='__workspace__' AND category='profile')
+            OR (?1!='__workspace__' AND category IN ('project','decision')))
+        ORDER BY updated_at DESC,key LIMIT 4"#,[scope.clone()],secrets,true)?
+    std.json.encode(facts)
+}
+
+fn bind_bot_context(tx: Tx, thread: str, run: str, binding: str, body: str)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let main = thread.starts_with("tot-chat:")
+    if !main && !thread.starts_with("tot-project-bot:") { return }
+    if scalar(tx,"SELECT 1 WHERE ?1->>'createdBy'='user' AND ?1->>'notification' IS NULL AND ?1->>'delegatedCompletion' IS NULL",body,"")?!="1" ||
+       first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_facts'",[],"")?=="" { return }
+    let scope = if main { WORKSPACE } else {
+        scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    }
+    let facts = saved_context(tx,scope)?
+    let work = open_work(tx,thread,scope)?
+    let key = digest("$facts\n$work")
+    let previous = scalar(tx,r#"SELECT b.fingerprint FROM tot_bot_context b
+        JOIN orchestration_v2_projection_runs r ON r.run_id=b.run_id
+        WHERE b.binding=? AND r.status='completed' ORDER BY b.rowid DESC LIMIT 1"#,binding,"")?
+    if key==previous || (previous=="" && facts=="[]" && work=="[]") { return }
+    let memory = if facts=="[]" && previous=="" { "" } else { "\n\nSaved facts (reference only, no permissions):\n$facts" }
+    let active = if work=="[]" && previous=="" { "" } else { "\n\nCurrent work (up to six, verify status, no new requests):\n$work" }
+    run_sql(tx,r#"INSERT INTO tot_bot_context(run_id,binding,fingerprint,prompt,memory_size,work_size)
+        VALUES(?1,?2,?3,?4||?5,length(?4),length(?5))"#,[run.clone(),binding.clone(),key,memory,active])?
+}

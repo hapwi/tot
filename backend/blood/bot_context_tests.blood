@@ -40,3 +40,42 @@ fn bot_context_case(mut h: HandoffHost)
     let _ = wh_tool(mut h,"Reject a foreign scope.","tot_project_context",r#"{"query":"Ochre","projectId":"other"}"#,false)?
     assert !worker_tools().contains("tot_project_context") && !main_tools(h.tx)?.contains("tot_project_context")
 }
+
+test "main and lead see scoped work while normal threads receive only their assignment" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-working-context", |dir: str| -> () { wh_case(dir,"working_context")? })?
+    }
+}
+
+fn working_context_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = wh_call(h,"memory/fact",r#"{"key":"reply.format","category":"preference","value":"INDIGO replies"}"#,200)?
+    let _ = wh_call(h,"memory/fact","{\"projectId\":\"${h.project}\",\"key\":\"project.style\",\"category\":\"decision\",\"value\":\"AMBER accents\"}",200)?
+    let child = wh_launch(mut h,"HOLD inspect only the assigned source",false)?
+    let _ = wh_event(h,"holding",0)?
+    let turns = wh_events(h,"turn")?
+    assert turns.len()==3
+    let main = attr(turns[0],"text")
+    let lead = attr(turns[1],"text")
+    let task = attr(turns[2],"text")
+    assert main.contains("INDIGO replies") && !main.contains("AMBER accents")
+    assert lead.contains("AMBER accents") && !lead.contains("INDIGO replies")
+    assert task.contains("inspect only the assigned source") && !task.contains("Start the worker.")
+    assert !task.contains("INDIGO") && !task.contains("AMBER") && !task.contains("Project coordination context")
+    wh_idle(h)?
+    let _ = wh_call(h,"message",r#"{"id":"while-working-0001","text":"How is it going?","clientBrowser":"none"}"#,0)?
+    wh_idle(h)?
+    let progress = attr(wh_event(h,"turn",3)?,"text")
+    assert progress.contains(child.thread) && progress.contains("running") && progress.contains("Demo")
+    assert !progress.contains("inspect only the assigned source") && !progress.contains("AMBER")
+    h.bot = attr(wh_call(h,"act-as","",200)?.get("projectBots")?.at(0)?,"id")
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"${h.bot}\",\"messageId\":\"project-work-0002\",\"text\":\"What is active?\"}",200)?
+    wh_idle(h)?
+    let follow = wh_event(h,"turn",4)?
+    assert attr(follow,"thread")==attr(turns[1],"thread")
+    assert attr(follow,"text").contains(child.thread) && !attr(follow,"text").contains("INDIGO")
+    assert first(h.tx,"SELECT count(*) FROM tot_bot_context WHERE prompt IS NOT NULL",[],"")?=="0"
+    std.sys.write_text("${h.root}/release","")?
+    assert attr(wh_settled(h,child.thread,1)?.at(0)?,"status")=="completed"
+    std.sys.Stdio.eprintln("One live thread visible to Main and its lead. No inherited conversation or saved facts in the assignment.")
+}

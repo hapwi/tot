@@ -95,6 +95,8 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
             [now.clone(),scalar(tx,"SELECT ?->>'rootNodeId'",run,"")?,plan.run.clone()],"")?
         let attached = first(tx,r#"SELECT 1 FROM orchestration_v2_projection_provider_session_bindings
             WHERE provider_session_id=?1->>'id' AND thread_id=?2"#,[session.clone(),plan.thread.clone()],"")? != ""
+        // Once the claim is accepted, retain only sizes and the change detector.
+        run_sql(tx,"UPDATE tot_bot_context SET prompt=NULL WHERE run_id=?",[plan.run.clone()])?
         let event = if attached { "provider-session.updated" } else { "provider-session.attached" }
         let _ = emit_thread(tx,cmd,event,session,plan.instance,plan.driver,now)?
         let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,plan.instance,plan.driver,now)?
