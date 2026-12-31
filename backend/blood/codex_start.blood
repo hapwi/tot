@@ -181,8 +181,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
             AND t.payload_json->'modelSelection'=r.payload_json->'modelSelection'
             AND (r.ordinal>1 OR (r.run_id=child.run_id AND m.message_id=child.binding->>'messageId'
               AND e.command_id='delegate:'||m.message_id AND m.payload_json->>'senderThreadId'=child.parent_thread))))
-          AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
-            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
+          AND m.role='user' AND m.payload_json->'attachments'=(SELECT json_group_array(json(photos.meta) ORDER BY photos.position) FROM tot_photos photos
+            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id)
           AND ((wake.run_id IS NULL AND m.context_ok AND t.thread_id NOT GLOB 'tot-p*:*')
             OR (wake.thread_id=t.thread_id AND wake.message_id=m.message_id AND wake.command=e.command_id
               AND t.thread_id GLOB 'tot-p*:*' AND t.interaction_mode='default' AND r.ordinal>1
