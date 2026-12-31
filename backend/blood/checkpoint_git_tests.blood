@@ -1,0 +1,106 @@
+namespace tot
+
+struct SeedCase { name: str, seeds: bool, script: str }
+
+priv fn seed_sh(dir: str, script: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_AUTHOR_NAME=t","GIT_AUTHOR_EMAIL=t@localhost","GIT_COMMITTER_NAME=t","GIT_COMMITTER_EMAIL=t@localhost"])
+    for arg in ["-ec",script.clone()] { std.sys.arg(mut cmd,arg) }
+    let out = std.sys.run_bytes(cmd,65536)?
+    let error = if out.status is .Code { code: 0 } { "" } else { "$script: ${std.sys.decode_utf8_lossy(out.stderr)}" }
+    assert error==""
+}
+
+priv fn seed_tree(repo: CheckpointGit) -> str needs { std.sys.Process } {
+    if git_output(repo,["add","-A","--","."]).is_none() { return "add failed" }
+    git_output(repo,["write-tree"]) ?? "write failed"
+}
+
+// The checkpoint tree must not depend on whether the user's index seeded it.
+test "seeded checkpoints match a full hash and leave the user's index alone" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let cases: Vec<SeedCase> = [
+            SeedCase { name:"clean", seeds:true, script:":" },
+            SeedCase { name:"edited, deleted, untracked and ignored", seeds:true,
+                script:"echo new>f1; rm f2; echo u>'new file'; echo i>z.ign; echo changed>kept.ign" },
+            SeedCase { name:"staged and then edited again", seeds:true, script:"echo s>s; echo staged>f3; git add -A; echo after>f3" },
+            SeedCase { name:"staged ignored file", seeds:true, script:"echo i>x.ign; git add -f x.ign" },
+            SeedCase { name:"staged delete with the file kept", seeds:true, script:"git rm -q --cached f4" },
+            SeedCase { name:"same-size edit in the index second", seeds:true, script:"touch f5; git add f5; echo FILE5>f5" },
+            SeedCase { name:"same-size edit with its time restored", seeds:true, script:"sleep 1.1; echo FILE5>f5; touch -t 202001010000 f5" },
+            SeedCase { name:"stat checks weakened", seeds:true,
+                script:"git config core.trustctime false; git config core.checkStat minimal; sleep 1.1; echo FILE5>f5; touch -t 202001010000 f5" },
+            SeedCase { name:"intent to add", seeds:true, script:"echo x>ita; git add -N ita" },
+            SeedCase { name:"assume unchanged", seeds:true, script:"git update-index --assume-unchanged f6; echo hidden>f6" },
+            SeedCase { name:"ignore stat", seeds:true, script:"git config core.ignoreStat true; echo a>f6; git add f6; git commit -qm c; echo hidden>f6" },
+            SeedCase { name:"skip worktree", seeds:true, script:"git update-index --skip-worktree f7; echo hidden>f7" },
+            SeedCase { name:"merge conflict", seeds:true,
+                script:"git checkout -qb o; echo o>f8; git commit -qam o; git checkout -q main; echo m>f8; git commit -qam m; git merge -q o >/dev/null || :" },
+            SeedCase { name:"mode, symlink and directory changes", seeds:true,
+                script:"chmod +x f9; rm f1 f2; ln -s f3 f1; mkdir f2; echo a>f2/a" },
+            SeedCase { name:"soft reset", seeds:true, script:"echo 2>f3; git commit -qam 2; git reset -q --soft HEAD~1" },
+            SeedCase { name:"version 4 index", seeds:true, script:"git update-index --index-version 4; echo e>f3" },
+            SeedCase { name:"untracked cache", seeds:true, script:"git update-index --force-untracked-cache; git status >/dev/null; echo e>d/new" },
+            SeedCase { name:"filesystem monitor that misses an edit", seeds:true,
+                script:"printf '#!/bin/sh\\nprintf \"t\\\\0\"\\n'>.git/quiet; chmod +x .git/quiet; git config core.fsmonitor .git/quiet; git update-index --fsmonitor; git status >/dev/null; echo e>f3" },
+            SeedCase { name:"linked worktree", seeds:true, script:"git worktree add -q ../linked; echo e>../linked/f3" },
+            SeedCase { name:"subdirectory", seeds:true, script:"printf 'a\\r\\n'>d/crlf; git add d/crlf; git commit -qm d; touch -t 202001010000 d/crlf; git add d/crlf; echo 'crlf text'>.gitattributes; echo e>d/f3; echo e>f3" },
+            SeedCase { name:"submodule with a new commit", seeds:true,
+                script:"git init -q sm; (cd sm; echo a>a; git add a; git commit -qm a); git add sm 2>/dev/null; git commit -qm s; (cd sm; echo b>a; git commit -qam b)" },
+            SeedCase { name:"line endings converted by the user's settings", seeds:true, script:"git -c core.autocrlf=input add --renormalize crlf 2>/dev/null; git commit -qm lf" },
+            SeedCase { name:"new line ending attribute", seeds:true, script:"echo 'crlf text'>.gitattributes" },
+            SeedCase { name:"new line ending style attribute", seeds:true, script:"echo 'crlf eol=lf'>d/.gitattributes; echo 'crlf eol=crlf'>.git/info/attributes" },
+            SeedCase { name:"automatic line endings", seeds:true, script:"echo '* text=auto'>.gitattributes; git config core.autocrlf true" },
+            SeedCase { name:"new ident attribute", seeds:true, script:"echo 'ident ident'>.gitattributes" },
+            SeedCase { name:"new encoding attribute", seeds:true, script:"echo 'latin working-tree-encoding=ISO-8859-1'>.gitattributes" },
+            SeedCase { name:"changed attributes file", seeds:false,
+                script:"echo 'crlf -text'>.gitattributes; git add -A; git commit -qm a; echo 'crlf text'>.gitattributes" },
+            SeedCase { name:"deleted attributes file", seeds:false,
+                script:"echo 'ident ident'>.gitattributes; git add -A; git commit -qm a; rm .gitattributes" },
+            SeedCase { name:"same-size filter", seeds:false,
+                script:"git config filter.r.clean 'tr a-z b-za'; echo 'f3 filter=r'>.gitattributes" },
+            SeedCase { name:"safecrlf", seeds:false, script:"git config core.safecrlf true; echo '* text=auto'>.gitattributes" },
+            SeedCase { name:"partial clone", seeds:false, script:"git config remote.origin.promisor true" },
+            SeedCase { name:"split index", seeds:false, script:"git update-index --split-index; echo e>f3" },
+            SeedCase { name:"missing index", seeds:false, script:"rm .git/index" },
+            SeedCase { name:"corrupt index", seeds:false, script:"echo bad>.git/index" }]
+        std.r#test.with_temp_dir("tot-seed-index", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            // Report every differing case at once.
+            let wrong = ""
+            for item in cases {
+                let base = "$root/${std.Uuid.v4()?.text()}"
+                std.sys.Fs.make_dir_all("$base/repo/d")?
+                // Old file times keep entries out of Git's racy window, so
+                // the seeded path really does rely on their stat data.
+                seed_sh("$base/repo",r#"git init -q -b main
+                    for i in 1 2 3 4 5 6 7 8 9; do echo "file$i">f$i; echo "deep$i">d/f$i; done
+                    echo '*.ign'>.gitignore; echo kept>kept.ign; printf 'a\r\nb\r\n'>crlf
+                    printf '$Id: 0123 $\n'>ident; printf '\351\n'>latin
+                    find . -path ./.git -prune -o -type f -exec touch -t 202001010000 {} +
+                    git add -A; git add -f kept.ign; git commit -qm base"#)?
+                let plain = seedable_config("$base/repo")
+                seed_sh("$base/repo",item.script)?
+                let cwd = if item.name=="linked worktree" { "$base/linked" } else if item.name=="subdirectory" { "$base/repo/d" } else { "$base/repo" }
+                let user = if item.name=="linked worktree" { "$base/repo/.git/worktrees/linked/index" } else { "$base/repo/.git/index" }
+                let watch = "ls -l --time-style=full-iso '$user' '$base/repo/.git/'sharedindex.* 2>/dev/null; cksum '$user' 2>/dev/null; git for-each-ref; git rev-parse HEAD; ls -A"
+                seed_sh(cwd,"{ $watch; } >'$base/before' || :")?
+                let full = CheckpointGit { cwd:cwd.clone(), index:"$base/full" }
+                let head = (git_output(full,["rev-parse","HEAD"]) ?? "").trim()
+                assert git_output(full,["read-tree",head.clone()]).is_some()
+                let expected = seed_tree(full)
+                let seeded = CheckpointGit { cwd:cwd.clone(), index:"$base/seeded" }
+                let used = seed_index(seeded,head,0)
+                if used!=(item.seeds && plain) { wrong = "$wrong${item.name}: seeded $used\n" }
+                if used && seed_tree(seeded)!=expected { wrong = "$wrong${item.name}: different tree\n" }
+                remove_index(seeded.index)
+                assert load_index(seeded,head)
+                assert seed_tree(seeded)==expected
+                seed_sh(cwd,"{ $watch; } >'$base/after' || :; cmp '$base/before' '$base/after'")?
+            }
+            assert wrong==""
+        })?
+    }
+}

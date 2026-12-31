@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
+- Project chats and workers start and finish turns faster in large repositories. Tot no longer rereads every tracked file to save each turn’s changes.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
 - Tot does less background work while idle and no longer stalls updates while checking a finished project report. After a verified shutdown, it reuses database checks, skips completed migrations and catches up on changed turns. Crashes and unexpected database changes still trigger a full check.
