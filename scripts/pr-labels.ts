@@ -1,5 +1,8 @@
 // Use Source's PR author and diff, never the local committer or checkout.
 import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const repo = 'hapwi/tot'
 const sizes = [
@@ -14,10 +17,40 @@ const colors = new Map<string, string>([
   ...sizes.map(([, name, color]) => [name, color] as const),
   ['vouch:trusted', '1f883d'],
   ['vouch:unvouched', 'fbca04'],
+  ['vouch:denounced', 'd1242f'],
 ])
 
 function src(...args: string[]) {
   return execFileSync('src', [...args, '--repo', repo], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+}
+
+const owner = JSON.parse(execFileSync('src', ['repo', 'view', repo, '--json', 'owner'], {
+  encoding: 'utf8',
+})).owner.login
+
+// Use Vouch's forge-independent API. Never let a PR provide its own trust list.
+let vouchDir: string | undefined
+function authorLabel(login: string) {
+  if (login === owner) return 'vouch:trusted'
+  if (!vouchDir) {
+    vouchDir = mkdtempSync(join(tmpdir(), 'tot-vouch-'))
+    process.on('exit', () => rmSync(vouchDir!, { recursive: true, force: true }))
+    execFileSync('git', [
+      '-c', 'advice.detachedHead=false', 'clone', '--quiet', '--depth=1', '--revision=d66fa29a64600490892131ad87597c30c91fcac4', // v1.5.0
+      'https://github.com/mitchellh/vouch.git', vouchDir,
+    ])
+    src('repo', 'read-file', 'VOUCHED.td', '--ref', 'main', '--output', join(vouchDir, 'trust.td'))
+  }
+  const status = execFileSync('mise', [
+    'exec', 'nu@0.118.0', '--', 'nu', '--no-config-file', '-c',
+    'use ./vouch/file.nu "from td"; use ./vouch/lib.nu check-user; open trust.td | check-user $env.TOT_HANDLE --default-platform source',
+  ], { cwd: vouchDir, env: { ...process.env, TOT_HANDLE: `source:${login}` }, encoding: 'utf8' }).trim()
+  switch (status) {
+    case 'vouched': return 'vouch:trusted'
+    case 'denounced': return 'vouch:denounced'
+    case 'unknown': return 'vouch:unvouched'
+    default: throw new Error(`Unexpected Vouch response: ${status}`)
+  }
 }
 
 type Pull = {
@@ -43,7 +76,7 @@ function sync(number: string) {
   // Test-only PRs still get a meaningful size.
   const lines = nonTest || total
   const size = sizes.find(([limit]) => lines < limit)![1]
-  const trust = pr.author.login === 'hapwi' ? 'vouch:trusted' : 'vouch:unvouched'
+  const trust = authorLabel(pr.author.login)
   const wanted = [size, trust]
   const current = pr.labels.map(label => label.name)
   const edits = [
