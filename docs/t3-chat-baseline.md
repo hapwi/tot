@@ -7,7 +7,7 @@ belong to that implementation. For current operation and tests use
 
 ## Keeping follow-ups warm
 
-At `186f76ade33697597301e4e568455f527b9779f1`, the reference server manages idle and viewed sessions in `apps/server/src/orchestration-v2/ProviderSessionManager.ts`. Its `Adapters/CodexAdapter.ts` supplies permission settings for each turn. Tot applies those principles to a conversation that spans Main, a project lead and an ordinary project thread. A temporary review restriction previously changed the lead's process key on every transition between work and review, even when the native thread ID stayed the same.
+At `317b7f897cd506694b2732e529b2ca8bf1cdfcd2`, the reference server manages idle and viewed sessions in `apps/server/src/orchestration-v2/ProviderSessionManager.ts`. Its `Adapters/CodexAdapter.ts` supplies permission settings for each turn. Tot applies those principles to a conversation that spans Main, a project lead and an ordinary project thread. A temporary review restriction previously changed the lead's process key on every transition between work and review, even when the native thread ID stayed the same.
 
 The Blood host now distinguishes configured access from per-turn limits and extends viewing interest to already loaded threads owned by the viewed conversation. Compare process starts and resumes separately from token usage. A direct reference edit needs one conversation. Tot also pays for routing the request, reviewing the result and reporting back.
 

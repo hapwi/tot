@@ -15,7 +15,7 @@ priv fn review_tail(text: str) -> str {
 
 // A selection hint only. The command and its actual exit status are the
 // evidence, even if a shell redirected the output to a log.
-const REVIEW_CHECK_COMMAND: str = r#"(?i)^(?:\S+ -[cl]+ ['"]?)?(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|pytest|vitest|jest)\b"#
+const REVIEW_CHECK_COMMAND: str = r#"(?i)^(?:\S+ -[cl]+ ['"]?)?(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|(?:\S*/)?python[\d.]*(?: -[a-z]+)* -m (?:unittest|pytest)|git diff --check|pytest|vitest|jest)\b"#
 
 // Keep evidence transient. Inspect both complete fields before taking an
 // excerpt. A failed check supplies context only and never receives a citation.
@@ -29,7 +29,7 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
         WHERE thread_id=? AND run_id=? AND ((type='file_change' AND status='completed')
           OR (type='command_execution' AND status IN ('completed','failed')
             AND json_type(payload_json,'$.exitCode') IN ('integer','real')))
-        ORDER BY ordinal DESC,turn_item_id DESC"#,[thread.clone(),run.clone()])?
+        ORDER BY ordinal DESC,turn_item_id DESC LIMIT 256"#,[thread.clone(),run.clone()])?
     defer { let _ = SQLite.finish(rows) }
     // Keep the newest excerpt per file. Four files and eight commands fit
     // the existing twelve-citation limit even for a multi-file change.
@@ -79,7 +79,7 @@ fn worker_report(tx: Tx, result: str) -> str needs { SQLite } fails { DbError } 
     let body = scalar(tx,"SELECT ?1->>'text' WHERE ?1->>'truncated'=0",result,"")?
     let lines = body.split("\n")
     let n = lines.len()
-    if n<4 || !lines[n-3].starts_with("Files:") || !lines[n-2].starts_with("Checks:") ||
+    if n<3 || !lines[n-3].starts_with("Files:") || !lines[n-2].starts_with("Checks:") ||
        !lines[n-1].starts_with("Limitations:") { return result.clone() }
     let files = (std.text.strip_prefix(lines[n-3],"Files:") ?? "").trim()
     let checks = (std.text.strip_prefix(lines[n-2],"Checks:") ?? "").trim()

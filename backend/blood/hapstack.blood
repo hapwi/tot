@@ -204,7 +204,7 @@ fn worker_guidance(host: Tx, tx: Tx, env: str, thread: str, message: str, edits:
         }
         parts.push("Check git status. Commit only your own verified changes when permitted. Respect local-only requests. Destructive actions, external messages, merges, releases, deployment, installation and restarts need explicit approval.")
     }
-    parts.push("Report results and links. Unless asked otherwise, end with Files:, Checks: and Limitations: on separate lines. For a missing fact start with Question for lead: followed by the question. Never request approvals or credentials through the lead.")
+    parts.push("Unless asked otherwise, report briefly in three plain lines starting Files:, Checks:, Limitations:. Include relevant links. For a missing fact start with Question for lead: followed by the question. Never request approvals or credentials through the lead.")
     run_sql(tx,"INSERT OR IGNORE INTO tot_worker_briefs(message_id,text) VALUES(?,?)",[message.clone(),std.text.join(parts,"\n\n")])?
     if line!="" && hapstack_enabled(host)? {
         save_setting(host,"project-worker-workflow-supplied:$env:$thread",first(host,"""

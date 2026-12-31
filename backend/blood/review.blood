@@ -2,7 +2,7 @@ namespace tot
 
 const REVIEW_TOOL: str = r#"{
     "name":"tot_project_review",
-    "description":"Inspect a completed task. Accept with its runId, one finding per criterion and inspected evidence IDs unless singleEvidence is true. Only use latest-read after a successful tot_project_files or tot_terminal read in this review. Revise sends a correction to the same thread. After two corrections include progress and evidenceIds showing what improved. Stop if stuck. Revise and blocked require a reason. Decisions grant no authority.",
+    "description":"Decide on inspected work. Inspect if details are missing. Accept with runId, one finding per criterion and evidence IDs unless singleEvidence is true. Use latest-read only after a successful tot_project_files or tot_terminal read in this review. Revise in the same thread. After two corrections include progress and evidenceIds showing what improved. Stop if stuck. Revise and blocked need a reason. Decisions grant no authority.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action","taskId"],
       "properties":{"action":{"enum":["inspect","accept","revise","blocked"]},"taskId":{"type":"string"},"runId":{"type":"string"},
         "findings":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":400,"minLength":1}},
@@ -81,17 +81,27 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
         AND json_array_length(?1,'$.plan.criteria')=1 AND json_array_length(?2)=1
         AND json_array_length(?3)=1 AND ?3->>'$[0].id' IS NOT NULL"#,[target.clone(),evidence.clone(),samples.clone()],"")?=="1"
     let inspecting = scalar(host,"SELECT ?->>'action'",receipt,"")?=="inspect"
+    // A worker's final answer is a claim, never a citable evidence ID.
+    let result = first(tx,r#"SELECT json_object('text',substr(body,1,2000),
+        'truncated',json(CASE WHEN length(body)>2000 THEN 'true' ELSE 'false' END))
+        FROM (SELECT trim(payload_json->>'text') body FROM orchestration_v2_projection_turn_items
+          WHERE thread_id=?1 AND run_id=?2 AND type='assistant_message' AND status='completed'
+            AND coalesce(payload_json->>'phase','final_answer')='final_answer'
+          ORDER BY ordinal DESC LIMIT 1) WHERE body<>''"#,[attr(row,"threadId"),run.clone()],"null")?
+    let report = worker_report(tx,result)?
     let snapshot = ""
     if preload {
-        // Never put the worker's answer, structured output or raw transcript in
-        // the lead's message. Fall back to explicit inspection for complex runs.
+        // Keep only complete report fields, separate from the inspected items.
+        // Leave questions, structured output and complex runs to the full tool.
         if !inspecting || direct || evidence=="[]" || evidence!=samples ||
+           scalar(tx,"SELECT 1 WHERE ?->>'text' LIKE 'Question for lead: _%'",result,"")?=="1" ||
            scalar(tx,"SELECT payload_json->'$.output.value' FROM orchestration_v2_projection_runs WHERE run_id=?",attr(row,"runId"),"")?!="" {
             return ""
         }
-        snapshot = first(host,r#"SELECT json_set(json_remove(?1,'$.projectId','$.environmentId'),
-            '$.evidence',json(?2),'$.singleEvidence',json(?3),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 THEN 'true' ELSE 'false' END))"#,
-            [target.clone(),evidence.clone(),"$single"],"")?
+        snapshot = first(host,r#"SELECT json_patch(json_set(json_remove(?1,'$.projectId','$.environmentId'),
+            '$.evidence',json(?2),'$.singleEvidence',json(?3),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 THEN 'true' ELSE 'false' END)),
+            CASE WHEN ?4->>'files' IS NOT NULL THEN json_object('workerClaims',json_remove(?4,'$.text','$.truncated')) ELSE '{}' END)"#,
+            [target.clone(),evidence.clone(),"$single",report.clone()],"")?
         if snapshot=="" || snapshot.len()>6000 || !review_safe(snapshot) { return "" }
     }
     if inspecting {
@@ -102,14 +112,6 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
         save_setting(host,"review-current:$lead",scalar(host,"SELECT ?->'taskId'",target,"")?)?
     }
     if preload { return snapshot }
-    // A worker's final answer is a claim, never a citable evidence ID.
-    let result = first(tx,r#"SELECT json_object('text',substr(body,1,2000),
-        'truncated',json(CASE WHEN length(body)>2000 THEN 'true' ELSE 'false' END))
-        FROM (SELECT trim(payload_json->>'text') body FROM orchestration_v2_projection_turn_items
-          WHERE thread_id=?1 AND run_id=?2 AND type='assistant_message' AND status='completed'
-            AND coalesce(payload_json->>'phase','final_answer')='final_answer'
-          ORDER BY ordinal DESC LIMIT 1) WHERE body<>''"#,[attr(row,"threadId"),run.clone()],"null")?
-    let report = worker_report(tx,result)?
     first(host,r#"SELECT json_set(json_remove(?1,'$.projectId','$.environmentId'),
         '$.output',json((SELECT payload_json->'$.output.value' FROM orchestration_v2_projection_runs WHERE run_id=?1->>'runId')),
         '$.singleEvidence',json(?6),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 THEN 'true' ELSE 'false' END),'$.decision',?2->>'action','$.evidence',json(?3),'$.workerResult',json(?5),

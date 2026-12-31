@@ -2,13 +2,13 @@ namespace tot
 
 const WORKER_CONTROL_TOOL: str = r#"{
     "name":"tot_worker_control",
-    "description":"List or read project threads. Check results and reviews before reporting success. Use models to find targets. Changes require threadId, runId and evidence. For follow-up supply clientRequestId and message. A lead may omit message to forward the complete current user input quoted in evidence. Reuse the ID on retry.",
+    "description":"List or read threads, reviews and models. Changes require threadId, runId and evidence. For a lead's follow-up, quote the full user correction in evidence and reuse clientRequestId on retry. The same thread already has its context.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"enum":["models","list","read","pause","settle","set-model","resume","follow-up"]},
         "search":{"type":"string","maxLength":128},"environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
         "outputSchema":{"type":"object","description":"Require a structured result on a follow-up. Starts a separate turn and never steers."},
         "modelSelection":{"type":"object","description":"Exact provider instanceId and model, with options when the user requests an effort."},
-        "message":{"type":"string"},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string","description":"Quote the current user's request verbatim, not the coordination brief."}}}
+        "message":{"type":"string","description":"Omit to forward the complete correction. Supply for partial quotes, new scope or structured output."},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string","description":"Quote the current user's request verbatim, not the coordination brief."}}}
 }"#
 
 // The caller verified the live provider turn and holds both write locks.
