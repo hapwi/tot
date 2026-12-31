@@ -4537,6 +4537,15 @@ fn desktop_downloads_finished_workers_again_only_when_they_change() {
     assert_eq!(settled(&rt.state, "project"), ["child", "earlier"]);
     assert_eq!(rt.state.catalog.resumable_worker_revision(), Some(second.as_str()));
 
+    // One project has a new lead conversation. Its rows are not in memory, so only it is
+    // reread, and the mixed result is not resumed as exact.
+    payload["workerRevision"] = json!("7".repeat(64));
+    payload["projectBots"][1]["threadId"] = json!("bot-thread-2");
+    let reads = refresh(&mut rt, &payload, "a project missing from memory");
+    assert_eq!(reads, [("/api/act-as".to_owned(), Some(second.clone())), ("/api/act-as?settledProject=project".to_owned(), None)]);
+    assert_eq!((settled(&rt.state, "project"), settled(&rt.state, "other")), (vec!["child".into(), "earlier".into()], vec!["old".into()]));
+    assert_eq!(rt.state.catalog.worker_history_revision, None);
+
     // An older host omits the revision. Rune resumes the full inventory and rereads a changed project.
     payload.as_object_mut().unwrap().remove("workerHistoryRevision");
     payload["workerRevision"] = json!("4".repeat(64));
