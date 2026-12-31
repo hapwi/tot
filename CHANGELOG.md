@@ -12,6 +12,8 @@
 - Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
+- Tot and project leads use shorter instructions, carry forward recent decisions and check current work. Leads open project documents on demand. Each development thread starts with its own assignment and keeps its own conversation for follow-ups.
+- When a long chat approaches the model's context limit, Tot can continue in a fresh session without clearing the chat. Context details now show estimated usage for saved facts, current work, instructions and transferred history.
 - iPhone Settings loads personas with much less data when your projects have many finished workers, so Personas opens sooner on slow connections.
 - Personas in desktop Settings loads faster and recovers sooner on slow connections when the connected host supports smaller persona reads. Older hosts continue to work.
 - Project chats show a centered “Message from Tot” marker without repeating your message. Tot can finish the current turn and report back when the project replies.

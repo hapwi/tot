@@ -85,6 +85,14 @@ Across paired devices, the same user can follow progress, steer workers and appr
 
 Persist conversation history, project knowledge, decisions, work references, and recovery state outside the model's finite context window. Resume with relevant context after compaction, process restarts, and provider-session replacement. The user should not have to start over or manage those transitions.
 
+## What each conversation carries
+
+Main Tot coordinates project leads. A lead runs ordinary development threads on the user's behalf. Independent assignments start with a focused brief. Follow-ups continue the owning thread with its own workspace, permissions, tools and history. Personal preferences, lead conversations and other assignments stay out of that brief unless the lead explicitly includes a relevant constraint.
+
+Main Tot draws on saved personal preferences and its open requests. A lead sees decisions and active work for its project. Both can look up older messages in their own conversation. Leads receive a document index and read relevant pages on demand. Users can inspect, correct or forget saved facts in Memory. Ordinary conversation does not become a saved preference automatically.
+
+On an idle follow-up near the model's limit, Tot can start a new provider session in the same chat. It reserves space for the current request, attachments and work, then transfers a bounded selection of recent messages. Context details show estimated contributions alongside the provider's reported total. The full conversation stays available in the app.
+
 ## Core responsibilities
 
 - Know each connected project's purpose, architecture, priorities, constraints, and previous decisions.

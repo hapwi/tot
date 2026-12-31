@@ -289,3 +289,27 @@ same latest terminal worker run, no pending native request and an empty native
 queue. Tot uses `t3_thread_organize` and confirms the acknowledged settled thread.
 Native T3 atomically guards active runs, blocking requests and queued user messages.
 Failed or uncertain settlement retains the shipped receipt and does no cleanup.
+
+## Blood conversation context
+
+The reference at `78c70108a1e4057b0c0e4e988374b2c1683585ff` separates task-only
+delegation (`apps/server/src/mcp/toolkits/orchestrator/tools.ts`), capability
+instructions (`apps/server/src/provider/CodexDeveloperInstructions.ts`) and
+window budgeting (`packages/provider-core/src/server/handoffBudget.ts`).
+[Tot's budget](../backend/blood/handoff_budget.blood) adapts that reservation
+logic under the [upstream MIT notice](../vendor/t3/LICENSE). It uses the active
+native turn, model limits when available, current input and attachments. Tot
+keeps a 16,000-byte ceiling on transferred history.
+
+Only Main and project leads refresh automatically on an idle human turn. The
+default threshold is 80% of the usable window, or sooner if the request and
+reserve would exhaust it. A refresh considers the last six conversational
+turns. It preserves the visible thread, delivery records and lookup access.
+Managed threads keep their own provider lifecycle. The host still enforces
+permissions, routing and ownership regardless of what the model says.
+
+Run `scripts/tot test bot_context_tests.blood --timeout 180 --show-output`
+to exercise this behavior with a temporary host and offline provider.
+[The tests](../backend/blood/bot_context_tests.blood) inspect the outgoing
+provider requests, session IDs, retrieval results, visible messages and
+estimated usage categories. They do not measure the quality of a live model.
