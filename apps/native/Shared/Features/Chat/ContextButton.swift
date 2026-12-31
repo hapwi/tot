@@ -44,9 +44,20 @@ private struct ContextReportView: View {
             let ordinal: Int
             let used, cached: Int?
         }
+        struct Request: Decodable, Sendable {
+            struct Source: Decodable, Sendable {
+                let label: String
+                let input, cached, uncached: Int?
+            }
+            let ordinal: Int
+            let input, cached, uncached: Int?
+            let partial, shared: Bool
+            let roles: [Source]
+        }
         let used, limit, input, cached: Int?
         let categories: [Category]
         let turns: [Turn]
+        let requests: [Request]?
     }
 
     let path: String
@@ -81,6 +92,27 @@ private struct ContextReportView: View {
                     }
                 } else {
                     Text("No context usage reported yet.").foregroundStyle(.secondary)
+                }
+                if let requests = report.requests, !requests.isEmpty {
+                    Section("Request input") {
+                        ForEach(requests, id: \.ordinal) { request in
+                            DisclosureGroup {
+                                ForEach(request.roles, id: \.label) { source in
+                                    inputRow(source.label, source.input, source.cached, source.uncached)
+                                }
+                                if request.partial {
+                                    Text("Partial usage. Some provider counts are unavailable.")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }
+                                if request.shared {
+                                    Text("Shared work is counted once, on the earliest request.")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }
+                            } label: {
+                                inputRow("Turn \(request.ordinal)", request.input, request.cached, request.uncached)
+                            }
+                        }
+                    }
                 }
                 if !report.categories.isEmpty {
                     Section("Used context") {
@@ -120,6 +152,17 @@ private struct ContextReportView: View {
         .navigationTitle("Context").inlineNavigationTitle()
         .task(id: path) { await load() }
         .refreshable { await load() }
+    }
+
+    private func inputRow(_ title: String, _ input: Int?, _ cached: Int?, _ uncached: Int?) -> some View {
+        LabeledContent(title) {
+            VStack(alignment: .trailing) {
+                Text(input?.formatted() ?? "—")
+                Text("\(cached?.formatted() ?? "—") cached · \(uncached?.formatted() ?? "—") uncached")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            }.monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func load() async {

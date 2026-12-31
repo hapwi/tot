@@ -18,6 +18,10 @@ For Codex, Main keeps the provider's plugin catalog. Project leads and managed t
 
 On builds that support them, Tot requests incremental skill listings and on-demand image generation. These Codex features are experimental. You can override them with `-c features.skill_catalog_deltas=false` or `-c features.defer_image_generation=false` on the provider instance. Provider checks and personas keep their existing settings.
 
+Open Context in Main to inspect the last 20 user requests. Request input adds the provider's per-turn input across Main, project leads and managed threads, including corrections and reviews. Each row shows how much input came from cache. The context window measures what fits in the current conversation, so its size can differ from the sum across calls.
+
+The report follows recorded handoffs and run IDs within the current session. It displays separate numbered rows for multiple leads or threads without including task titles, messages or paths. Shared runs count once on the earliest request shown. Partial totals include only reported input. A dash means a count is unavailable.
+
 For a request involving several models, the lead can look up ready providers with `tot_worker_control` using the `models` action. The host reads its local catalog. Search by provider or model for supported options. The lead passes a separate target for each assignment, and the receipt names the model selected for that run. A receipt confirms the selection only. If one requested provider is unavailable, the lead can continue independent work with other explicitly requested teammates and report the gap.
 
 Keep follow-ups, corrections, model changes and verification in the same thread and checkout. The lead uses `tot_worker_control` to inspect the thread or send another message. Retry a failed start with the same `clientRequestId` so Tot reuses the reservation and starting commit.

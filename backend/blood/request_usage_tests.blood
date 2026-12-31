@@ -1,0 +1,46 @@
+namespace tot
+
+test "request usage counts each owned provider turn once and never invents cache hits" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        initialize(db)?
+        init_execution(db)?
+        pending_owner_fixture(tx)?
+        let _ = pending_project_fixture(tx)?
+        run_sql(tx,"INSERT INTO tot_project_handoffs VALUES('source','msg','msg','lead',NULL)",[])?
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','task','hash','worker','child','{}')",[])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_turns SET status='completed',
+            payload_json=json_object('tokenUsage',json_object('inputTokens',9999),
+                'turnTokenUsage',json_object('usageScope','main_agent','usageStatus','complete',
+                'inputTokens',CASE thread_id WHEN 'worker' THEN 200 WHEN 'tot-chat:s' THEN 300 ELSE 100 END,
+                'cachedInputTokens',40))"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_turns
+            SELECT 'nested','worker',provider_thread_id,'nested-node',run_attempt_id,2,status,started_at,NULL,payload_json
+            FROM orchestration_v2_projection_provider_turns WHERE thread_id='worker'"#,[])?
+        let rows = request_usage(tx,"tot-chat:s","epoch")?
+        let row = rows.at(0)?
+        assert rows.len()==1 && safe_token_count(row,"input")==.Some(600) && safe_token_count(row,"cached")==.Some(120)
+        assert safe_token_count(row,"uncached")==.Some(480) && !flag(row,"partial")
+        assert scalar(tx,r#"SELECT group_concat((value->>'role')||'='||(value->>'input'),',') FROM json_each(?,'$.roles')"#,
+            std.json.encode(row),"")?=="main=300,lead=100,thread=200"
+        assert request_usage(tx,"tot-chat:s","old")?.len()==0 && request_usage(tx,"worker","epoch")?.len()==0
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_turns
+            SET payload_json=json_set(payload_json,'$.turnTokenUsage.cachedInputTokens',500)
+            WHERE thread_id='worker'"#,[])?
+        let partial = request_usage(tx,"tot-chat:s","epoch")?.at(0)?
+        assert flag(partial,"partial") && partial.get("cached")?.is_null() && partial.get("uncached")?.is_null()
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','check','hash','check','second','{}')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('check','p','private title','codex',
+            'approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        let multiple = request_usage(tx,"tot-chat:s","epoch")?.at(0)?
+        let roles = multiple.get("roles")?
+        assert roles.len()==4 && attr(roles.at(2)?,"label")=="Thread 1" && attr(roles.at(3)?,"label")=="Thread 2"
+        assert roles.at(3)?.get("input")?.is_null() && !std.json.encode(multiple).contains("private title")
+        run_sql(tx,"UPDATE tot_project_grants SET epoch='prior'",[])?
+        assert safe_token_count(request_usage(tx,"tot-chat:s","epoch")?.at(0)?,"input")==.Some(300)
+    }
+}

@@ -32,6 +32,30 @@ pub struct Turn {
     pub updated: String,
 }
 #[derive(Serialize, Deserialize)]
+pub struct InputUsage {
+    pub input: Option<u64>,
+    pub cached: Option<u64>,
+    pub uncached: Option<u64>,
+    pub partial: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct ThreadUsage {
+    pub role: String,
+    pub label: String,
+    #[serde(flatten)]
+    pub tokens: InputUsage,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestUsage {
+    pub ordinal: u64,
+    pub requested_at: String,
+    pub shared: bool,
+    #[serde(flatten)]
+    pub tokens: InputUsage,
+    pub roles: Vec<ThreadUsage>,
+}
+#[derive(Serialize, Deserialize)]
 pub struct Report {
     pub used: Option<u64>,
     pub limit: Option<u64>,
@@ -39,6 +63,8 @@ pub struct Report {
     pub cached: Option<u64>,
     pub categories: Vec<Category>,
     pub turns: Vec<Turn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<RequestUsage>,
 }
 
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -58,6 +84,7 @@ pub struct ContextTab {
     after_stream: bool,
     pub error: Option<String>,
     pub metric: Metric,
+    pub request: Option<u64>,
     pub raw: bool,
     pub refresh: bool,
     pub selected: Option<String>,

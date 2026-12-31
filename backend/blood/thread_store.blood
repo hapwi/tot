@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns (
       payload_json TEXT NOT NULL
     );
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_thread_idx ON orchestration_v2_projection_provider_turns(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_attempt_idx ON orchestration_v2_projection_provider_turns(run_attempt_id, thread_id);
 CREATE UNIQUE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_thread_ordinal_idx ON orchestration_v2_projection_provider_turns(provider_thread_id, ordinal);
 "#
 

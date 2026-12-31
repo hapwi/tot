@@ -245,7 +245,7 @@ fn context_tiny_rows_keep_the_provider_total_and_raw_data() {
                 categories.push(Category { label: label.into(), tokens: 23_597, estimated: true, details: vec![] });
             }
             categories.push(Category { label: "Messages".into(), tokens: 14, estimated: true, details: vec![] });
-            let report = Report { used: Some(23_611), limit: Some(1_048_576), input: None, cached: None, turns: vec![], categories };
+            let report = Report { used: Some(23_611), limit: Some(1_048_576), input: None, cached: None, turns: vec![], categories, requests: vec![] };
             let raw = serde_json::to_string_pretty(&report).unwrap();
             wa.context_mut().unwrap().report = Some(report);
             let mut rt = runtime(wa, narrow, (width as f32, 820.));
@@ -296,10 +296,25 @@ fn context_report_fits_the_work_pane() {
             ("Unattributed", used - 32100), ("Files", 2200), ("System", 800)]
             .into_iter().map(|(label,tokens)| Category {label: label.into(), tokens, estimated: true,
                 details: vec![crate::work_area_context::ContextPart {label: "Commands".into(), tokens, count: 4}]}).collect();
+        let requests = serde_json::from_str(r#"[
+            {"ordinal":18,"requestedAt":"now","input":348016,"cached":341730,"uncached":6286,"partial":false,"shared":false,
+             "roles":[{"role":"main","label":"Main","input":102000,"cached":100344,"uncached":1656,"partial":false},
+                      {"role":"lead","label":"Lead","input":160000,"cached":157119,"uncached":2881,"partial":false},
+                      {"role":"thread","label":"Thread","input":86016,"cached":84267,"uncached":1749,"partial":false}]},
+            {"ordinal":16,"requestedAt":"before","input":111,"cached":null,"uncached":null,"partial":true,"shared":false,
+             "roles":[{"role":"main","label":"Main","input":111,"cached":null,"uncached":null,"partial":true}]}
+        ]"#).unwrap();
         wa.context_mut().unwrap().report = Some(Report { used: Some(used), limit: Some(262144),
-            input: Some(used - 100), cached: Some((used - 100) * 86 / 100), turns, categories });
+            input: Some(used - 100), cached: Some((used - 100) * 86 / 100), turns, categories, requests });
         let mut rt = runtime(wa, narrow, (width as f32, 820.));
         let els = rt.elements();
+        let ledger = rect(&els, "context-requests");
+        assert!(ledger[0] >= 0. && ledger[0] + ledger[2] <= width as f32);
+        assert!(els.iter().any(|e| e.text.as_deref() == Some("6,286")));
+        press_context(&mut rt, "context-older");
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("—")));
+        press_context(&mut rt, "context-newer");
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("341,730")));
         let cards:Vec<_>=els.iter().filter(|e|e.key.as_deref().is_some_and(|k|k.starts_with("context-tile-")) && !e.exiting).collect();
         assert_eq!(cards.len(), 4);
         assert!(els.iter().all(|e| e.key.as_deref() != Some("context-row-Unattributed")));

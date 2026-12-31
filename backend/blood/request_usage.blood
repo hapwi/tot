@@ -1,0 +1,95 @@
+namespace tot
+
+// Attribute a human turn by persisted launch and return receipts. Reading the
+// latest continuation pointer would charge every correction to the first task.
+// Count a shared run once, under the earliest request in the displayed group.
+fn request_usage(tx: Tx, thread: str, epoch: str) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = first(tx,r#"
+        WITH RECURSIVE
+        recent AS (
+            SELECT d.message_id origin,d.run_id,r.ordinal,r.requested_at,o.environment_id env,o.session_id
+            FROM tot_chat_origin o JOIN tot_chat_delivery d ON d.thread_id=o.thread_id
+            JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=d.run_id
+            WHERE o.thread_id=?1 AND o.epoch=?2 AND NOT EXISTS(
+                SELECT 1 FROM tot_background_deliveries b WHERE b.message_id=d.message_id)
+            ORDER BY d.rowid DESC LIMIT 20
+        ),
+        handoffs AS (
+            SELECT m.ordinal,m.env,h.source_id,h.lead_run,b.thread_id,h.report
+            FROM recent m CROSS JOIN tot_project_handoffs h ON h.origin=m.origin
+            JOIN tot_project_chat b ON b.run_id=h.lead_run AND b.environment_id=m.env
+            JOIN tot_project_grants g ON g.thread_id=b.thread_id AND g.message_id=b.message_id
+                AND g.epoch=?2 AND g.session_id=m.session_id
+        ),
+        workers(ordinal,tid,rid,root) AS (
+            SELECT h.ordinal,d.thread_id,d.run_id,d.run_id FROM handoffs h
+            JOIN tot_delegations d ON d.parent_run=h.lead_run AND d.parent_thread=h.thread_id AND d.environment_id=h.env
+            UNION
+            SELECT h.ordinal,d.thread_id,c.run_id,d.run_id FROM handoffs h
+            CROSS JOIN tot_project_followups f ON f.source_id=h.source_id
+            JOIN tot_delegations d ON d.run_id=f.worker_run AND d.parent_thread=h.thread_id AND d.environment_id=h.env
+            JOIN tot_codex_resumes c ON c.command_id=f.command_id AND c.thread_id=d.thread_id AND c.environment_id=d.environment_id
+            UNION
+            SELECT w.ordinal,w.tid,v.run_id,w.root FROM workers w
+            JOIN tot_review_revisions v ON v.source_run=w.rid
+            JOIN tot_review_tasks t ON t.task_id=v.task_id AND t.worker_run=w.root
+        ),
+        reports(ordinal,rid) AS (
+            SELECT h.ordinal,d.run_id FROM handoffs h
+            JOIN tot_chat_delivery d ON d.message_id=h.report AND d.thread_id=?1
+            JOIN tot_background_deliveries b ON b.message_id=d.message_id AND b.chat_thread=?1 AND b.epoch=?2
+            UNION SELECT ordinal,run_id FROM recent
+            UNION SELECT m.ordinal,d.run_id FROM reports m
+            JOIN tot_background_deliveries b ON b.review_run=m.rid AND b.kind='request-control' AND b.chat_thread=?1 AND b.epoch=?2
+            JOIN tot_chat_delivery d ON d.message_id=b.message_id AND d.thread_id=?1
+        ),
+        related(ordinal,role,tid,rid) AS (
+            SELECT ordinal,'main',?1,rid FROM reports
+            UNION ALL SELECT ordinal,'lead',thread_id,lead_run FROM handoffs
+            UNION ALL SELECT ordinal,'thread',tid,rid FROM workers
+            UNION ALL SELECT w.ordinal,'lead',v.thread_id,v.run_id FROM workers w
+                JOIN tot_review_wakes v ON v.source_run=w.rid AND v.run_id IS NOT NULL
+                JOIN tot_delegations d ON d.run_id=w.root AND d.parent_thread=v.thread_id AND d.parent_run=v.parent_run
+        ),
+        owned AS (
+            SELECT min(ordinal) ordinal,role,tid,rid,min(ordinal)<>max(ordinal) shared FROM related GROUP BY tid,rid,role
+        ),
+        receipts AS (
+            SELECT o.ordinal,o.role,t.rowid thread_number,o.shared,u.payload_json->'turnTokenUsage' usage
+            FROM owned o JOIN orchestration_v2_projection_threads t ON t.thread_id=o.tid
+            LEFT JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=o.tid AND a.run_id=o.rid
+            LEFT JOIN orchestration_v2_projection_provider_turns u ON u.thread_id=o.tid AND u.run_attempt_id=a.attempt_id
+              AND u.node_id=a.root_node_id AND u.provider_thread_id=a.provider_thread_id
+            WHERE coalesce(t.payload_json->>'historyOrigin','native')='native'
+        ),
+        counts AS (
+            SELECT ordinal,role,thread_number,shared,usage->>'usageStatus' status,usage->>'hasSubagents' children,
+                CASE WHEN usage->>'usageScope'='main_agent' AND json_type(usage,'$.inputTokens')='integer'
+                    AND usage->>'inputTokens' BETWEEN 0 AND 9007199254740991 THEN usage->>'inputTokens' END input,
+                CASE WHEN json_type(usage,'$.cachedInputTokens')='integer' THEN usage->>'cachedInputTokens' END cached
+            FROM receipts
+        ),
+        parts AS (
+            SELECT ordinal,role,thread_number,max(shared) shared,sum(input) input,
+                CASE WHEN min(coalesce(cached BETWEEN 0 AND input,0)) THEN sum(cached) END cached,
+                max(coalesce(cached BETWEEN 0 AND input,0)=0 OR status IS NOT 'complete' OR children IS 1) partial
+            FROM counts GROUP BY ordinal,role,thread_number
+        ),
+        labeled AS (
+            SELECT *,CASE role WHEN 'main' THEN 'Main' WHEN 'lead' THEN 'Lead' ELSE 'Thread' END ||
+                CASE WHEN count(*) OVER (PARTITION BY ordinal,role)>1
+                    THEN ' '||row_number() OVER (PARTITION BY ordinal,role ORDER BY thread_number) ELSE '' END label
+            FROM parts
+        ),
+        summary AS (
+            SELECT ordinal,sum(input) input,CASE WHEN count(*)=count(cached) THEN sum(cached) END cached,
+                max(partial) partial,max(shared) shared,json_group_array(json_object('role',role,'label',label,'input',input,'cached',cached,
+                    'uncached',input-cached,'partial',json(iif(partial,'true','false'))) ORDER BY CASE role WHEN 'main' THEN 1 WHEN 'lead' THEN 2 ELSE 3 END,thread_number) roles
+            FROM labeled GROUP BY ordinal
+        )
+        SELECT json_group_array(json_object('ordinal',s.ordinal,'shared',json(iif(s.shared,'true','false')),'requestedAt',m.requested_at,
+            'input',s.input,'cached',s.cached,'uncached',s.input-s.cached,'partial',json(iif(s.partial,'true','false')),
+            'roles',json(s.roles)) ORDER BY s.ordinal DESC)
+        FROM summary s JOIN recent m USING(ordinal)"#,[thread.clone(),epoch.clone()],"[]")?
+    std.json.decode<std.json.Value>(rows)?
+}

@@ -820,7 +820,8 @@ priv struct ContextSnapshot {
     cached: Option<i64>,
     categories: std.json.Value,
     turns: std.json.Value,
-    native: Option<NativeCandidate>
+    native: Option<NativeCandidate>,
+    requests: std.json.Value = .Null
 }
 
 priv fn json_opt_i64(v: Option<i64>) -> std.json.Value {
@@ -839,6 +840,7 @@ priv fn snapshot_response(snap: ContextSnapshot, meter_only: bool) -> http.Respo
         obj.push("cached", json_opt_i64(snap.cached))
         obj.push("categories", snap.categories)
         obj.push("turns", snap.turns)
+        if !snap.requests.is_null() { obj.push("requests",snap.requests) }
     }
     http.Response.json(200, std.json.ObjectBuilder.finish(move obj))
 }
@@ -1211,6 +1213,7 @@ fn context_usage_http(db: u64, execution: u64, req: http.Request, endpoint: str,
                 let epoch = attr(record, "epoch")
                 if thread == "" { return .Denied(denied(404, "Start a chat to see context.")) }
                 let snap = build_context_snapshot(tx, thread, meter_only)?
+                if !meter_only { snap.requests = request_usage(tx,thread,epoch)? }
                 return .Main(current_id, thread, epoch, snap)
             }
             let thread = query_arg(req, "threadId", "")

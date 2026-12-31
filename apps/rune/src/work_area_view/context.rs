@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     hugeicons,
-    work_area_context::{Category, ContextTab, Metric, Report},
+    work_area_context::{Category, ContextTab, InputUsage, Metric, Report, RequestUsage},
 };
 
 fn count(n: u64) -> String {
@@ -333,6 +333,68 @@ fn breakdown<S: 'static>(
     section
 }
 
+fn usage_row(label: &str, usage: Option<&InputUsage>, c: &ThemeColors) -> El {
+    let color = if usage.is_some() { c.text } else { c.secondary };
+    let mut line = row().w_full().items_center().gap(4.)
+        .child(txt(label, META, color).w(0.).grow(1.).truncate().help(label.to_owned()));
+    for (heading, value) in [
+        ("Input", usage.and_then(|u| u.input)),
+        ("Cached", usage.and_then(|u| u.cached)),
+        ("Uncached", usage.and_then(|u| u.uncached)),
+    ] {
+        let number = match usage {
+            None => heading.to_owned(),
+            Some(_) => value.map(exact).unwrap_or_else(|| "—".into()),
+        };
+        line = line.child(row().w(0.).grow(1.).justify_end()
+            .child(txt(number.clone(), META, color).min_w(0.).shrink().truncate().help(number)));
+    }
+    line
+}
+
+fn request_usage<S: 'static>(
+    tab: &ContextTab, rows: &[RequestUsage], c: &ThemeColors, get: fn(&mut S) -> &mut WorkAreaState,
+) -> Option<El> {
+    let index = rows.iter().position(|r| Some(r.ordinal) == tab.request).unwrap_or(0);
+    let current = rows.get(index)?;
+    let mut heading = row().w_full().items_center().gap(4.)
+        .child(txt(format!("Request input · Turn {}", current.ordinal), LABEL, c.text)
+            .min_w(0.).grow(1.).truncate().help(current.requested_at.clone()));
+    if rows.len() > 1 {
+        for (key, label, glyph, other) in [
+            ("context-older", "Older request", &icons::CHEVRON_LEFT, rows.get(index + 1)),
+            ("context-newer", "Newer request", &icons::CHEVRON_RIGHT, rows[..index].last()),
+        ] {
+            let Some(other) = other else {
+                heading = heading.child(row().w(24.).justify_center().child(icon(glyph, 13.).color(c.muted)));
+                continue;
+            };
+            let target = (other.ordinal != rows[0].ordinal).then_some(other.ordinal);
+            heading = heading.child(viewer_action(key, label, glyph, false, c, move |s: &mut S, _| {
+                if let Some(t) = get(s).context_mut() {
+                    t.request = target;
+                }
+            }));
+        }
+    }
+    let mut section = col().key("context-requests").w_full().gap(5.)
+        .child(heading)
+        .child(usage_row("Source", None, c));
+    for role in &current.roles {
+        section = section.child(usage_row(&role.label, Some(&role.tokens), c));
+    }
+    if current.roles.len() > 1 {
+        section = section.child(usage_row("Total", Some(&current.tokens), c));
+    }
+    if current.tokens.partial {
+        section = section.child(txt("Partial usage. Some provider counts are unavailable.", META, c.muted).wrap());
+    }
+    if current.shared {
+        section = section.child(txt("Shared work is counted once, on the earliest request.", META, c.muted).wrap());
+    }
+    Some(section)
+}
+
 pub(super) fn view<S: 'static>(
     tab: &ContextTab,
     c: &ThemeColors,
@@ -467,8 +529,9 @@ pub(super) fn view<S: 'static>(
             .wrap(),
         );
     }
+    let requests = request_usage(tab, &data.requests, c, get);
     if data.used.is_none() {
-        return body.child(
+        return body.children(requests).child(
             txt(
                 "This provider hasn’t reported context usage for this conversation.",
                 BODY,
@@ -481,7 +544,7 @@ pub(super) fn view<S: 'static>(
         body = body.child(provider_usage(data, used, c));
     }
 
-    body = body.children(compact_usage);
+    body = body.children(compact_usage).children(requests);
     if used == 0 {
         return if data.turns.is_empty() { body } else { body.child(chart(data, tab.metric, c, small, get)) };
     }

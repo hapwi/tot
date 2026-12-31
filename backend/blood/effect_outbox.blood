@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS tot_project_handoffs (
     report TEXT REFERENCES tot_chat_delivery(message_id)
 );
 CREATE INDEX IF NOT EXISTS tot_project_returns ON tot_project_handoffs(origin) WHERE report IS NULL;
+CREATE INDEX IF NOT EXISTS tot_project_request_runs ON tot_project_handoffs(origin,lead_run);
 CREATE INDEX IF NOT EXISTS tot_project_lead_run ON tot_project_handoffs(lead_run);
 CREATE INDEX IF NOT EXISTS tot_project_sent ON tot_project_handoffs(input_id);
 CREATE INDEX IF NOT EXISTS tot_project_received ON tot_project_handoffs(report) WHERE report IS NOT NULL;
