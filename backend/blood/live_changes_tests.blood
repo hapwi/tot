@@ -112,6 +112,74 @@ test "live host routes committed worker changes to their topics and recovers fro
     }
 }
 
+// The title the sidebar serves for one worker, read as a request would.
+priv fn sidebar_title(tx: Tx, changes: std.sync.Shared<std.sync.Mutex<HostChanges>>) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let _ = setting(tx,"ui-theme","")?
+    let row = sidebar_snapshot(tx,tx,"env",changes)?
+    scalar(tx,"SELECT ?->>'$.projectBots[0].workers[0].title'",row.inventory,"")?
+}
+
+test "sidebar rebuilds after a whole table update beside an ignored write" {
+    let changes=std.sync.Shared.new_mutex(HostChanges { recent: [] })
+    defer std.sync.Shared.release_mutex(move changes)
+    provide { std.sys.Host, SQLite.Blood, SQLite.Live(changes), std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live-scan", |dir: str| -> () {
+            let file="$dir/tot.db"
+            let other=SQLite.open(file)
+            assert other!=0
+            defer { let _=SQLite.close(other) }
+            init_execution(other)?
+            initialize(other)?
+            let external=Tx { db: other }
+            save_setting(external,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","title":"P","workspaceRoot":"/p"}]}"#)?
+            run_sql(external,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','P','/p','[]','now','now')",[])?
+            run_sql(external,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+                runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+                VALUES('w','p','start','codex','approval-required','default','now','now',
+                json_object('lineage',json_object('parentThreadId',?,'relationshipToParent','project-thread')),'codex')"#,[bot_id(external,"env","p")?])?
+            run_sql(external,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
+                status,requested_at,payload_json) VALUES('r','w',1,'codex','codex','running','now','{}')"#,[])?
+            let reader=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            let worker=bsqlite.connect(file,bsqlite.ABI_WRITER,true,true).1
+            assert reader!=0 && worker!=0
+            defer { let _=SQLite.close(worker); let _=SQLite.close(reader) }
+            assert bsqlite.watch_changes(reader).is_some() && bsqlite.watch_changes(worker).is_some()
+            let tx=Tx { db: reader }
+            let writer=Tx { db: worker }
+            assert sidebar_title(tx,changes)?=="start"
+            // Bound, literal and scripted updates take different routes.
+            for (title,route) in [("bound",0u8),("literal",1u8),("script",2u8)] {
+                run_sql(writer,"BEGIN",[])?
+                save_setting(writer,"ui-theme",title)?
+                match route {
+                    0 => run_sql(writer,"UPDATE orchestration_v2_projection_threads SET title=?",[title.clone()])?,
+                    1 => run_sql(writer,"UPDATE orchestration_v2_projection_threads SET title='$title'",[])?,
+                    _ => check_db(SQLite.exec(writer.db,"UPDATE orchestration_v2_projection_threads SET title='$title'"))?,
+                }
+                run_sql(writer,"COMMIT",[])?
+                assert sidebar_title(tx,changes)?==title
+            }
+            // A rolled back update keeps the cached version and title.
+            let quiet=sidebar_seen(tx)?
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"ui-theme","kept")?
+            run_sql(writer,"SAVEPOINT edit",[])?
+            run_sql(writer,"UPDATE orchestration_v2_projection_threads SET title='lost'",[])?
+            run_sql(writer,"ROLLBACK TO edit",[])?
+            run_sql(writer,"RELEASE edit",[])?
+            run_sql(writer,"COMMIT",[])?
+            assert sidebar_seen(tx)?==quiet && sidebar_title(tx,changes)?=="script"
+            // An untracked writer still leaves a gap.
+            run_sql(external,"BEGIN",[])?
+            save_setting(external,"ui-theme","external")?
+            run_sql(external,"UPDATE orchestration_v2_projection_threads SET title='external'",[])?
+            run_sql(external,"COMMIT",[])?
+            assert sidebar_title(tx,changes)?=="external"
+        })?
+    }
+}
+
 test "live changes observe other connections only after the shared database commits" {
     provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-live", |dir: str| -> () {
