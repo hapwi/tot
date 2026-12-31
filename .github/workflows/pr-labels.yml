@@ -1,0 +1,119 @@
+name: PR labels
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+    paths: [.github/VOUCHED.td, .github/workflows/pr-labels.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-labels-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Use only GitHub metadata and the default branch trust list. Never check out
+# or execute a PR head in this write-capable workflow.
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      pulls: ${{ steps.list.outputs.result }}
+    steps:
+      - id: list
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const pulls = context.payload.pull_request
+              ? [context.payload.pull_request]
+              : await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 })
+            return pulls.map(pr => ({ number: pr.number, author: pr.user.login }))
+
+  label:
+    needs: targets
+    if: needs.targets.outputs.pulls != '[]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        pr: ${{ fromJSON(needs.targets.outputs.pulls) }}
+    steps:
+      - id: vouch
+        uses: mitchellh/vouch/action/check-user@d66fa29a64600490892131ad87597c30c91fcac4 # v1.5.0
+        with:
+          user: ${{ matrix.pr.author }}
+          allow-fail: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refresh size and author labels
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PR_NUMBER: ${{ matrix.pr.number }}
+          VOUCH_STATUS: ${{ steps.vouch.outputs.status }}
+        with:
+          script: |
+            const repo = context.repo
+            const number = Number(process.env.PR_NUMBER)
+            const pull = { ...repo, pull_number: number }
+            const issue = { ...repo, issue_number: number }
+            const { data: pr } = await github.rest.pulls.get(pull)
+            if (pr.state !== 'open') return
+
+            const sizes = [
+              [10, 'size:XS', '0e8a16'], [30, 'size:S', '5ebd47'],
+              [100, 'size:M', 'fbca04'], [500, 'size:L', 'f9a03f'],
+              [1000, 'size:XL', 'd93f0b'], [Infinity, 'size:XXL', 'b60205'],
+            ]
+            const colors = new Map([
+              ...sizes.map(([, name, color]) => [name, color]),
+              ['vouch:trusted', '1f883d'], ['vouch:unvouched', 'fbca04'], ['vouch:denounced', 'd1242f'],
+            ])
+            const files = await github.paginate(github.rest.pulls.listFiles, { ...pull, per_page: 100 })
+            const tests = /(^|\/)(__tests__|tests?|testkit)\/|(^|[/.])(tests?|spec|story|browser|integration)\.|_test\./
+            const nonTest = files.reduce((sum, f) => sum + (tests.test(f.filename) ? 0 : f.additions + f.deletions), 0)
+            // Use the full diff for test-only changes or a capped file list.
+            const lines = files.length === pr.changed_files && nonTest ? nonTest : pr.additions + pr.deletions
+            const size = sizes.find(([limit]) => lines < limit)[1]
+
+            // Vouch also recognizes bots and collaborators. Only the owner
+            // gets automatic trust here, regardless of repository permissions.
+            const status = process.env.VOUCH_STATUS
+            const trust = status === 'denounced' ? 'vouch:denounced'
+              : pr.user.id === context.payload.repository.owner.id || status === 'vouched'
+                ? 'vouch:trusted' : 'vouch:unvouched'
+            const wanted = [size, trust]
+            const current = pr.labels.map(label => label.name)
+            const missing = wanted.filter(name => !current.includes(name))
+            for (const name of missing) {
+              try {
+                await github.rest.issues.getLabel({ ...repo, name })
+              } catch (error) {
+                if (error.status !== 404) throw error
+                try {
+                  await github.rest.issues.createLabel({ ...repo, name, color: colors.get(name) })
+                } catch (createError) {
+                  if (createError.status !== 422) throw createError
+                  await github.rest.issues.getLabel({ ...repo, name })
+                }
+              }
+            }
+            const { data: latest } = await github.rest.pulls.get(pull)
+            if (latest.state !== 'open' || latest.head.sha !== pr.head.sha || latest.base.sha !== pr.base.sha) return
+            if (missing.length) await github.rest.issues.addLabels({ ...issue, labels: missing })
+            for (const name of current) {
+              if (!colors.has(name) || wanted.includes(name)) continue
+              try {
+                await github.rest.issues.removeLabel({ ...issue, name })
+              } catch (error) {
+                if (error.status !== 404) throw error
+              }
+            }
