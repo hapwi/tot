@@ -69,7 +69,8 @@ fn tool_summaries(tx: Tx, thread: str, raw: str) -> str needs { SQLite } fails {
 fn command_detail(tx: Tx, thread: str, item: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let row = first(tx,r#"SELECT json_object('input',i.payload_json->>'input','status',i.status,
         'output',coalesce(o.output,i.payload_json->>'output'),
-        'omitted',coalesce(o.omitted,i.payload_json->>'outputOmitted',0))
+        'omitted',coalesce(o.omitted,i.payload_json->>'outputOmitted',0),
+        'expired',i.payload_json->>'outputExpired')
         FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_codex_output o ON o.item_id=i.turn_item_id
           AND o.thread_id=i.thread_id AND o.run_id=i.run_id
         WHERE i.thread_id=?1 AND i.turn_item_id=?2 AND i.type='command_execution'"#,[thread.clone(),item.clone()],"")?
@@ -77,6 +78,9 @@ fn command_detail(tx: Tx, thread: str, item: str) -> str needs { SQLite } fails 
     let record = std.json.decode<std.json.Value>(row)?
     let input = attr(record,"input")
     let output = attr(record,"output")
+    if (record.get("expired") ?? .Null).as_i64()==.Some(1) {
+        return r#"{"detail":{"label":"Output","state":"expired"}}"#
+    }
     let secrets = activity_filter()?
     if input == "" || input.len()>65536 || regex.is_match(secrets,input) {
         return r#"{"detail":{"label":"Output","state":"hidden"}}"#

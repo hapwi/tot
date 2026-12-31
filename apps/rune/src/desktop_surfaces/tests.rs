@@ -3702,6 +3702,9 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
                     return (409, r#"{"error":"Retry this change."}"#.into());
                 }
                 let patch: Value = serde_json::from_str(body).unwrap();
+                if patch == serde_json::json!({"cleanOldToolCallsNow":true}) {
+                    return (200, r#"{"ok":true,"queued":true}"#.into());
+                }
                 preferences_backend.lock().unwrap().as_object_mut().unwrap()
                     .extend(patch.as_object().unwrap().clone());
                 (200, "{}".into())
@@ -3767,11 +3770,15 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
     for (key, wire, expected) in [
         ("settings-progress-updates", "progressUpdates", false),
         ("settings-prompt-suggestions", "promptSuggestions", false),
+        ("settings-old-tool-cleanup", "deleteOldToolCalls", true),
     ] {
         personal_dialog_click(&mut rt, key);
         personal_dialog_settle(&mut rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
         assert_eq!(preferences.lock().unwrap()[wire], expected);
     }
+    personal_dialog_click(&mut rt, "settings-run-tool-cleanup");
+    personal_dialog_settle(&mut rt, |s| s.prefs_queue.is_empty() && !s.settings_load.is_pending());
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Cleanup queued on the host."));
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
     server.join().unwrap();
 }

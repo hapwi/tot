@@ -98,6 +98,12 @@ fn save_preferences(host: Tx, req: http.Request) -> http.Response needs { SQLite
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
     let root = doc.root()
     if !root.is_object() { return denied(400,"Expected a preferences object.") }
+    if root.get("cleanOldToolCallsNow") is .Some(action) {
+        if action.to_value().as_bool()!=.Some(true) || root.len()!=1 { return denied(400,"Request cleanup separately.") }
+        if !retention_enabled(host)? { return denied(409,"Enable cleanup of old tool output first.") }
+        request_history_cleanup(host)?
+        return json_text_response(200,r#"{"ok":true,"queued":true}"#)
+    }
     if root.get("favoriteModels") is .Some(list) && !valid_favorites(list) {
         return denied(400,"Choose up to 100 model favorites.")
     }
@@ -106,11 +112,11 @@ fn save_preferences(host: Tx, req: http.Request) -> http.Response needs { SQLite
     let look = appearance_settings(host,stored,patch)?
     if look == "" { return denied(400,"Choose a Tot appearance and theme.") }
     let prefs = first(host,r#"WITH edits AS (SELECT json_group_object(key,json(?2->key)) changes FROM json_each(?2)
-        WHERE key IN ('theme','nickname','customInstructions','detailedReplies','progressUpdates','promptSuggestions','hapstack','motion','favoriteModels')),
+        WHERE key IN ('theme','nickname','customInstructions','detailedReplies','progressUpdates','promptSuggestions','deleteOldToolCalls','hapstack','motion','favoriteModels')),
       merged AS (SELECT json_patch(json_patch(json_insert(json_remove(?1,'$.palette'),
         '$.theme','system','$.nickname','Tot','$.customInstructions','','$.detailedReplies',json('false'),
         '$.progressUpdates',json('true'),'$.promptSuggestions',json('true'),'$.hapstack',json('true'),
-        '$.motion',json('true'),'$.favoriteModels',json('[]')),changes),?3) data FROM edits)
+        '$.deleteOldToolCalls',json('false'),'$.motion',json('true'),'$.favoriteModels',json('[]')),changes),?3) data FROM edits)
       SELECT json_set(data,'$.favoriteModels',json((SELECT json_group_array(json_object('providerId',provider,'modelId',model))
         FROM (SELECT value->>'providerId' provider,value->>'modelId' model FROM json_each(data,'$.favoriteModels')
           GROUP BY provider,model ORDER BY min(key)))))
@@ -118,7 +124,8 @@ fn save_preferences(host: Tx, req: http.Request) -> http.Response needs { SQLite
         AND json_type(data,'$.customInstructions')='text' AND json_type(data,'$.favoriteModels')='array'
         AND json_type(data,'$.hapstack') IN ('true','false') AND json_type(data,'$.motion') IN ('true','false')
         AND json_type(data,'$.detailedReplies') IN ('true','false') AND json_type(data,'$.progressUpdates') IN ('true','false')
-        AND json_type(data,'$.promptSuggestions') IN ('true','false')"#,[stored.clone(),patch.clone(),look],"")?
+        AND json_type(data,'$.promptSuggestions') IN ('true','false')
+        AND json_type(data,'$.deleteOldToolCalls') IN ('true','false')"#,[stored.clone(),patch.clone(),look],"")?
     if prefs == "" { return denied(400,"Invalid preference value.") }
     let parsed = std.json.decode<std.json.Value>(prefs)?
     if !valid_nickname(attr(parsed,"nickname")) { return denied(400,"Choose a name of up to 32 characters.") }
@@ -141,6 +148,9 @@ fn save_preferences(host: Tx, req: http.Request) -> http.Response needs { SQLite
         save_setting(host,"instruction-history",history)?
     }
     save_setting(host,"preferences",prefs)?
+    if root.get("deleteOldToolCalls") is .Some(enabled) && enabled.to_value().as_bool()==.Some(false) {
+        run_sql(host,"UPDATE tot_retention_state SET requested=0 WHERE id=1 AND requested=1",[])?
+    }
     http.Response.json(200,std.json.decode<std.json.Value>(reply)?)
 }
 

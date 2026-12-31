@@ -1,0 +1,280 @@
+namespace tot
+
+priv const HISTORY_AT: str = "2026-01-01T00:00:00.000Z"
+
+priv fn retention_thread(tx: Tx, id: str, extra: str="{}")
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let record = first(tx,r#"SELECT json_patch(json_object('id',?1,'projectId','p','title','Test',
+        'providerInstanceId','codex','runtimeMode','approval-required','interactionMode','default',
+        'createdAt',?2,'updatedAt',?2),?3)"#,[id.clone(),HISTORY_AT,extra.clone()],"")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",id,"")?)?
+    let _ = emit_thread(tx,cmd,"thread.created",record,"codex","codex",HISTORY_AT)?
+    let run = first(tx,r#"SELECT json_object('id','run-'||?1,'threadId',?1,'ordinal',1,
+        'providerInstanceId','codex','providerThreadId','pt','status','completed',
+        'requestedAt',?2,'completedAt',?2)"#,[id.clone(),HISTORY_AT],"")?
+    let _ = emit_thread(tx,cmd,"run.created",run,"codex","codex",HISTORY_AT)?
+}
+
+priv fn retention_item(tx: Tx, thread: str, id: str, extra: str="{}", at: str=HISTORY_AT)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",thread,"")?)?
+    let item = first(tx,r#"SELECT json_patch(json_object('id',?1,'threadId',?2,'runId','run-'||?2,
+        'providerThreadId','pt','ordinal',coalesce(max(ordinal),0)+1,'status','completed',
+        'type','command_execution','input','git status','output',hex(zeroblob(8192)),'exitCode',0,
+        'updatedAt',?3),?4) FROM orchestration_v2_projection_turn_items WHERE thread_id=?2"#,
+        [id.clone(),thread.clone(),at.clone(),extra.clone()],"")?
+    let _ = emit_thread(tx,cmd,"turn-item.updated",item,"codex","codex",at)?
+}
+
+priv fn retained_step(tx: Tx, id: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?",id,"")?
+}
+
+priv fn drain_history(tx: Tx, now: i64) needs { SQLite, std.sys.Clock } fails { DbError } {
+    request_history_cleanup(tx)?
+    for _ in 0..100 {
+        if !history_retention_tick(tx.db,now)? { return }
+    }
+    assert false
+}
+
+test "history cleanup is opt-in, uses occupied pages and survives projection replay" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let now = (parse_iso(HISTORY_AT) ?? 0)+30*RETENTION_DAY
+        retention_thread(tx,"t")?
+        retention_item(tx,"t","step")?
+        retention_item(tx,"t","answer",r#"{"type":"assistant_message","text":"answer","output":null}"#)?
+        let answer = retained_step(tx,"answer")?
+        let size = history_used_bytes(tx)?
+        assert size>0 && size<1073741824
+        assert !history_retention_tick(db,now)?
+        assert model_preferences(tx)?.contains("\"deleteOldToolCalls\":false")
+        save_setting(tx,"preferences",r#"{"deleteOldToolCalls":true}"#)?
+        assert model_preferences(tx)?.contains("\"deleteOldToolCalls\":true")
+        assert !history_retention_tick(db,now)?
+        assert first(tx,"SELECT 1 FROM tot_retention_state",[],"")?==""
+        let before = history_used_bytes(tx)?
+        drain_history(tx,now)?
+        let trimmed = retained_step(tx,"step")?
+        assert trimmed.contains("outputExpired") && trimmed.contains("git status") && trimmed.len()<512
+        assert history_used_bytes(tx)?<before
+        assert command_detail(tx,"t","step")?.contains("\"state\":\"expired\"")
+        assert first(tx,"SELECT count(*) FROM orchestration_events",[],"")?=="4"
+        replay_thread(db,"t")?
+        assert retained_step(tx,"step")?==trimmed && retained_step(tx,"answer")?==answer
+        assert !history_retention_tick(db,now)?
+    }
+}
+
+test "idle clock follows the whole thread and protects failures, cards, forks and live work" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let start = parse_iso(HISTORY_AT) ?? 0
+        save_setting(tx,"preferences",r#"{"deleteOldToolCalls":true}"#)?
+        retention_thread(tx,"lead",r#"{"lineage":{"relationshipToParent":"project-thread"}}"#)?
+        retention_thread(tx,"worker",r#"{"lineage":{"relationshipToParent":"subagent"}}"#)?
+        retention_thread(tx,"fork",r#"{"forkedFrom":{"type":"run","threadId":"source"}}"#)?
+        retention_thread(tx,"side",r#"{"lineage":{"sideChat":true}}"#)?
+        retention_thread(tx,"source")?
+        retention_thread(tx,"active")?
+        retention_thread(tx,"external",r#"{"historyOrigin":"external"}"#)?
+        for id in ["lead","worker","fork","side","source","active","external"] { retention_item(tx,id,id)? }
+        retention_item(tx,"worker","reason",r#"{"type":"reasoning","output":null,"text":"abandoned working notes and a very long intermediate explanation"}"#)?
+        retention_item(tx,"worker","error",r#"{"status":"failed"}"#)?
+        retention_item(tx,"worker","exit",r#"{"exitCode":1}"#)?
+        retention_item(tx,"worker","file",r#"{"type":"file_change"}"#)?
+        retention_item(tx,"worker","card",r#"{"type":"dynamic_tool","toolName":"tot_html_render"}"#)?
+        retention_item(tx,"worker","tool",r#"{"type":"dynamic_tool","toolName":"read_file"}"#)?
+        retention_item(tx,"worker","shown",r#"{"type":"dynamic_tool","toolName":"tot_usage","input":{"show":true}}"#)?
+        retention_item(tx,"worker","app",r#"{"type":"dynamic_tool","toolName":"read_file","output":{"t3McpApp":{"title":"Important inline result"}}}"#)?
+        enqueue_effect(tx,"activity","cmd","active",r#"{"type":"checkpoint.capture"}"#,HISTORY_AT,HISTORY_AT)?
+        drain_history(tx,start+2*RETENTION_DAY-1)?
+        assert !retained_step(tx,"worker")?.contains("outputExpired")
+        drain_history(tx,start+2*RETENTION_DAY)?
+        for id in ["worker","tool","reason"] { assert retained_step(tx,id)?.contains("outputExpired") }
+        for id in ["lead","error","exit","file","card","shown","app"] { assert !retained_step(tx,id)?.contains("outputExpired") }
+        retention_item(tx,"lead","fresh",r#"{"type":"user_message","text":"Hello"}"#,iso_ms(start+29*RETENTION_DAY))?
+        drain_history(tx,start+30*RETENTION_DAY)?
+        for id in ["lead","active","fork","source","side","external"] { assert !retained_step(tx,id)?.contains("outputExpired") }
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded' WHERE effect_id='activity'",[])?
+        drain_history(tx,start+59*RETENTION_DAY)?
+        for id in ["lead","active"] { assert retained_step(tx,id)?.contains("outputExpired") }
+    }
+}
+
+test "only large earlier outputs of the compacted provider expire after two days" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let start = parse_iso(HISTORY_AT) ?? 0
+        save_setting(tx,"preferences",r#"{"deleteOldToolCalls":true}"#)?
+        retention_thread(tx,"main")?
+        retention_item(tx,"main","before")?
+        retention_item(tx,"main","small",r#"{"output":"short"}"#)?
+        retention_item(tx,"main","other",r#"{"providerThreadId":"elsewhere"}"#)?
+        retention_item(tx,"main","late","{}",iso_ms(start+2*RETENTION_DAY))?
+        retention_item(tx,"main","boundary",r#"{"type":"compaction","output":null}"#,iso_ms(start+RETENTION_DAY))?
+        retention_item(tx,"main","after","{}",iso_ms(start+2*RETENTION_DAY))?
+        drain_history(tx,start+3*RETENTION_DAY-1)?
+        assert !retained_step(tx,"before")?.contains("outputExpired")
+        drain_history(tx,start+3*RETENTION_DAY)?
+        assert retained_step(tx,"before")?.contains("outputExpired")
+        for id in ["small","other","late","boundary","after"] { assert !retained_step(tx,id)?.contains("outputExpired") }
+    }
+}
+
+test "retention resumes after restart, rechecks concurrent activity and respects opt-out" {
+    provide { std.sys.Host, SQLite.Blood } {
+        std.r#test.with_temp_dir("tot-retention",|dir: str| -> () {
+            let path = "$dir/history.db"
+            let now = (parse_iso(HISTORY_AT) ?? 0)+32*RETENTION_DAY
+            let action = r#"{"cleanOldToolCallsNow":true}"#
+            {
+                let db = SQLite.open(path)
+                defer { let _ = SQLite.close(db) }
+                init_execution(db)?
+                initialize(db)?
+                let tx = Tx { db }
+                retention_thread(tx,"t")?
+                retention_item(tx,"t","cmd")?
+                assert save_preferences(tx,updates_test_post("/api/preferences",46,action,"")?)?.status==409
+                assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"deleteOldToolCalls":"true"}"#,"")?)?.status==400
+                assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"deleteOldToolCalls":true}"#,"")?)?.status==200
+                assert save_preferences(tx,updates_test_post("/api/preferences",46,action,"")?)?.status==200
+                assert history_retention_tick(db,now)?
+            }
+            let db = SQLite.open(path)
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let other = SQLite.open(path)
+            defer { let _ = SQLite.close(other) }
+            assert first(tx,"SELECT through_sequence FROM tot_retention_state",[],"")?=="3"
+            let .Some(batch) = transaction(db,false,|mut t:Tx| { next_retention_batch(t,now)? })? else { fail DbError { code: 20 } }
+            assert batch.edits.len()==1 && batch.edits[0].replacement!=""
+            run_sql(Tx { db: other },"UPDATE orchestration_v2_projection_threads SET updated_at=? WHERE thread_id='t'",[iso_ms(now)])?
+            assert transaction(db,true,|mut t:Tx| { commit_retention(t,batch,now)? })?
+            assert !retained_step(tx,"cmd")?.contains("outputExpired")
+            assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"deleteOldToolCalls":false}"#,"")?)?.status==200
+            assert !history_retention_tick(db,now+32*RETENTION_DAY)?
+            assert first(tx,"SELECT requested FROM tot_retention_state",[],"")?=="0"
+            assert !retained_step(tx,"cmd")?.contains("outputExpired")
+        })?
+    }
+}
+
+test "a completed Codex compaction records one boundary without entering command activity" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        initialize(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,
+            '$.id',run_id,'$.threadId',thread_id,'$.providerThreadId',provider_thread_id)"#,[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_turn_item_positions VALUES('tot-chat:s','message',1)",[])?
+        let plan = CodexStart { thread:"tot-chat:s",run:"run",message:"msg",instance:"codex",binding:"binding",
+            model:"offline",native:"native",cwd:"/chat",effort:"",mode:"approval-required",interaction:"default",text:"request" }
+        let started = CodexStarted { native_thread:"native",native_turn:"native-turn" }
+        let compact = std.json.decode<std.json.Value>(r#"{"type":"contextCompaction","id":"compact"}"#)?
+        for _ in 0..2 { codex_tool_item(tx,plan,started,compact,"item/completed")? }
+        assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_turn_items
+            WHERE type='compaction' AND status='completed' AND provider_thread_id='binding' AND ordinal=2"#,[],"")?=="1"
+        assert first(tx,"SELECT count(*) FROM tot_codex_output",[],"")?=="0"
+        assert first(tx,"SELECT count(*) FROM orchestration_events WHERE event_type='turn-item.updated'",[],"")?=="1"
+    }
+}
+
+test "cleanup bounds discovery and writes, then visits only new history" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        initialize(db)?
+        let tx = Tx { db }
+        let now = (parse_iso(HISTORY_AT) ?? 0)+40*RETENTION_DAY
+        save_setting(tx,"preferences",r#"{"deleteOldToolCalls":true}"#)?
+        retention_thread(tx,"bulk")?
+        for i in 0..35 { retention_item(tx,"bulk","step-$i")? }
+        // A page of unrelated events also has a hard end.
+        transaction(db,true,|mut t: Tx| -> () {
+            for i in 1..=300 {
+                run_sql(t,r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,event_type,
+                    occurred_at,actor_kind,payload_json,metadata_json,application_event_version)
+                    VALUES('p-'||?1,'project','p',?1,'project.updated',?2,'server','{}','{}',2)"#,["$i",HISTORY_AT])?
+            }
+        })?
+        request_history_cleanup(tx)?
+        let before = history_used_bytes(tx)?
+        let cursor = 0i64
+        let removed = 0i64
+        for _ in 0..100 {
+            let more = history_retention_tick(db,now)?
+            let next = std.num.parse_i64(first(tx,"SELECT through_sequence FROM tot_retention_state",[],"")?) ?? -1
+            let count = std.num.parse_i64(first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_turn_items
+                WHERE payload_json->>'outputExpired'=1"#,[],"")?) ?? -1
+            assert next>=cursor && next-cursor<=128
+            assert count>=removed && count-removed<=8
+            cursor=next
+            removed=count
+            if !more { break }
+        }
+        assert cursor==337 && removed==35
+        let freed = before-history_used_bytes(tx)?
+        assert freed>800000
+        assert first(tx,"SELECT count(*) FROM tot_retention_pending",[],"")?=="0"
+        retention_item(tx,"bulk","one-new-step")?
+        request_history_cleanup(tx)?
+        assert history_retention_tick(db,now)?
+        assert first(tx,"SELECT through_sequence FROM tot_retention_state",[],"")?=="338"
+        assert first(tx,"SELECT count(*) FROM tot_retention_pending",[],"")?=="1"
+        drain_history(tx,now)?
+        assert retained_step(tx,"one-new-step")?.contains("outputExpired")
+    }
+}
+
+test "repeated tool snapshots expire safely and a failed projection edit rolls back its event" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        initialize(db)?
+        let tx = Tx { db }
+        let now = (parse_iso(HISTORY_AT) ?? 0)+31*RETENTION_DAY
+        save_setting(tx,"preferences",r#"{"deleteOldToolCalls":true}"#)?
+        retention_thread(tx,"prior")?
+        retention_item(tx,"prior","ok",r#"{"status":"running","ordinal":1}"#)?
+        retention_item(tx,"prior","ok",r#"{"ordinal":1}"#)?
+        retention_item(tx,"prior","err",r#"{"status":"running","ordinal":2}"#)?
+        retention_item(tx,"prior","err",r#"{"status":"failed","ordinal":2}"#)?
+        retention_item(tx,"prior","live",r#"{"status":"running","ordinal":3}"#)?
+        request_history_cleanup(tx)?
+        while first(tx,"SELECT through_sequence FROM tot_retention_state",[],"0")?!="7" {
+            assert history_retention_tick(db,now)?
+        }
+        run_sql(tx,r#"CREATE TRIGGER refuse_edit BEFORE UPDATE ON orchestration_v2_projection_turn_items
+            BEGIN SELECT RAISE(ABORT,'test'); END"#,[])?
+        let failed = try { drain_history(tx,now)?; false } catch { DbError { .. } => true }
+        assert failed
+        assert first(tx,"SELECT payload_json FROM orchestration_events WHERE sequence=4",[],"")?==retained_step(tx,"ok")?
+        assert !retained_step(tx,"ok")?.contains("outputExpired")
+        run_sql(tx,"DROP TRIGGER refuse_edit",[])?
+        drain_history(tx,now)?
+        assert first(tx,"SELECT group_concat(sequence) FROM orchestration_events WHERE payload_json->>'outputExpired'=1",[],"")?=="3,4"
+        replay_thread(db,"prior")?
+        assert retained_step(tx,"ok")?.contains("outputExpired")
+        for id in ["err","live"] { assert !retained_step(tx,id)?.contains("outputExpired") }
+    }
+}

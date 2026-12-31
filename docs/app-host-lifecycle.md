@@ -12,6 +12,26 @@ start. A previous installation opens [the upgrade flow](../scripts/UPGRADE.md).
 The desktop can read old service records to identify the data to copy. It
 has no command to start the retired host or its execution server.
 
+## History cleanup
+
+In **Settings → General → Storage**, turn on **Clean up old tool output**
+to let the host permanently remove older tool output and reasoning. This
+setting starts off. It applies to everyone using that host.
+
+Automatic cleanup starts at 1 GiB of database pages in use. **Clean up now**
+queues the same work even on a smaller database. Both use the same rules.
+
+- Ordinary conversations and project chats qualify after 30 days without
+  activity. Workers and delegated threads qualify after two days.
+- When a provider compacts its context, large tool results from before that
+  point can expire two days later. This applies only to that provider session.
+- Messages, answers, files, checkpoints, failed commands and inline results
+  stay available. Active work and history needed by a fork stay protected.
+
+The host works in short batches and saves its place across restarts. It reuses
+freed space for new turns, so the database file can stay the same size.
+Turning cleanup off stops future batches. It cannot restore expired output.
+
 ## Work and updates
 
 The desktop downloads the selected platform package and verifies its

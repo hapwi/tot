@@ -54,9 +54,11 @@ priv fn changed_value(t: Table,row: WriteRow,name: str) -> Option<str> {
 }
 
 priv fn mark_row(mut c: ChangeCounts,t: Table,row: WriteRow) {
-    // Window leases and updater heartbeats cannot change a worker or task.
+    // Window leases, updater heartbeats and private cleanup progress cannot
+    // change a worker or task. The actual turn-item edits invalidate as usual.
     // Unknown tables must still invalidate derived reads.
-    if t.name!="tot_windows" && t.name!="tot_update_ephemeral" { c.views+=1 }
+    if t.name!="tot_windows" && t.name!="tot_update_ephemeral" && t.name!="tot_retention_state" &&
+        t.name!="tot_retention_pending" && t.name!="tot_retention_compactions" { c.views+=1 }
     match t.name {
         "messages" | "tot_chat_delivery" | "tot_chat_origin" | "tot_chat_steers" => c.chat+=1,
         "tot_review_projects" | "tot_review_pulls" => c.pulls+=1,

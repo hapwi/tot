@@ -70,6 +70,7 @@ priv fn background_lane(environment: str, forge: bool)
     let deployments = std.sys.Clock.now()+60000000000
     let watches = 0u64
     let cleanup = 0u64
+    let retention = std.sys.Clock.now()+60000000000
     let delivery = 0u64
     let push = ApplePush { routing: "null", jwt: "", issued: 0 }
     while !std.tasks.scope_cancelled() {
@@ -112,6 +113,18 @@ priv fn background_lane(environment: str, forge: bool)
         for _ in 0u64..20 {
             if std.tasks.scope_cancelled() { return }
             std.sys.Clock.sleep(std.time.millis(250))
+            // Use only the maintenance lane's idle time. Leave startup, push
+            // delivery and reconnects alone, and back off after a slow page.
+            if forge && std.sys.Clock.now()>=retention {
+                let start = std.sys.Clock.now()
+                let more = try { history_retention_tick(db,std.sys.Clock.wall().ns/1000000)? }
+                    catch { DbError { code } => {
+                        std.sys.Stdio.eprintln("Tot will retry history cleanup (database error $code).")
+                        false
+                    } }
+                let end = std.sys.Clock.now()
+                retention=end+if more { (end-start)*9 } else { 60000000000u64 }
+            }
         }
     }
 }

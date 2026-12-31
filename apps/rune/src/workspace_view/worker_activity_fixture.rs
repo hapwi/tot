@@ -589,6 +589,14 @@ fn worker_activity_shows_expanded_command_tool_and_thinking_details_together() {
     assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(), Some("Output hidden" | "Tool payload hidden"))));
     assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Some command text hidden"))));
 
+    rt.update(|s, _| {
+        s.worker_log.detail_mut("cmd-1").unwrap().content =
+            Some(serde_json::from_value(json!({"label":"Output","state":"expired"})).unwrap());
+    });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Output removed by history cleanup")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("commit 40ca853a6\n## main")));
+
     let _ = reqwest::blocking::get(format!("{endpoint}/stop"));
     server.join().unwrap();
 }

@@ -1045,6 +1045,7 @@ struct WorkerThreadView: View {
                     } else if let fetched {
                         let note = switch fetched.state {
                         case "hidden": isCommand ? "Output hidden" : "Tool payload hidden"
+                        case "expired": "Output removed by history cleanup"
                         case "empty": "No output"
                         case "waiting": "Waiting for output…"
                         default: inputText.isEmpty ? "No additional detail recorded" : "No output recorded"
