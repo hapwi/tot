@@ -203,7 +203,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
             ),
             (
                 "GET",
-                "/api/act-as",
+                "/api/act-as?view=personas",
                 None,
                 r#"{"personas":[{"id":"triage","name":"Inbox triage","description":"Sorts mail","instructions":"Be crisp."}]}"#,
             ),
@@ -334,6 +334,53 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
         Some("0.4.3")
     );
     assert!(!client.fetch_host_update_policy().unwrap().enabled);
+    fixture.join().unwrap();
+}
+
+#[test]
+fn persona_settings_read_either_host_reply_and_recover_after_a_dropped_response() {
+    let rows = r#"[{"id":"triage","name":"Inbox triage","description":"Sorts mail","instructions":"Be crisp.","projectBot":false}]"#;
+    let narrow = format!(r#"{{"personas":{rows}}}"#);
+    let full = format!(
+        r#"{{"environmentId":"env","serverTimeMs":1,"workerRevision":"r1","projectBots":[{{"id":"bot","settledWorkers":[{{"threadId":"t1"}}]}}],"personas":{rows}}}"#
+    );
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let fixture = thread::spawn(move || {
+        // The second reply ends early. The last is what a host without the view sends.
+        for (reply, sent) in [(&narrow, narrow.len()), (&narrow, 20), (&narrow, narrow.len()), (&full, full.len())] {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut lines = BufReader::new(socket.try_clone().unwrap()).lines().map(Result::unwrap);
+            assert_eq!(lines.next().unwrap(), "GET /api/act-as?view=personas HTTP/1.1");
+            assert!(lines.any(|line| line.is_empty()));
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                reply.len(), &reply[..sent]
+            ).unwrap();
+        }
+    });
+    let mut surfaces = populated_settings();
+    surfaces.personas_data = None;
+    surfaces.client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
+    for dropped in [false, true, false, false] {
+        surfaces.request_personas_load();
+        // Wait for the reply to reach the page, not only for the request to end.
+        let applied = (0..1000).any(|_| {
+            thread::sleep(Duration::from_millis(5));
+            surfaces.poll(-1.)
+        });
+        assert!(applied);
+        assert_eq!(surfaces.settings_read_errors.contains_key(&SettingsTab::Personas), dropped);
+        // A failed refresh keeps the rows already shown.
+        let personas = &surfaces.personas_data.as_ref().unwrap().personas;
+        assert_eq!(personas.len(), 1);
+        assert_eq!(personas[0].id, "triage");
+        assert_eq!(personas[0].name, "Inbox triage");
+        assert_eq!(personas[0].description, "Sorts mail");
+        assert_eq!(personas[0].instructions, "Be crisp.");
+        assert_eq!(personas[0].project_bot, Some(false));
+    }
     fixture.join().unwrap();
 }
 
@@ -2021,7 +2068,7 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
                 (200, r#"{"ok":true}"#.into())
             }
         }
-        ("GET", "/api/act-as") => (200, r#"{"personas":[{"id":"release-help","name":"Release help"}]}"#.into()),
+        ("GET", "/api/act-as?view=personas") => (200, r#"{"personas":[{"id":"release-help","name":"Release help"}]}"#.into()),
         ("GET", path) if path.starts_with("/api/routines") => (200, r#"{"owner":"tot","routines":[]}"#.into()),
         _ => (200, r#"{}"#.into()),
     });
