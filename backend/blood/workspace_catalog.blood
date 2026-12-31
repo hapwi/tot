@@ -17,6 +17,7 @@ priv const WORKSPACE_TOOLS: str = r#"{
 "tot_submit_output":{"roles":"mlw","description":"Return requested structured data in json as JSON text. Correct a rejected value and resubmit. A stopped run cannot submit.","schema":{"type":"object","additionalProperties":false,"properties":{"json":{"type":"string","minLength":1,"maxLength":200000}},"required":["json"]}},
 "tot_worktree_status":{"roles":"mlw","description":"Report the current checkout, branch and default origin policy. Main chat can select a projectId.","schema":{"type":"object","additionalProperties":false,"properties":{"projectId":{"type":"string","minLength":1,"maxLength":1000}},"required":[]}},
 "tot_worktree_list":{"roles":"mlw","description":"List branches and checkout paths, paged by cursor. Omit threadId for this thread. Use includeMatchingRemoteRefs to also see origin branches with a local counterpart.","schema":{"type":"object","additionalProperties":false,"properties":{"projectId":{"type":"string","minLength":1,"maxLength":1000},"threadId":{"type":"string","minLength":1,"maxLength":1000},"query":{"type":"string","minLength":1,"maxLength":4096},"cursor":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200},"refKind":{"type":"string","enum":["all","local","remote"]},"includeMatchingRemoteRefs":{"type":"boolean"}},"required":[]}},
+"tot_thread_files":{"roles":"w","description":"Read text or list files in this inspection thread's checkout. Use relative paths and nextOffset for more.","schema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"enum":["read","list"]},"path":{"type":"string"},"offset":{"type":"integer","minimum":0}}}},
 "tot_attachment_prepare_upload":{"roles":"mlw","description":"Prepare a private upload for this thread. POST exactly sizeBytes to uploadUrl from this host within 15 minutes. Use the returned attachmentId with thread_send_attachments. Do not publish the URL.","schema":{"type":"object","additionalProperties":false,"properties":{"upload":{"type":"object","additionalProperties":false,"properties":{"type":{"type":"string","enum":["image","file"]},"name":{"type":"string","minLength":1,"maxLength":255},"mimeType":{"type":"string","minLength":1,"maxLength":100},"sizeBytes":{"type":"integer","minimum":1,"maximum":52428800}},"required":["name","mimeType","sizeBytes"]}},"required":["upload"]}},
 "tot_attachment_discard":{"roles":"mlw","description":"Discard your pending attachment. Sent files cannot be discarded.","schema":{"type":"object","additionalProperties":false,"properties":{"attachmentId":{"type":"string","minLength":1,"maxLength":36}},"required":["attachmentId"]}},
 "tot_thread_send_attachments":{"roles":"mlw","description":"Show files here or send them to a project conversation or assignment you own. Use the IDs from prepare_upload. To address a different thread, quote the user\u2019s request in evidence. Reuse clientRequestId on retry.","schema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1,"maxLength":1000},"message":{"type":"string","minLength":0,"maxLength":20000},"clientRequestId":{"type":"string","minLength":1,"maxLength":128},"attachments":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":36},"type":{"type":"string","enum":["image","file"]},"name":{"type":"string","minLength":1,"maxLength":255},"mimeType":{"type":"string","minLength":1,"maxLength":100},"sizeBytes":{"type":"integer","minimum":1,"maximum":52428800}},"required":["id"]},"maxItems":8,"minItems":1},"evidence":{"type":"string","minLength":1,"maxLength":2000}},"required":["attachments"]}},
@@ -52,12 +53,14 @@ priv fn workspace_operation(name: str, thread: str) -> bool {
 fn workspace_tools(tx: Tx, plan: CodexStart, base: str) -> str needs { SQLite } fails { DbError } {
     let role = workspace_role(tx,plan)?
     if role=="" { return base.clone() }
+    let inspection = role=="w" && plan.mode=="approval-required" && worker_edits_enabled(tx)?
     first(tx,r#"SELECT json_group_array(json(item)) FROM (
         SELECT value item FROM json_each(?1) UNION ALL
         SELECT json_object('type','function','name',key,'description',value->>'description',
             'inputSchema',json(value->'schema')) FROM json_each(?2) WHERE instr(value->>'roles',?3)>0
-              AND (coalesce(value->>'full',0)=0 OR ?4='full-access'))"#,
-        [base.clone(),WORKSPACE_TOOLS,role,plan.mode.clone()],base)?
+              AND (coalesce(value->>'full',0)=0 OR ?4='full-access')
+              AND (key!='tot_thread_files' OR ?5='true'))"#,
+        [base.clone(),WORKSPACE_TOOLS,role,plan.mode.clone(),"$inspection"],base)?
 }
 
 priv struct WorkspaceCall {
@@ -95,7 +98,7 @@ priv fn workspace_evidence(tx: Tx, request: WorkspaceCall) -> bool needs { SQLit
 }
 
 priv fn workspace_call(tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
-    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env,
+    needs { SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles, std.sys.Random, std.sys.Clock, std.sys.Env,
             std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
     fails { DbError, std.json.Bad, std.os.Errno } {
     let role = workspace_role(tx,plan)?
@@ -113,6 +116,17 @@ priv fn workspace_call(tx: Tx, plan: CodexStart, started: CodexStarted, params: 
     let c = WorkspaceCall { plan:plan.clone(),started:started.clone(),role,tool:name.clone(),env:connected_environment(tx)?,
         session:chat_owner(tx,tx)?,args,call:attr(params,"callId") }
     if !workspace_live(tx,c)? { return "" }
+    if name=="tot_thread_files" {
+        // Only a verified inspection assignment under a current project grant.
+        // No command, checkout override, reviewer evidence or approval response.
+        if c.role!="w" || plan.mode!="approval-required" || !worker_edits_enabled(tx)? { return "" }
+        let raw = scalar(tx,"SELECT binding FROM tot_delegations WHERE thread_id=?",plan.thread,"")?
+        let owner = std.json.decode<std.json.Value>(raw)?
+        let parent = attr(owner,"parentThreadId")
+        if !parent.starts_with("tot-project-bot:") || attr(owner,"runtimeMode")!=plan.mode ||
+           !project_grant_matches(tx,tx,parent,attr(owner,"parentRunId"),true)? { return "" }
+        return review_files(tx,tx,attr(owner,"projectId"),c.args,plan.thread,plan.cwd)?
+    }
     if name=="tot_consult" { return consult(tx,c)? }
     if name=="tot_mcp_servers_read" || name=="tot_mcp_server_update" { return workspace_mcp(tx,c)? }
     if name.starts_with("tot_device_") { return workspace_device(tx,c)? }

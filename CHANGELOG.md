@@ -12,6 +12,7 @@
 - Pinning or unpinning a project updates the sidebar much faster in large workspaces.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
+- Read-only project threads can inspect text files in their assigned checkout without starting a shell when their lead has edit access.
 - Claude, Pi, Grok, Antigravity and OpenCode can find optional tools and connected apps on demand. Codex now defers small app catalogs too, and resumed project threads pick up changes to app access.
 - On desktop and iPhone, open Context in Main to see each request’s input, cached and uncached tokens across Main, project leads and managed threads.
 - Main keeps Codex plugins available. Project leads and managed threads start with a smaller catalog by default. Supported Codex versions send skill changes incrementally and load image generation tools on demand.

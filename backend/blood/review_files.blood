@@ -7,7 +7,7 @@ const REVIEW_FILES_TOOL: str = r#"{"name":"tot_project_files",
 
 // The caller verifies an active inspection. Never accept a checkout or revision
 // override, or pass workbench metadata (including absolute paths) to the model.
-fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value, thread: str="") -> str
+fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value, thread: str="", expected_root: str="") -> str
     needs { SQLite, std.sys.Process, std.sys.Fs, WorkspaceFiles } fails { DbError, std.json.Bad } {
     let action = attr(args,"action")
     if action!="read" && action!="list" { return "" }
@@ -20,7 +20,7 @@ fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value, thread: st
     let .Some(offset) = parsed else { return "" }
     let .Some(path) = bench_path(attr(args,"path")) else { return "" }
     let workspace = bench_workspace(host,tx,project,thread)?
-    if workspace=="" { return "" }
+    if workspace=="" || (expected_root!="" && scalar(host,"SELECT ?->>'root'",workspace,"")?!=expected_root) { return "" }
     if action=="list" {
         let root = scalar(host,"SELECT ?->>'root'",workspace,"")?
         let .Some(page) = bench_directory(root,path,"",offset) else { return "" }

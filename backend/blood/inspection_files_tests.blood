@@ -1,0 +1,30 @@
+namespace tot
+
+test "inspection threads can read only relative project files under an active grant" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        for name in ["inspection_files","restricted_files"] {
+            std.r#test.with_temp_dir("tot-inspection",|dir: str| -> () { wh_case(dir,name)? })?
+        }
+    }
+}
+
+priv fn inspection_files_case(mut h: HandoffHost, granted: bool) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    std.sys.write_text("${h.repo}/STATUS.txt","blue sample")?
+    std.sys.write_text("${h.repo}/.env","hidden value")?
+    std.sys.write_text("${h.root}/other","outside value")?
+    let task = r#"Inspect. TOOL::{"tool":"tot_thread_files","arguments":{"action":"read","path":"STATUS.txt"},"then":[{"tool":"tot_thread_files","arguments":{"action":"read","path":"../other"}},{"tool":"tot_thread_files","arguments":{"action":"read","path":".env"}},{"tool":"tot_thread_files","arguments":{"action":"read","path":"STATUS.txt","threadId":"another"}}]}"#
+    let w = wh_assign(mut h,"{\"task\":${std.json.encode(task)},\"title\":\"Inspect\",\"clientRequestId\":\"files\",\"readOnly\":true,\"isolation\":\"shared\"}")?
+    let _ = wh_event(h,"tool",5)?
+    let start = wh_event(h,"thread/start",2)?
+    assert std.json.encode(start.get("tools")?).contains("tot_thread_files")==granted
+    let read = wh_event(h,"tool",2)?
+    assert flag(read,"ok")==granted && attr(read,"text").contains("blue sample")==granted
+    for i in 3..6 {
+        let denied = wh_event(h,"tool",i)?
+        let body = attr(denied,"text")
+        assert !body.contains("hidden value") && !body.contains("outside value") && !body.contains("blue sample")
+        assert !flag(denied,"ok")
+    }
+    let _ = wh_settled(h,w.thread,1)?
+}
