@@ -31,8 +31,9 @@ priv const RETENTION_DAY: i64 = 86400000
 priv const RETENTION_INTERVAL: i64 = 21600000
 
 fn retention_enabled(tx: Tx) -> bool needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT 1 FROM settings WHERE key='preferences'
-        AND json_type(value,'$.deleteOldToolCalls')='true'"#,[],"")?=="1"
+    // A new host may have no preferences row. Older rows can lack just this key.
+    first(tx,r#"SELECT coalesce(json_type(value,'$.deleteOldToolCalls'),'true')
+        FROM settings WHERE key='preferences'"#,[],"true")?=="true"
 }
 
 fn request_history_cleanup(tx: Tx) needs { SQLite } fails { DbError } {

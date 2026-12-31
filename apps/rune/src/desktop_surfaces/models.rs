@@ -248,7 +248,7 @@ impl RawPreferences {
             detailed_replies: self.detailed_replies.unwrap_or(false),
             progress_updates: self.progress_updates.unwrap_or(true),
             prompt_suggestions: self.prompt_suggestions.unwrap_or(true),
-            delete_old_tool_calls: self.delete_old_tool_calls.unwrap_or(false),
+            delete_old_tool_calls: self.delete_old_tool_calls.unwrap_or(true),
             custom_instructions: self.custom_instructions.unwrap_or_default(),
             hapstack: self.hapstack.unwrap_or(true),
         }
@@ -277,7 +277,7 @@ impl Default for HostPreferences {
             detailed_replies: false,
             progress_updates: true,
             prompt_suggestions: true,
-            delete_old_tool_calls: false,
+            delete_old_tool_calls: true,
             custom_instructions: String::new(),
             hapstack: true,
         }

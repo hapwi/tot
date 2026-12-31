@@ -116,7 +116,7 @@ fn save_preferences(host: Tx, req: http.Request) -> http.Response needs { SQLite
       merged AS (SELECT json_patch(json_patch(json_insert(json_remove(?1,'$.palette'),
         '$.theme','system','$.nickname','Tot','$.customInstructions','','$.detailedReplies',json('false'),
         '$.progressUpdates',json('true'),'$.promptSuggestions',json('true'),'$.hapstack',json('true'),
-        '$.deleteOldToolCalls',json('false'),'$.motion',json('true'),'$.favoriteModels',json('[]')),changes),?3) data FROM edits)
+        '$.deleteOldToolCalls',json('true'),'$.motion',json('true'),'$.favoriteModels',json('[]')),changes),?3) data FROM edits)
       SELECT json_set(data,'$.favoriteModels',json((SELECT json_group_array(json_object('providerId',provider,'modelId',model))
         FROM (SELECT value->>'providerId' provider,value->>'modelId' model FROM json_each(data,'$.favoriteModels')
           GROUP BY provider,model ORDER BY min(key)))))

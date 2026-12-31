@@ -38,7 +38,7 @@ priv fn drain_history(tx: Tx, now: i64) needs { SQLite, std.sys.Clock } fails { 
     assert false
 }
 
-test "history cleanup is opt-in, uses occupied pages and survives projection replay" {
+test "history cleanup defaults on for new and existing hosts, uses occupied pages and survives replay" {
     provide { std.sys.Host, SQLite.Blood } {
         let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
@@ -52,9 +52,13 @@ test "history cleanup is opt-in, uses occupied pages and survives projection rep
         let answer = retained_step(tx,"answer")?
         let size = history_used_bytes(tx)?
         assert size>0 && size<1073741824
-        assert !history_retention_tick(db,now)?
-        assert model_preferences(tx)?.contains("\"deleteOldToolCalls\":false")
-        save_setting(tx,"preferences",r#"{"deleteOldToolCalls":true}"#)?
+        assert retention_enabled(tx)?
+        assert model_preferences(tx)?.contains("\"deleteOldToolCalls\":true")
+        save_setting(tx,"preferences",r#"{"theme":"dark"}"#)?
+        assert retention_enabled(tx)?
+        assert model_preferences(tx)?.contains("\"deleteOldToolCalls\":true")
+        assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"motion":false}"#,"")?)?.status==200
+        assert retention_enabled(tx)?
         assert model_preferences(tx)?.contains("\"deleteOldToolCalls\":true")
         assert !history_retention_tick(db,now)?
         assert first(tx,"SELECT 1 FROM tot_retention_state",[],"")?==""
@@ -149,6 +153,9 @@ test "retention resumes after restart, rechecks concurrent activity and respects
                 let tx = Tx { db }
                 retention_thread(tx,"t")?
                 retention_item(tx,"t","cmd")?
+                assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"deleteOldToolCalls":false}"#,"")?)?.status==200
+                assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"motion":false}"#,"")?)?.status==200
+                assert !retention_enabled(tx)? && model_preferences(tx)?.contains("\"deleteOldToolCalls\":false")
                 assert save_preferences(tx,updates_test_post("/api/preferences",46,action,"")?)?.status==409
                 assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"deleteOldToolCalls":"true"}"#,"")?)?.status==400
                 assert save_preferences(tx,updates_test_post("/api/preferences",46,r#"{"deleteOldToolCalls":true}"#,"")?)?.status==200

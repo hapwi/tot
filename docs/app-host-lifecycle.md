@@ -14,9 +14,10 @@ has no command to start the retired host or its execution server.
 
 ## History cleanup
 
-In **Settings → General → Storage**, turn on **Clean up old tool output**
-to let the host permanently remove older tool output and reasoning. This
-setting starts off. It applies to everyone using that host.
+The host automatically removes eligible old tool output and reasoning by
+default. To keep those details, turn off **Clean up old tool output** in
+**Settings → General → Storage**. This choice applies to everyone using
+that host and survives updates.
 
 Automatic cleanup starts at 1 GiB of database pages in use. **Clean up now**
 queues the same work even on a smaller database. Both use the same rules.

@@ -3767,9 +3767,11 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
 
     retry_text(&mut rt, "settings-save-instructions");
     assert_eq!(preferences.lock().unwrap()["customInstructions"], "Start with the result.");
+    assert!(rt.state.surfaces.host_prefs.delete_old_tool_calls);
     for (key, wire, expected) in [
         ("settings-progress-updates", "progressUpdates", false),
         ("settings-prompt-suggestions", "promptSuggestions", false),
+        ("settings-old-tool-cleanup", "deleteOldToolCalls", false),
         ("settings-old-tool-cleanup", "deleteOldToolCalls", true),
     ] {
         personal_dialog_click(&mut rt, key);

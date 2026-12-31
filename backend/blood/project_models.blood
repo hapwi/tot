@@ -168,7 +168,7 @@ fn model_preferences(host: Tx) -> str needs { SQLite } fails { DbError } {
     let stored = setting(host,"preferences","{}")?
     let result = scalar(host,r#"WITH prefs AS (
         SELECT json_patch('{"theme":"system","nickname":"Tot","customInstructions":"","detailedReplies":false,
-            "progressUpdates":true,"promptSuggestions":true,"deleteOldToolCalls":false,"hapstack":true,"motion":true}',
+            "progressUpdates":true,"promptSuggestions":true,"deleteOldToolCalls":true,"hapstack":true,"motion":true}',
             json_group_object(key,json(?1->key))) base
         FROM json_each(?1)
         WHERE (key IN ('theme','palette','lightPalette','darkPalette','nickname','customInstructions') AND type='text')
