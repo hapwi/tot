@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Messages and queued follow-ups start faster on hosts with many saved attachments. A damaged attachment in another conversation no longer stops a message from starting.
 - In Blood mode, a bead rolls over the top of the Tot chat button and a thin wet edge lingers around the sides after the sidebar drips dry.
 - The desktop app now uses Chromium exclusively. Linux users can open Tot without WebKitGTK installed.
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
