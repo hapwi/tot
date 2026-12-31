@@ -43,6 +43,12 @@ fn slow_route(id: u32) -> bool {
     }
 }
 
+// Worker activity pages can walk a long thread too. The same route also serves
+// project conversations, which use a different query and stay on the listener.
+fn slow_request(req: http.Request) -> bool {
+    slow_route(req.route_id()) || (req.route_id()==27 && query_arg(req,"view","")=="worker-progress")
+}
+
 fn take_request(mut req: http.Request) -> http.Request {
     let rx = std.mem.replace<std.bytes.Bytes>(mut req.rx,std.bytes.Bytes.new())
     http.Request { head: req.head, body_span: req.body_span, trailers: req.trailers, params: req.params,

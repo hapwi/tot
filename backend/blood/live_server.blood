@@ -247,7 +247,7 @@ priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move i
             return .Respond
         }
         let viewer = viewer_worker_request(req)
-        let slow = slow_route(req.route_id()) && !updates_local_heartbeat(req,transport)
+        let slow = slow_request(req) && !updates_local_heartbeat(req,transport)
         if mode==.Full && (viewer || slow || req.route_id()==5 && query_arg(req,"identity","")!="1") {
             let sent = std.bytes.Bytes.new()
             sent.push_bytes(date)
