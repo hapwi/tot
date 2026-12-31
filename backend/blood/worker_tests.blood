@@ -1365,9 +1365,9 @@ test "compiled chat attachments preserve bytes and reject reuse" {
             assert range_fixture("$origin$url",dir,"bytes=8-","\"p-$id-10\"")? == "206 bytes 8-9/10 AP8="
             // An imported upload resumes under its own validator, never a live one.
             let old = "11111111-1111-4111-8111-111111111111"
-            run_sql(local,"INSERT INTO messages(id,project_id,role,text,created_at) VALUES('archived-message','','user','old','2026-01-01T00:00:00Z')",[])?
-            run_sql(local,r#"INSERT INTO settings(key,value) VALUES('photo:'||?1,'{}'),('message-photos:archived-message',json_array(?1))"#,[old.clone()])?
-            run_sql(local,r#"INSERT INTO tot_photo_archive VALUES(?1,'archived-message','{}',
+            run_sql(local,"INSERT INTO messages(id,project_id,role,text,created_at) VALUES('archived-range-message','','user','old','2026-01-01T00:00:00Z')",[])?
+            run_sql(local,r#"INSERT INTO settings(key,value) VALUES('photo:'||?1,'{}'),('message-photos:archived-range-message',json_array(?1))"#,[old.clone()])?
+            run_sql(local,r#"INSERT INTO tot_photo_archive VALUES(?1,'archived-range-message','{}',
                 '{"name":"old.bin","mimeType":"application/octet-stream","type":"file"}',CAST('abcd' AS BLOB))"#,[old.clone()])?
             assert range_fixture("$origin/api/photo?id=$old",dir,"bytes=2-","\"a-$old-4\"")? == "206 bytes 2-3/4 Y2Q="
             assert range_fixture("$origin/api/photo?id=$old",dir,"bytes=2-","\"p-$old-4\"")? == "200  YWJjZA=="
