@@ -28,7 +28,9 @@ fn main() {
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         std::fs::write(out.join("block.json"), rule.to_string()).unwrap();
     }
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    println!("cargo:rustc-check-cfg=cfg(linux_webkit)");
+    if cfg!(feature = "linux-webkit") && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-cfg=linux_webkit");
         build_wayland_host();
     }
     println!("cargo:rerun-if-env-changed=TOT_APP_VERSION");

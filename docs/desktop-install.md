@@ -91,7 +91,11 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 ## Linux display and media
 
-The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+The default Linux app embeds Chromium and does not require WebKitGTK. To select the display backend explicitly, start Tot with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop` or `TOT_RUNE_WINDOW_BACKEND=wayland tot-desktop`.
+
+### WebKit compatibility builds only
+
+Build Rune with `--no-default-features --features linux-webkit,blood-orb` to use the older browser. This configuration requires system WebKitGTK 4.1 and GTK 3. On Ubuntu, install `libwebkit2gtk-4.1-dev` to build it.
 
 Tot embeds the Work browser on X11, XWayland, and supported native Wayland sessions. Tot still selects X11 when the launch environment provides a reachable `DISPLAY`. On native Wayland, Tot checks whether the compositor and graphics driver can display the embedded browser. If the check fails or the session advertises a touchscreen at startup, Work uses a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
 

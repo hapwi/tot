@@ -797,7 +797,7 @@ impl Engine {
                 }
                 self.out.post(Event::Floated { id, active });
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(linux_webkit)]
             Cmd::Password { .. } => self.out.post(Event::Notice(
                 "Saved password access requires the system browser.".into(),
             )),

@@ -186,7 +186,7 @@ export default defineWorkflow('ci', {
       {
         if: runeChanged,
         ...prepare('Prepare Rune dependencies',
-          'clang-19 lld-19 libdigest-sha-perl libwebkit2gtk-4.1-dev libasound2-dev libpulse-dev libsqlite3-dev cmake'),
+          'clang-19 lld-19 libdigest-sha-perl libgtk-3-dev libasound2-dev libpulse-dev libsqlite3-dev cmake'),
       },
       {
         if: runeChanged,

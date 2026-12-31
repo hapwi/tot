@@ -1,5 +1,7 @@
 # Linux AppImage browser media
 
+This guide applies only to builds with the `linux-webkit` compatibility feature. The default Linux app uses Chromium.
+
 Tot's embedded Linux browser uses system WebKitGTK 4.1 and GStreamer. The optional x64
 AppImage media payload fills missing MP4 demux, AAC parsing, H.264/AAC software decode, and
 PulseAudio-compatible output. It never installs packages, starts another browser, or downloads

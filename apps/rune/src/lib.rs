@@ -6,7 +6,7 @@ mod browser;
 mod browser_engine;
 #[cfg(feature = "chromium")]
 pub(crate) mod browser_extensions;
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 mod gtk_host;
 mod decisions;
 #[cfg(not(target_os = "ios"))]
@@ -3224,7 +3224,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.catalog_loaded,
     );
     let orb_motion = s.surfaces.motion_enabled();
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     // A decorative animation otherwise keeps submitting whole frames over a static page.
     let orb_motion = orb_motion
         && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
@@ -3762,7 +3762,7 @@ fn run_desktop_window(
 }
 
 fn run_desktop_app(app: App<State>) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     if !rune::is_headless() && browser::capability() == browser::Capability::NativeWindow {
         match gtk_host::probe().map_err(|error| error.to_string()).and_then(|gpu| {
             gtk_host::initialize().map(|()| gpu)

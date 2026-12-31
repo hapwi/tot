@@ -4439,9 +4439,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A sized slot bottom-aligns the card and lets the compact composer take its natural
         // height, including draft attachments, without changing the saved expanded position.
         // Match the circular aperture in the GTK host's GPU layer.
-        #[cfg(target_os = "linux")]
+        #[cfg(linux_webkit)]
         let continuous = !(crate::gtk_host::selected() && s.work_area_state.is_browser_visible());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(linux_webkit))]
         let continuous = true;
         let mut chat = floating_surface_with_curve(col()
             .key("mini-chat")

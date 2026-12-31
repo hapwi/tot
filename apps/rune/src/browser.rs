@@ -101,7 +101,7 @@ pub(crate) fn take_emptied() -> bool {
 
 /// Embedding support given how this process was started.
 pub fn capability() -> Capability {
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     if crate::gtk_host::selected() {
         return Capability::Embedded;
     }
@@ -110,6 +110,9 @@ pub fn capability() -> Capability {
         return Capability::Embedded;
     }
     if cfg!(target_os = "linux") {
+        if !cfg!(linux_webkit) && !crate::browser_engine::chromium_requested() {
+            return Capability::Unsupported("This build has no embedded browser.".into());
+        }
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
         return if (wayland || x11) && crate::browser_engine::chromium_requested() {
@@ -130,7 +133,7 @@ pub fn capability() -> Capability {
 /// WebKitGTK can embed in it, and turns off WebKit's DMA-BUF renderer, which can't allocate GBM
 /// buffers for a child of an XWayland window (pages render black).
 pub fn prepare_process() -> Capability {
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     if !crate::browser_engine::chromium_requested() && std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
         // SAFETY: documented to run first in `main`, while the process is single-threaded.
         unsafe {
@@ -1696,7 +1699,7 @@ fn chromium_surface<S: 'static>(
 /// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
 /// in the Work area's single strip; `live` lists detected dev servers for the start page.
 pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     crate::browser_engine::set_page_backdrop([c.panel.r, c.panel.g, c.panel.b]);
     let active = b.tab();
     let artifact = active.and_then(|tab| tab.artifact.as_ref());

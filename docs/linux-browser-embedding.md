@@ -1,5 +1,7 @@
 # Linux browser embedding
 
+This guide applies only to builds with the `linux-webkit` compatibility feature. The default Linux app uses Chromium.
+
 Tot embeds system WebKitGTK in the Work area. X11 and XWayland still use a native X child window. On supported native Wayland sessions, GTK owns the Tot window and WebKit widget. Rune renders the rest of the app on a GPU-backed subsurface on the same Wayland connection. The page is not captured as an image, and native WebKit input, profiles and page permissions stay with WebKit.
 
 ## Native Wayland startup and recovery

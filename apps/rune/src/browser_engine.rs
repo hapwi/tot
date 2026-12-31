@@ -16,10 +16,10 @@ pub(crate) mod safe_action;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "browser_engine/filter.rs"]
 mod filter;
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 #[path = "browser_engine/linux_filter.rs"]
 mod linux_filter;
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 #[path = "browser_engine/passwords.rs"]
 pub(crate) mod passwords;
 #[cfg(target_os = "macos")]
@@ -119,7 +119,7 @@ fn site_matches(host: &str, record: &str) -> bool {
 /// Ordered masks for mini chat, browser menu, composer and app chrome popovers.
 pub(crate) type ViewportCuts = [Option<[i32; 4]>; 4];
 pub(crate) const MINI_CHAT_RADIUS: i32 = 16;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(linux_webkit, target_os = "macos"))]
 const CUT_RADII: [i32; 4] = [MINI_CHAT_RADIUS, 11, 12, 11];
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -138,7 +138,7 @@ pub(crate) enum Cmd {
     Screenshot { id: TabId },
     Annotate { id: TabId, mode: AnnotationMode },
     AttachAnnotation { id: TabId, url: String, request: u64 },
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     Password { id: TabId, page: reqwest::Url, action: passwords::PasswordAction },
     ClearSiteData { id: TabId, host: String, kind: SiteData },
     Appearance {
@@ -234,7 +234,7 @@ pub(crate) enum Event {
     Stopped(String),
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(linux_webkit, target_os = "macos"))]
 fn video_pip(view: &wry::WebView, out: &Outbox) {
     let notice = out.clone();
     // Use only platform media presentation APIs. This doesn't copy, expose, or record a feed.
@@ -278,7 +278,7 @@ fn video_pip(view: &wry::WebView, out: &Outbox) {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(linux_webkit, target_os = "macos"))]
 fn prepare_float_video(view: &wry::WebView, id: TabId, out: &Outbox) {
     let callback = out.clone();
     if view.evaluate_script_with_callback(include_str!("browser_engine/float_video.js"), move |result| {
@@ -292,7 +292,7 @@ fn prepare_float_video(view: &wry::WebView, id: TabId, out: &Outbox) {
         out.post(Event::Notice("Couldn’t float this video.".into()));
     }
 }
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(linux_webkit, target_os = "macos"))]
 fn clear_float_video(view: &wry::WebView) {
     let _ = view.evaluate_script("window.__tot_floating_video__?.()");
 }
@@ -414,10 +414,10 @@ impl Engine {
 /// modern web experience instead of falling back to legacy/basic HTML for bare WKWebView/WebKitGTK.
 #[cfg(target_os = "macos")]
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15";
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15";
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", linux_webkit))]
 fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out: &Outbox,
     popup: impl Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse + 'static,
 ) -> wry::WebViewBuilder<'a> {
@@ -463,17 +463,17 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out:
 
 /// The panel colour behind the browser, as 0xRRGGBB. A new web view paints it until its first
 /// page commits, so opening a tab never flashes WebKit's default white over a dark theme.
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 static PAGE_BACKDROP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xffffff);
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 pub(crate) fn set_page_backdrop(rgb: [f32; 3]) {
     let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     let value = (byte(rgb[0]) << 16) | (byte(rgb[1]) << 8) | byte(rgb[2]);
     PAGE_BACKDROP.store(value, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 fn page_backdrop() -> gtk::gdk::RGBA {
     let v = PAGE_BACKDROP.load(std::sync::atomic::Ordering::Relaxed);
     let channel = |shift: u32| ((v >> shift) & 0xff) as f64 / 255.;
@@ -481,10 +481,10 @@ fn page_backdrop() -> gtk::gdk::RGBA {
 }
 
 /// Outside any window: X11 clips a child there, so it stays mapped and keeps rendering state.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", linux_webkit))]
 const PARKED: [i32; 4] = [-20000, -20000, 800, 600];
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", linux_webkit))]
 fn artifact_builder(html: String) -> wry::WebViewBuilder<'static> {
     wry::WebViewBuilder::new().with_html(html).with_incognito(true)
         .with_navigation_handler(|url| matches!(url.as_str(), "about:blank" | "about:srcdoc"))
@@ -492,17 +492,17 @@ fn artifact_builder(html: String) -> wry::WebViewBuilder<'static> {
         .with_bounds(bounds(PARKED)).with_visible(false).with_focused(false)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(linux_webkit, target_os = "macos"))]
 const VIEWPORT_RADIUS: i32 = 11; // 12pt panel corner, inside its 1pt border.
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 pub(crate) struct ViewportBottom {
     width: i32,
     height: i32,
     radius: i32,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 impl ViewportBottom {
     pub(crate) fn new(width: i32, height: i32, scale: i32) -> Self {
         Self { width, height, radius: (VIEWPORT_RADIUS * scale).min(width / 2).min(height / 2) }
@@ -529,7 +529,7 @@ impl ViewportBottom {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", linux_webkit))]
 fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::PhysicalPosition::new(x, y).into(),
@@ -537,11 +537,11 @@ fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 #[path = "browser_engine/linux_actions.rs"]
 mod linux_actions;
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 mod imp {
     use super::{Cmd, Event, Outbox, PARKED, PageAppearance, Shortcut, TabId, ViewportCuts, bounds, builder, clear_float_video, filter, linux_filter, next_tab_id, prepare_float_video, video_pip};
     use super::linux_actions as actions;
@@ -2027,7 +2027,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", linux_webkit)))]
 mod imp {
     use super::{Cmd, Outbox};
     pub(super) struct Engine;
@@ -2039,5 +2039,5 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 pub(crate) use imp::{gtk_begin, gtk_drawable, gtk_end, gtk_input_shape};

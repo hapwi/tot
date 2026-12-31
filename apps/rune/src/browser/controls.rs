@@ -2,7 +2,7 @@ use super::{Browser, PendingAnnotation, FIELD, GLOBE, HEADING, META, NOTE, Page,
 use crate::browser_engine::{AnnotationMode, Cmd, SiteData, TabId, next_tab_id};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::browser_engine::PageAppearance;
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 use crate::browser_engine::passwords::{PasswordAction, https_origin};
 use rune::{Cursor, El, Icon, Key, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
 
@@ -88,7 +88,7 @@ impl Browser {
         self.privatize_sign_in(id);
         self.send(Cmd::Focus { id });
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     fn password_target(&self) -> Option<(TabId, reqwest::Url)> {
         if crate::gtk_host::selected() || super::capability() == super::Capability::NativeWindow {
             return None;
@@ -99,7 +99,7 @@ impl Browser {
         (tab.private_sign_in && tab.committed && !tab.loading && tab.error.is_none() &&
             !tab.floating && !tab.bot_controlled()).then_some((tab.id, page))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     fn password_action(&mut self, action: PasswordAction) {
         let Some((id, page)) = self.password_target() else { return; };
         self.dismiss_panel();
@@ -692,7 +692,7 @@ pub(super) fn viewport_bar<S: 'static>(viewport: Viewport, get: fn(&mut S) -> &m
         .child(button("browser-viewport-fit", "Fit work area", true, c, move |s: &mut S, _| get(s).set_viewport(Viewport::Fit)))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_webkit)]
 fn password_buttons<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
     if !b.tab().is_some_and(|tab| tab.private_sign_in) { return None; }
     let ready = b.password_target().is_some();
@@ -843,9 +843,9 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
         .children(external_button(b, get, c, "browser-sign-in-external", "Open site in default browser"))
         .children({
-            #[cfg(target_os = "linux")]
+            #[cfg(linux_webkit)]
             { (!chromium).then(|| password_buttons(b, get, c)).flatten().map(|buttons| menu_group(c).child(buttons)) }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(linux_webkit))]
             { None::<El> }
         })
         .child(content)
@@ -1008,7 +1008,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(linux_webkit)]
     #[test]
     fn password_menu_is_available_only_in_a_private_https_tab() {
         let keys = ["browser-password-fill", "browser-password-save", "browser-password-forget"];
