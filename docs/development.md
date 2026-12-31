@@ -51,4 +51,4 @@ For host-only development, `scripts/tot start --watch` restarts on host source c
 
 Use GitHub Actions for release builds, signing and distribution. Local checks and Tot Dev use separate outputs. See the [release policy](release-policy.md), [build storage](build-storage.md) and [repository sync](../scripts/github-mirror/README.md).
 
-Keep the product and third-party license notices in desktop packages, including `Tot-LICENSE.txt`, `T3-LICENSE.txt`, `Rune-NOTICES.txt` and the host and dependency notices. Check distribution rights for the exact package and platform, including [Linux browser media](linux-browser-media.md#distribution).
+Keep the product and third-party license notices in desktop packages, including `Tot-LICENSE.txt`, `T3-LICENSE.txt`, `Rune-NOTICES.txt` and the host and dependency notices. Check distribution rights for the exact package and platform.

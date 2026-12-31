@@ -25,16 +25,9 @@ Navigation defaults to `domContentLoaded`, with explicit readiness preserved. Se
 bounded at 30 seconds. Results separate action, wait and observation outcomes. Observation failure
 never replays a successful action; an unknown timeout outcome never proves cancellation.
 
-### Rune and Chromium use different controls
+### Desktop browser controls
 
-Rune uses the operating system's WebKit and a fixed set of top-level page operations. For
-`press`, it supports only `{"key":"Enter"}` on the focused, unobscured control. Use `type`
-with a fresh field reference to focus it first. Enter can activate a permitted control or
-submit a standard form. Outside a form, an editable field gets synthetic Enter events.
-Sites that require trusted events or user activation may ignore them. Use a semantic wait or
-snapshot to check the result. Other keys, modifier chords, hover, drag, general script
-evaluation and private frame inspection are not part of Rune's page operations. A rejected
-command on this route does not fall back to Chromium.
+Rune embeds Chromium through CEF.
 
 The [T3 reference](https://github.com/pingdotgg/t3code/tree/31d0c2fb51/apps/server/src/preview)
 uses Playwright keyboard input and CDP-backed page inspection. Its Electron guest translates
@@ -49,13 +42,11 @@ still apply.
 Rune snapshots include H.264/AAC support for ordinary MP4 and Media Source Extensions, plus
 playback state for up to four visible top-level video elements. They do not read media URLs,
 streams or frames. Compare `currentTime` across observations to check playback. A single
-pause or empty video list does not identify a site or codec failure. The
-[Linux AppImage media check](desktop-install.md#linux-display-and-media) tests the reference
-system components separately.
+pause or empty video list does not identify a site or codec failure.
 
 Queued Rune page input is revoked on takeover, tab reassignment or connection loss before
-WebKit receives it. A handback does not revive queued input. This does not cancel navigation
-or an operation already dispatched into WebKit.
+Chromium receives it. A handback does not revive queued input. This does not cancel navigation
+or an operation already dispatched into Chromium.
 
 Text-only snapshots skip PNG capture/transfer while retaining masking and references. Image/save
 requests retain real captures. Other capture consumers keep their defaults. Invisible desktop

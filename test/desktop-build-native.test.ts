@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -220,11 +220,7 @@ test("darwin-arm64 native release package includes the supervised Blood host", a
   assert.match(plist, /<key>NSBluetoothAlwaysUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
   assert.match(plist, /<key>CFBundleIdentifier<\/key>\s*<string>com\.hapwi\.tot<\/string>/);
   assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
-  assert.match(
-    plist,
-    /<key>NSAppTransportSecurity<\/key>\s*<dict>\s*<key>NSAllowsArbitraryLoadsInWebContent<\/key>\s*<true\/>\s*<\/dict>/,
-  );
-  assert.doesNotMatch(plist, /NSAllowsArbitraryLoads<|NSExceptionDomains|NSAllowsLocalNetworking/);
+  assert.doesNotMatch(plist, /NSAllowsArbitraryLoads|NSExceptionDomains|NSAllowsLocalNetworking/);
 
   const verified = await verifyReleaseAssets({
     root,
@@ -238,89 +234,6 @@ test("darwin-arm64 native release package includes the supervised Blood host", a
   await writeFile(join(root, "out/install/darwin-arm64", manifest.dmg), "modified");
   await assert.rejects(verifyReleaseAssets({ root, target: "darwin-arm64", environment: env,
     hostPlatform: "linux", skipSystemChecks: true }), /disk image does not match/);
-});
-
-test("Linux AppRun checks browser media without launching Tot or reusing the user's registry", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "tot-appimage-media-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const appRun = join(root, "AppRun");
-  await writeFile(appRun, APP_RUN_SCRIPT);
-  await writeFile(join(root, "tot"), "#!/bin/sh\nprintf 'Tot received %s\\n' \"$1\"\n", { mode: 0o755 });
-
-  const check = (args: string[], env: NodeJS.ProcessEnv = {}) =>
-    spawnSync("/bin/sh", [appRun, ...args], {
-      encoding: "utf8",
-      env: { ...process.env, APPDIR: root, TMPDIR: root, GST_REGISTRY: "do-not-use", ...env },
-    });
-  assert.equal(check(["--help"]).stdout, "Tot received --help\n");
-  assert.equal(check(["--check-browser-media", "--extra"]).status, 2);
-  const unavailable = check(["--check-browser-media"], { PATH: root });
-  assert.equal(unavailable.status, 2);
-  assert.match(unavailable.stderr, /gst-inspect-1\.0 is unavailable/);
-
-  await writeFile(join(root, "gst-inspect-1.0"), `#!/bin/sh
-set -eu
-[ "$1" = --exists ]
-case "$GST_REGISTRY" in "$TMPDIR"/tot-media-check.*/registry.bin) printf 'registry' > "$GST_REGISTRY";; *) exit 19;; esac
-[ "$2" != "$TOT_TEST_MISSING_ELEMENT" ]
-`, { mode: 0o755 });
-  const env = { PATH: `${root}:${process.env.PATH}`, TOT_TEST_MISSING_ELEMENT: "" };
-  const present = check(["--check-browser-media"], env);
-  assert.equal(present.status, 0);
-  assert.match(present.stdout, /Found the reference GStreamer elements/);
-  const missing = check(["--check-browser-media"], { ...env, TOT_TEST_MISSING_ELEMENT: "avdec_h264" });
-  assert.equal(missing.status, 1);
-  assert.match(missing.stdout, /Missing GStreamer element: avdec_h264/);
-});
-
-test("Linux AppRun scopes packaged media fallback to missing plugin groups", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "tot AppImage media "));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const appRun = join(root, "AppRun");
-  const media = join(root, "browser-media");
-  const cache = join(root, "cache");
-  await mkdir(media);
-  await writeFile(appRun, APP_RUN_SCRIPT);
-  await writeFile(join(root, "tot"), `#!/bin/sh
-printf '%s\n' "${'$'}{GST_PLUGIN_PATH_1_0-unset}" "${'$'}{GST_REGISTRY-unset}" "$1"
-`, { mode: 0o755 });
-  await writeFile(join(media, "probe"), `#!/bin/sh
-set -eu
-if [ "${'$'}{1:-}" = --fallback ]; then
-  if [ "$TOT_TEST_MISSING" = yes ]; then printf '%s' "$2/decoders"; fi
-else
-  test "$GST_PLUGIN_PATH_1_0" = "custom:$APPDIR/browser-media/decoders"
-  case "$GST_REGISTRY" in "$TMPDIR"/tot-media-check.*/registry.bin) :;; *) exit 19;; esac
-  printf '%s\n' "packaged probe"
-fi
-`, { mode: 0o755 });
-
-  const run = (arg: string, missing: string, override: NodeJS.ProcessEnv = {}) =>
-    spawnSync("/bin/sh", [appRun, arg], {
-      encoding: "utf8",
-      env: {
-        PATH: process.env.PATH,
-        APPDIR: root,
-        TMPDIR: root,
-        XDG_CACHE_HOME: cache,
-        GST_PLUGIN_PATH: "custom",
-        TOT_TEST_MISSING: missing,
-        ...override,
-      },
-    });
-
-  assert.equal(run("--help", "no").stdout, "unset\nunset\n--help\n");
-  assert.equal(
-    run("--help", "yes").stdout,
-    `custom:${media}/decoders\n${cache}/tot-desktop/gstreamer-1.0/registry-x86_64.bin\n--help\n`,
-  );
-  assert.equal(
-    run("--help", "yes", { GST_PLUGIN_PATH_1_0: "specific", GST_REGISTRY: "custom-registry" }).stdout,
-    `specific:${media}/decoders\ncustom-registry\n--help\n`,
-  );
-  const probe = run("--check-browser-media", "yes", { GST_REGISTRY: "do-not-use" });
-  assert.equal(probe.status, 0, probe.stderr);
-  assert.equal(probe.stdout, "packaged probe\n");
 });
 
 test("linux-x64 native release package and AppImage feed pass verification", async (t) => {
@@ -391,10 +304,6 @@ head -c 4096 /dev/zero > "$out"
   );
 
   const tools = { runtime: fakeRuntime, mksquashfs: fakeMksquashfs };
-  await assert.rejects(
-    buildLinuxReleaseAppImage({ root, tools, mediaDir: join(root, "missing-media") }),
-    /Incomplete Linux browser media payload: probe/,
-  );
   const built = await buildLinuxReleaseAppImage({ root, tools });
   assert.equal(built.version, VERSION);
 

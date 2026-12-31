@@ -28,11 +28,6 @@ fn main() {
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         std::fs::write(out.join("block.json"), rule.to_string()).unwrap();
     }
-    println!("cargo:rustc-check-cfg=cfg(linux_webkit)");
-    if cfg!(feature = "linux-webkit") && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
-        println!("cargo:rustc-cfg=linux_webkit");
-        build_wayland_host();
-    }
     println!("cargo:rerun-if-env-changed=TOT_APP_VERSION");
     let pkg_json = Path::new("../../package.json");
     println!("cargo:rerun-if-changed={}", pkg_json.display());
@@ -83,18 +78,4 @@ fn build_blood_orb() {
     assert!(status.success(), "Blood orb build failed");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=tot_paint");
-}
-
-fn build_wayland_host() {
-    let sources = Path::new("src/gtk_host/native");
-    println!("cargo:rerun-if-changed={}", sources.display());
-    let gtk = pkg_config::probe_library("gtk+-3.0").expect("GTK 3 development files");
-    let wayland = pkg_config::probe_library("wayland-client").expect("Wayland client development files");
-    cc::Build::new()
-        .includes(gtk.include_paths)
-        .includes(wayland.include_paths)
-        .include(sources)
-        .files(["gtk_bridge.c", "presented_pane.c", "presentation-time-protocol.c"].map(|p| sources.join(p)))
-        .flag_if_supported("-Wno-unused-parameter")
-        .compile("tot_wayland_host");
 }

@@ -7,8 +7,6 @@ publish = false
 [features]
 default = ["chromium", "blood-orb"]
 blood-orb = []
-# Compatibility browser for Linux builds without Chromium.
-linux-webkit = ["dep:wry", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:javascriptcore-rs"]
 bundled-desktop = []
 chromium = ["dep:browser-pane", "dep:browser-extensions", "dep:rustls", "dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
 
@@ -36,11 +34,10 @@ sha2 = "0.11"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std"] }
 uuid = { version = "1", features = ["v4"] }
 tungstenite = { version = "0.29", features = ["native-tls"] }
-# Work area desktop engines. WebKit is retained for compatibility builds.
+# Work area desktop browser.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 transcribe-cpp = "=0.6.0"
 
-raw-window-handle = "0.6"
 browser-pane = { path = "../../vendor/browser-pane", optional = true, features = ["engine"] }
 browser-extensions = { git = "https://github.com/anomalyco/opencode-rune", rev = "9f6f5a5cfb01d7f0dcb0d0c52968957459e84457", optional = true }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
@@ -54,34 +51,21 @@ browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "d160f8ea56a4
 browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "d160f8ea56a4535c1db68f5b516a1b74dcc33b3d", optional = true }
 png = { version = "0.18", optional = true }
 
-# Enable WKWebView clipping and the browser's native Mac controls.
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = { version = "0.18", default-features = false }
 block2 = "0.6.2"
 objc2 = "0.6.4"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAppearance", "NSEvent", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSSavePanel", "NSView", "NSWindow", "objc2-quartz-core", "block2"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGPath"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSNotification", "NSUserDefaults", "NSOperation", "NSSet", "NSString", "NSURL", "block2"] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics"] }
-wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKFindConfiguration", "WKFindResult", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationDelegate", "WKSnapshotConfiguration", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "block2"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Use the desktop sound server's routing (including PipeWire's PulseAudio service)
 # with CPAL's ALSA fallback on systems without one.
 cpal = { version = "0.18", default-features = false, features = ["pulseaudio"] }
-wry = { optional = true, version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
-gtk = { version = "0.19", optional = true }
-gdkx11 = { version = "0.19", optional = true }
-webkit2gtk = { optional = true, version = "3", features = ["v2_38"] }
-javascriptcore-rs = { version = "2", optional = true }
 x11-dl = "2.21"
 
 [build-dependencies]
 flate2 = "1"
 serde_json = "1"
-cc = "1"
-pkg-config = "0.3"
 
 [patch."https://github.com/anomalyco/rune"]
 rune = { path = "../../vendor/rune/crates/rune" }

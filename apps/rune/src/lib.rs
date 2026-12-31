@@ -6,8 +6,6 @@ mod browser;
 mod browser_engine;
 #[cfg(feature = "chromium")]
 pub(crate) mod browser_extensions;
-#[cfg(linux_webkit)]
-mod gtk_host;
 mod decisions;
 #[cfg(not(target_os = "ios"))]
 mod dictation;
@@ -55,7 +53,7 @@ pub(crate) fn main_chat_name() -> &'static str {
 }
 
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
-pub use browser::{Capability as BrowserCapability, prepare_process};
+pub use browser::Capability as BrowserCapability;
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
 use host::chat_updates::{ACTIVITY, MAIN, MAIN_STATUS, PROJECTS, THREADS};
 mod worker_history;
@@ -3224,10 +3222,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.catalog_loaded,
     );
     let orb_motion = s.surfaces.motion_enabled();
-    #[cfg(linux_webkit)]
-    // A decorative animation otherwise keeps submitting whole frames over a static page.
-    let orb_motion = orb_motion
-        && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
     if main_visible && let Some(updates) = &s.chat_updates {
@@ -3757,21 +3751,8 @@ fn run_desktop_window(
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app, quit)
     } else {
-        run_desktop_app(app)
+        app.try_run()
     }
-}
-
-fn run_desktop_app(app: App<State>) -> Result<(), String> {
-    #[cfg(linux_webkit)]
-    if !rune::is_headless() && browser::capability() == browser::Capability::NativeWindow {
-        match gtk_host::probe().map_err(|error| error.to_string()).and_then(|gpu| {
-            gtk_host::initialize().map(|()| gpu)
-        }) {
-            Ok(gpu) => return gtk_host::run(app, gpu),
-            Err(error) => eprintln!("tot-rune: Using the native browser companion: {error}"),
-        }
-    }
-    app.try_run()
 }
 
 // Closing the host window must keep the service reachable from paired devices. Quit is explicit.
@@ -3809,7 +3790,7 @@ fn run_hosting_window(
         _ => {}
     });
     if cfg!(target_os = "linux") || tray.is_ok() {
-        run_desktop_app(app.keep_running())
+        app.keep_running().try_run()
     } else {
         // Keep the app reachable if macOS could not create its tray item.
         app.on_close_request(|_, tx| {
