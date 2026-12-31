@@ -486,7 +486,13 @@ priv fn routine_order() -> str {
 }
 
 fn routine_history(host: Tx, tx: Tx, id: str, short: bool) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
-    let rows = statement(host,"SELECT value FROM tot_routine_runs WHERE ?1='' OR routine_id=?1 ORDER BY scheduled_for DESC LIMIT 20",[id.clone()])?
+    // Reading the page's oldest time first keeps the runs on the owner index,
+    // even for a routine with many. rowid keeps runs due at the same time in
+    // the order they were saved.
+    let rows = if id == "" { statement(host,"SELECT value FROM tot_routine_runs ORDER BY scheduled_for DESC,rowid LIMIT 20",[])? } else {
+        let oldest = scalar(host,"SELECT scheduled_for FROM tot_routine_runs WHERE routine_id=? ORDER BY scheduled_for DESC LIMIT 1 OFFSET 19",id,"")?
+        statement(host,"SELECT value FROM tot_routine_runs WHERE routine_id=? AND scheduled_for>=? ORDER BY scheduled_for DESC,rowid LIMIT 20",[id.clone(),oldest])?
+    }
     defer { let _ = SQLite.finish(rows) }
     let list: Vec<std.json.Value> = Vec.new()
     while next_row(rows)? {
