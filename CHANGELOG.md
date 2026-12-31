@@ -374,6 +374,7 @@
 - Eligible project routines can read several exact pull request snapshots in one tool call. Retries for cancelled GitHub deliveries report the cancelled run, and a failed CI event can be retried if its routine was not saved.
 
 - Recurring time-based Main Tot routines can continue from a verified previous result finished within 15 minutes when their saved configuration and provider context haven’t changed.
+- Tot uses much less CPU in the background on hosts with a long routine history. Checking for due routines no longer slows down as past runs add up.
 
 - Routines in desktop Settings show the trigger, next eligibility, last outcome, and whether a run continued. The status list no longer downloads full run histories. Eligible GitHub and webhook routines offer setup with explicit key replacement confirmation.
 
