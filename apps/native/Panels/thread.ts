@@ -83,10 +83,15 @@ function supersededStreamItem(frames: ChatThreadEvent[], index: number, thread: 
 export function receiveBatch(raw: string, thread: string, environment: string): string | null {
   let changed = false;
   const frames = JSON.parse(raw) as ChatThreadEvent[];
-  for (let index = 0; index < frames.length; index++) {
-    const frame = frames[index]!;
-    if (index + 1 < frames.length && supersededStreamItem(frames, index, thread)) continue;
-    changed = applyFrame(frame, thread) || changed;
+  if (frames.length <= 3) {
+    // A compacted reply is a message, a turn item and a sync marker.
+    for (const frame of frames) changed = applyFrame(frame, thread) || changed;
+  } else {
+    for (let index = 0; index < frames.length; index++) {
+      const frame = frames[index]!;
+      if (index + 1 < frames.length && supersededStreamItem(frames, index, thread)) continue;
+      changed = applyFrame(frame, thread) || changed;
+    }
   }
   if (!changed) return null;
   return window(environment) ?? JSON.stringify({ messages: [], observed: [], runs: [], children: [] });
