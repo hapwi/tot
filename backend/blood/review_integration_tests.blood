@@ -121,6 +121,25 @@ fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Are
     save_setting(h.host,"project-pins:$env",pins)?
     let full=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Worker-Revision: stale"],200)?
     assert full.get("projectBots")?==startup.get("projectBots")?
+    // Scoped reads change only which finished workers are sent, never the revision.
+    let bots=std.json.encode(full.get("projectBots")?)
+    let none=offline_http(h,"/api/act-as?inFlight=1","",["Origin: ${h.origin}","X-Tot-Settled-Workers: none"],200)?
+    assert attr(none,"workerRevision")==revision && none.get("projectBots")?==compact.get("projectBots")?
+    assert none.get_view("unfinishedWork").is_some() && none.get("activityWorkers")?==full.get("activityWorkers")?
+    let bot=scalar(h.host,"SELECT ?->>'$[1].id'",bots,"")?
+    assert bot!=""
+    let one_bot=offline_http(h,"/api/act-as?settledProject=$bot","",["Origin: ${h.origin}","X-Tot-Settled-Workers: selected"],200)?
+    assert attr(one_bot,"workerRevision")==revision && one_bot.get("projectBots")?.len()==1
+    assert one_bot.get("projectBots")?.at(0)?==full.get("projectBots")?.at(1)?
+    let missing=offline_http(h,"/api/act-as?settledProject=missing","",["Origin: ${h.origin}","X-Tot-Settled-Workers: selected"],200)?
+    assert missing.get("projectBots")?.len()==0
+    // The desktop sends the query alone and still receives every project. Startup ignores the scope.
+    for extra in ["X-Tot-Request: 1","X-Tot-Settled-Workers: other"] {
+        let desktop=offline_http(h,"/api/act-as?settledProject=$bot","",["Origin: ${h.origin}",extra.clone()],200)?
+        assert desktop.get("projectBots")?==full.get("projectBots")?
+    }
+    let restarted=offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Startup: 1","X-Tot-Settled-Workers: none"],200)?
+    assert restarted.get("projectBots")?==full.get("projectBots")?
     let detail = review_call(h,"read",1,"{}",200)?
     assert attr(detail,"body")=="Body 1" && detail.get("canMerge")? == .Bool(true) && detail.get("proof")?.len()==0
     assert detail.get("allChecks")? == wh_json(r#"[{"name":"check 0","status":"success","description":null,"url":"https://ci.example/0","required":true}]"#)?

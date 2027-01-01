@@ -65,7 +65,7 @@ struct TotWorkStatusIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let api = try shortcutClient()
-        let catalog: ShortcutCatalog = try await api.get("/api/act-as?inFlight=1")
+        let catalog: ShortcutCatalog = try await api.projectCatalog("inFlight=1", settledWorkers: .none)
         let summary = catalog.summary
         return .result(value: summary, dialog: "\(summary)")
     }
@@ -74,7 +74,8 @@ struct TotWorkStatusIntent: AppIntent {
 struct TotChatDestination: AppEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Tot conversation"
     static let defaultQuery = TotChatQuery()
-    let id, title: String
+    let id: String
+    let title: String
     let recipient: String?
     var displayRepresentation: DisplayRepresentation { .init(title: "\(title)") }
 }
@@ -84,7 +85,7 @@ struct TotChatQuery: EntityQuery {
         let api = try shortcutClient()
         guard api.record.canChat else { return [] }
         let instance = api.record.instanceId
-        let catalog: ShortcutCatalog = try await api.get("/api/act-as?inFlight=1")
+        let catalog: ShortcutCatalog = try await api.projectCatalog("inFlight=1", settledWorkers: .none)
         let main = TotChatDestination(id: instance + "/main", title: "Tot", recipient: nil)
         return [main] + (catalog.projectBots ?? []).map {
             TotChatDestination(id: instance + "/project/" + $0.id, title: $0.name, recipient: $0.id)
@@ -127,7 +128,10 @@ struct MessageTotIntent: AppIntent {
 struct TotSavedRoutine: AppEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Saved routine"
     static let defaultQuery = TotRoutineQuery()
-    let id, title, routineID, version: String
+    let id: String
+    let title: String
+    let routineID: String
+    let version: String
     var displayRepresentation: DisplayRepresentation { .init(title: "\(title)") }
 }
 

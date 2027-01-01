@@ -59,6 +59,7 @@
 - Edit & retry on desktop restores a message’s photos and files almost immediately on slow connections. The host makes the draft copies itself when it supports this, instead of sending every file to your computer and back.
 - Removed the code checkpoint picker from project and worker conversations on desktop and iPhone. You can ask Tot to review or undo changes in chat.
 - Check work and pending plan decisions, message Tot or a project, and start a saved routine from iPhone Shortcuts. Open reviews, terminals, routines and current work from the new Home Screen widget.
+- iPhone activity updates and project history use much less data when projects have many finished workers.
 - Respond to a running terminal from desktop or iPhone, including prompts and interrupts. Input follows the selected process and turns off while output is frozen.
 - Codex commands that print a lot of output finish sooner and write far less to disk. Several Codex workers printing at once no longer fail with a busy database, and stored output is unchanged.
 - Draft comments on either side of a pull request diff and post them together after checking the revision. A new push keeps your notes and blocks posting to outdated lines.

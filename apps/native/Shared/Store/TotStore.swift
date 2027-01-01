@@ -660,7 +660,7 @@ final class TotStore {
         guard let client = phoneDrawerAPI, phase == "Connected", personaEnvironment == key.environment,
               let query = key.botId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-"))) else { return nil }
         let stream = streamID
-        let catalog: Catalog? = try? await client.get("/api/act-as?settledProject=\(query)")
+        let catalog: Catalog? = try? await client.projectCatalog("settledProject=\(query)", settledWorkers: .selected)
         guard phoneDrawerAPI === client, streamID == stream, phase == "Connected", !Task.isCancelled,
               catalog?.environmentId == key.environment else { return nil }
         return catalog?.projectBots?.first { $0.id == key.botId }?.settledWorkers
@@ -1745,7 +1745,7 @@ final class TotStore {
             let environmentId: String?
         }
         let stream = streamID
-        let catalog: Catalog? = try? await api.get("/api/act-as?inFlight=1")
+        let catalog: Catalog? = try? await api.projectCatalog("inFlight=1", settledWorkers: .none)
         guard let catalog, (forDrawer ? phoneDrawerAPI : self.api) === api, stream == streamID,
               phase == "Connected", !Task.isCancelled else { return false }
         activityCatalogCurrent = true
