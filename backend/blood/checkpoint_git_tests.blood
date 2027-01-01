@@ -151,3 +151,36 @@ test "the settling margin keeps recently changed files out of the saved index" {
         })?
     }
 }
+
+test "a temporary clean filter cannot hide a same-size edit from the next checkpoint" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-transient-filter", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let repo = CheckpointGit { cwd:"$root/repo", index:"$root/index" }
+            let full = CheckpointGit { cwd:repo.cwd.clone(), index:"$root/full" }
+            let cache = "$root/saved"
+            seed_sh(root,r#"mkdir repo; cd repo; git init -q -b main
+                echo aa > demo; echo keep > unchanged; echo keep > '-with space'
+                i=0; while [ "$i" -lt 256 ]; do echo keep > "a$i"; i=$((i+1)); done
+                git add -A; git commit -qm base; echo bb > demo
+                touch -t 202001010000 demo unchanged ./-with\ space"#)?
+            let head = (git_output(repo,["rev-parse","HEAD"]) ?? "").trim()
+            assert git_output(repo,["read-tree",head.clone()]).is_some()
+            // Treat this fixture as settled without waiting for the production margin.
+            let settled = std.sys.Fs.lstat(repo.index)?.modified.ns/1000000000
+            let before = converted_entries(repo) ?? "failed"
+            assert before=="" && plain_checkout(repo)
+            seed_sh(repo.cwd,"git config filter.tmp.clean 'tr b a'; echo 'demo filter=tmp' > .git/info/attributes")?
+            assert git_output(repo,["add","-A","--","."]).is_some()
+            let filtered = (git_output(repo,["write-tree"]) ?? "").trim()
+            seed_sh(repo.cwd,"git config --remove-section filter.tmp; rm .git/info/attributes")?
+            assert plain_checkout(repo) && converted_entries(repo)==.Some("")
+            save_index(repo,cache,settled,before)
+            let expected = full_tree(full,head)
+            let actual = checkpoint_tree(repo,head,cache,SETTLED_SECONDS)
+            assert filtered!=expected
+            assert actual is .Some(CheckpointTree { seeded:true, .. })
+            assert tree_oid(actual)==expected
+        })?
+    }
+}

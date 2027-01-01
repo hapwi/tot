@@ -3,7 +3,7 @@
 ## Unreleased
 
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
-- On Linux, turns in large repositories finish faster once Tot has saved a checkout’s changes for the first time, and new conversations in that checkout start faster. Tot rereads only files that may have changed.
+- On Linux, repeat checkpoints in large repositories finish faster. Tot verifies file contents before reusing them, so the first checkpoint can take longer.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
 - Tot does less background work while idle and no longer stalls updates while checking a finished project report. After a verified shutdown, it reuses database checks, skips completed migrations and catches up on changed turns. Crashes and unexpected database changes still trigger a full check.
