@@ -67,7 +67,7 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
     true
 }
 
-fn hold_codex_queue(tx: Tx, cmd: std.json.Value, thread: str, provider: str, now: str, previous: i64) -> i64
+fn hold_codex_queue(tx: Tx, cmd: std.json.Value, thread: str, provider: str, now: str, previous: i64, failed_followup: str = "") -> i64
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let sequence = previous
     loop {
@@ -76,6 +76,9 @@ fn hold_codex_queue(tx: Tx, cmd: std.json.Value, thread: str, provider: str, now
             WHERE r.thread_id=? AND r.status='queued' AND coalesce(r.payload_json->>'queueHeld',0)=0
             ORDER BY r.ordinal LIMIT 1"#,thread,"")?
         if queued == "" { break }
+        if failed_followup!="" {
+            queued = first(tx,"SELECT json_set(?,'$.failedFollowupRunId',?)",[queued,failed_followup.clone()],"")?
+        }
         sequence = emit_thread(tx,cmd,"run.updated",queued,provider,"",now)?
     }
     sequence

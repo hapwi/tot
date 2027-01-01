@@ -99,6 +99,12 @@ fn append_message_with_handoff(tx: Tx, cmd: std.json.Value, provider: str, bindi
         record = scalar(tx,"SELECT json_set(?,'$.status','starting','$.queuePosition',NULL)",record,"")?
     } else if held || scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' AND payload_json->>'queueHeld'=1 LIMIT 1",id,"")? == "1" {
         record = scalar(tx,"SELECT json_set(?,'$.queueHeld',json('true'))",record,"")?
+        if id.starts_with("tot-project-bot:") && attr(cmd,"commandId")=="act-as:$message" {
+            let failed = scalar(tx,r#"SELECT payload_json->>'failedFollowupRunId' FROM orchestration_v2_projection_runs
+                WHERE thread_id=? AND status='queued' AND payload_json->>'queueHeld'=1
+                ORDER BY coalesce(payload_json->>'queuePosition',ordinal),ordinal LIMIT 1"#,id,"")?
+            if failed!="" { record = first(tx,"SELECT json_set(?,'$.failedFollowupRunId',?)",[record,failed],"")? }
+        }
     }
     let attempt_data = first(tx,r#"SELECT json_object('id',?,'runId',?,'attemptOrdinal',1,'rootNodeId',?,
         'providerInstanceId',?,'providerThreadId',?,'providerTurnId',NULL,'reason','initial','status','pending',

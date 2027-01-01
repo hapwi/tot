@@ -244,11 +244,6 @@ fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: 
     attr(std.json.decode<std.json.Value>(data)?,"id")
 }
 
-fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str) -> i64
-    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    finish_start_with_handoff(tx,cmd,body,provider,binding,run,now,.None)?
-}
-
 fn finish_start_with_handoff(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str, handoff: Option<HandoffPrep>) -> i64
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let key = attr(cmd,"commandId")

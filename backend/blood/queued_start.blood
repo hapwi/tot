@@ -60,11 +60,24 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
     let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('commandId',?,'threadId',?,'messageId',?)",
         [key.clone(),thread.clone(),attr(record,"userMessageId")],"")?)?
     let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,prior.instance,prior.driver,now)?
-    let _ = emit_thread(tx,cmd,"run.updated",std.json.encode(record),prior.instance,"",now)?
-    let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),prior.instance,"",now)?
-    emit_scope(tx,cmd,thread,prior.scope,run,attr(record,"rootNodeId"),binding,prior.instance,prior.cwd,now)?
+    start_queued_input(tx,cmd,value,prior.cwd,prior.scope,now,.None)?
+}
+
+// Normal promotion and an explicit post-failure handoff consume exactly one
+// queue entry and publish the same durable start and receipt.
+fn start_queued_input(tx: Tx, cmd: std.json.Value, value: std.json.Value, cwd: str, scope: str, now: str, handoff: Option<HandoffPrep>)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let key = attr(cmd,"commandId")
+    let thread = attr(cmd,"threadId")
+    let record = value.get("run") ?? std.json.Value.Null
+    let run = attr(record,"id")
+    let instance = attr(record,"providerInstanceId")
+    let binding = attr(record,"providerThreadId")
+    let _ = emit_thread(tx,cmd,"run.updated",std.json.encode(record),instance,"",now)?
+    let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),instance,"",now)?
+    emit_scope(tx,cmd,thread,scope,run,attr(record,"rootNodeId"),binding,instance,cwd,now)?
     let body = std.json.encode(value.get("message") ?? std.json.Value.Null)
-    let sequence = finish_start(tx,cmd,body,prior.instance,binding,run,now)?
+    let sequence = finish_start_with_handoff(tx,cmd,body,instance,binding,run,now,handoff)?
     register_codex_start(tx,key,thread)?
     let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "message.dispatch",
         accepted: now.clone(), sequence, status: "accepted", error: .None }

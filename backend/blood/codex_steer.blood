@@ -435,7 +435,10 @@ fn hold_after_failed_followup(tx: Tx, cmd: std.json.Value, run: str, provider: s
         ON e.thread_id=b.thread_id AND e.command_id='act-as:'||b.message_id AND e.effect_type='provider-turn.steer'
         JOIN orchestration_command_receipts c ON c.command_id='command:steer-requeue:'||e.effect_id
         WHERE b.thread_id=?1 AND b.run_id=?2 AND c.status='accepted' LIMIT 1"#,[thread.clone(),run.clone()],"")?
-    if moved!="" { let _ = hold_codex_queue(tx,cmd,thread,provider,now,0)? }
+    if moved!="" || first(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=? AND payload_json->>'resumedFollowupRunId' IS NOT NULL",
+        [thread.clone(),run.clone()],"")?=="1" {
+        let _ = hold_codex_queue(tx,cmd,thread,provider,now,0,run)?
+    }
 }
 
 // The steering message has its own receipt and may have been accepted

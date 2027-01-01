@@ -299,9 +299,9 @@ test "a host lost before turn completion keeps the reply and resends nothing" {
     }
 }
 
-test "a failed requeued follow-up leaves the remaining queue held and open to new messages" {
+test "a failed requeued follow-up holds later messages until explicitly resumed in order" {
     provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
-        for crash in [false,true] {
+        for scenario in ["failure","crash","twice"] {
             std.r#test.with_temp_dir("follow-failed", |dir: str| -> () {
                 let db = SQLite.open(":memory:")
                 defer { let _ = SQLite.close(db) }
@@ -314,7 +314,7 @@ test "a failed requeued follow-up leaves the remaining queue held and open to ne
                 let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
                 capture_checkpoint(db,capture)?
                 let next = followup_turn(db,"turn-2")?
-                if crash { recover_local_starts(db)? } else { followup_settle(db,next,"failed")? }
+                if scenario!="failure" { recover_local_starts(db)? } else { followup_settle(db,next,"failed")? }
                 let receipt = followup_post(db,turn.bot,"follow-request-1","new turn")?
                 assert attr(receipt,"status")=="unconfirmed" && member(receipt,"delivered").as_bool()==.Some(false)
                 assert member(receipt,"duplicate").as_bool()==.Some(true)
@@ -323,6 +323,50 @@ test "a failed requeued follow-up leaves the remaining queue held and open to ne
                 assert followup_queue(tx)?=="follow-request-2,follow-request-3"
                 assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='queued' AND payload_json->>'queueHeld'=1",[],"")?=="2"
                 assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="4"
+                let thread = turn.plan.thread.clone()
+                let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-2'",[],"")?
+                let later = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-3'",[],"")?
+                let failed = next.plan.run.clone()
+                assert !resume_project_queue(tx,thread,later,failed)?
+                assert !resume_project_queue(tx,thread,head,turn.plan.run)?
+                save_setting(tx,"stop:follow-request-3","true")?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                save_setting(tx,"stop:follow-request-3","false")?
+                save_setting(tx,"stopped-run:$failed","true")?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                save_setting(tx,"stopped-run:$failed","false")?
+                run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.restartQueueHold',1) WHERE run_id=?",[later.clone()])?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_remove(payload_json,'$.restartQueueHold') WHERE run_id=?",[later.clone()])?
+                let msg = scalar(tx,"SELECT message_id FROM tot_codex_queue WHERE run_id=?",later,"")?
+                let epoch = scalar(tx,"SELECT epoch FROM tot_project_grants WHERE message_id=?",msg,"")?
+                run_sql(tx,"UPDATE tot_project_grants SET epoch='other' WHERE message_id=?",[msg.clone()])?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                run_sql(tx,"UPDATE tot_project_grants SET epoch=? WHERE message_id=?",[epoch,msg])?
+                assert followup_queue(tx)?=="follow-request-2,follow-request-3"
+                assert transaction(db,true,|mut t: Tx| -> bool {
+                    resume_project_queue(t,thread,head,failed)?
+                })?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                assert followup_queue(tx)?=="follow-request-3"
+                let resumed = followup_turn(db,"turn-3")?
+                assert resumed.plan.run==head && resumed.plan.text.contains("/note next")
+                if scenario=="twice" {
+                    recover_local_starts(db)?
+                    assert !resume_project_queue(tx,thread,later,failed)?
+                    assert transaction(db,true,|mut t: Tx| -> bool {
+                        resume_project_queue(t,thread,later,head)?
+                    })?
+                } else {
+                    followup_settle(db,resumed,"completed")?
+                    let .Some(last_capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                    capture_checkpoint(db,last_capture)?
+                }
+                let last = followup_turn(db,"turn-4")?
+                assert last.plan.run==later && last.plan.text.contains("another")
+                followup_settle(db,last,"completed")?
+                assert followup_queue(tx)?==""
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.start'",[],"")?=="4"
             })?
         }
     }
