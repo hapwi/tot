@@ -107,6 +107,7 @@
 - Scroll up to load older messages without losing your place. Switching conversations on desktop keeps the selection and undo history in your unsent draft, including in Mini Chat.
 - Desktop chat uses less memory after you view pictures. Expired linked images and full-size photos are released within seconds, even if you move to another conversation.
 - On iPhone, older messages are reachable again on hosts that send the paging cursor separately. Long conversations update faster, and you can send or dictate while an earlier page loads.
+- Long chat history opens and scrolls back faster on iPhone.
 - Tot can check shared calendar openings and totals across duplicate records locally. Codex can call tools immediately in compact connected-app catalogs of up to 32 tools and loads larger catalogs on demand.
 - Connected apps reuse sessions during a reply and return results while streams stay open. Tot calls tools directly in small catalogs, searches larger catalogs on demand, and shows Codex the returned messages alongside structured data.
 - Tot can check available worker models before assigning work, confirm which model each thread selected, and keep independent teammates working when another requested provider is unavailable.

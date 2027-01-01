@@ -24,6 +24,7 @@ fn conversation_children(tx: Tx, thread: str) -> str needs { SQLite } fails { Db
 }
 
 // Keyset pagination keeps the boundary stable when a new message arrives.
+// Unary + keeps item lookups on the run index instead of scanning the thread.
 fn conversation_page(tx: Tx, thread: str, cursor: str, move children: Option<str> = .None) -> str needs { SQLite } fails { DbError } {
     let rows = statement(tx,r#"WITH boundary AS (
         SELECT created_at stamp,0 kind,rowid pos FROM orchestration_v2_projection_messages
@@ -44,9 +45,9 @@ fn conversation_page(tx: Tx, thread: str, cursor: str, move children: Option<str
           AND (?2='' OR (m.created_at,0,m.rowid)<(SELECT * FROM boundary))
         ORDER BY m.created_at DESC,m.rowid DESC LIMIT 81),
       items AS (SELECT json_object('id',coalesce((SELECT i.turn_item_id FROM orchestration_v2_projection_turn_items i
-          WHERE i.thread_id=?1 AND i.run_id=v.run AND i.payload_json->>'messageId'=v.id LIMIT 1),'message:'||id),
+          WHERE +i.thread_id=?1 AND i.run_id=v.run AND i.payload_json->>'messageId'=v.id LIMIT 1),'message:'||id),
           'ordinal',(SELECT i.ordinal FROM orchestration_v2_projection_turn_items i
-              WHERE i.thread_id=?1 AND i.run_id=v.run AND i.payload_json->>'messageId'=v.id LIMIT 1),
+              WHERE +i.thread_id=?1 AND i.run_id=v.run AND i.payload_json->>'messageId'=v.id LIMIT 1),
           'threadId',?1,'messageId',id,'runId',run,'type',role||'_message','role',role,'createdBy',author,
           'creationSource',source,'startedAt',created,'createdAt',created,'updatedAt',updated,
           'status',CASE WHEN streaming THEN 'running' ELSE 'completed' END,'streaming',json(CASE WHEN streaming THEN 'true' ELSE 'false' END),

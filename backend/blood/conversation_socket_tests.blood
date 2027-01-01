@@ -207,6 +207,28 @@ test "native history pages a large thread with tied timestamps and child activit
     }
 }
 
+test "native history matches items by thread and run" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let t = Tx { db: SQLite.open(":memory:") }
+        defer { let _ = SQLite.close(t.db) }
+        initialize(t.db)?
+        init_execution(t.db)?
+        for m in [("plain","'r1'"),("unsent","NULL"),("lost","'gone'"),("other","'r1'")] {
+            run_sql(t,"INSERT INTO orchestration_v2_projection_messages VALUES(?1,'tot-chat:s',${m.1},'root','assistant',0,?1,?1,json_object('text',?1))",[m.0.clone()])?
+        }
+        for i in [("item-plain","tot-chat:s","'r1'","5","plain"),("item-unsent","tot-chat:s","NULL","2","unsent"),
+                  ("item-lost","tot-chat:s","'r1'","3","lost"),("foreign","lead","'r1'","0","other")] {
+            run_sql(t,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+                VALUES(?1,?2,RUN,cast(?3 AS integer),'assistant_message','completed','now',json_object('messageId',?4))"#.replace("RUN",i.2),
+                [i.0.clone(),i.1.clone(),i.3.clone(),i.4.clone()])?
+        }
+        let page = conversation_page(t,"tot-chat:s","")?
+        assert scalar(t,r#"SELECT group_concat(v,' ') FROM (SELECT value->>'sourceItemId'||'='||coalesce(value->>'$.item.ordinal','none') v
+            FROM json_each(?,'$.projection.visibleTurnItems') ORDER BY v)"#,page,"")?==
+            "item-plain=5 message:lost=none message:other=none message:unsent=none"
+    }
+}
+
 test "queued promotion requires exact eligible runs and replays the saved receipt" {
     provide { SQLite.Blood, std.sys.Host } {
         let db = SQLite.open(":memory:")
