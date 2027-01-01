@@ -97,17 +97,16 @@ fn working_context_case(mut h: HandoffHost)
     let thread_bytes = starts[2].get("instructionBytes")?.as_i64() ?? -1
     assert main_bytes>0 && main_bytes<=700 && lead_bytes>0 && lead_bytes<=700 && thread_bytes==0
     std.sys.Stdio.eprintln("Developer instructions in bytes: main $main_bytes, lead $lead_bytes, managed thread $thread_bytes")
-    // Bound the schemas Codex sees before discovery, including any new
-    // workspace tools. Deferred schemas and raw transport bytes differ.
-    let budgets: Vec<i64> = [2600,7500,450]
+    // All three roles still have their entry points without eager schemas.
     let roles: Vec<str> = ["tot-chat:main","tot-project-bot:lead","thread"]
     for i in 0..roles.len() {
-        let eager = starts[i].get("direct")?
-        let bytes = starts[i].get("directBytes")?.as_i64() ?? -1
-        std.sys.Stdio.eprintln("${roles[i]} direct tools $eager, schema bytes $bytes")
-        assert bytes>0 && bytes<=budgets[i]
-        if i==2 { assert eager==wh_json(r#"["tot_submit_output"]"#)? }
-        else { assert eager.len()==wh_json(direct_tool_names(roles[i]))?.len() }
+        assert starts[i].get("direct")?.len()==0 && starts[i].get("directBytes")?.as_i64()==.Some(0)
+        let names = starts[i].get("tools")?
+        let routing = wh_json(if i==2 { r#"["tot_submit_output"]"# } else { direct_tool_names(roles[i]) })?
+        for j in 0..routing.len() {
+            assert first(h.tx,"SELECT count(*) FROM json_each(?) WHERE value=?",
+                [std.json.encode(names),routing.at(j)?.as_str() ?? ""],"")?=="1"
+        }
         assert std.json.encode(starts[i].get("tools")?).contains("tot_skills")
     }
     let main = attr(turns[0],"text")
@@ -227,10 +226,19 @@ test "Codex defers optional actions without moving connected apps or role bounda
         let raw = r#"{"tool":"tot_requests","namespace":"tot_optional","arguments":{"action":"read"}}"#
         let clean = codex_tool_params(tx,plan,wh_json(raw)?)?
         assert attr(clean,"namespace")=="" && attr(clean.get("arguments")?,"action")=="read"
+        let handoff = wh_json(raw.replace("tot_requests","tot_project_handoff").replace("tot_optional","tot_direct"))?
+        assert scalar(tx,r#"SELECT count(*) FROM json_each(?1) n,json_each(n.value,'$.tools') f
+            WHERE n.value->>'name'='tot_direct' AND f.value->>'name'='tot_project_handoff'
+              AND f.value->>'deferLoading'=1 AND f.value->>'type'='function'"#,tools,"")?=="1"
+        assert attr(codex_tool_params(tx,plan,handoff)?,"namespace")==""
         for invalid in [raw.replace("tot_optional","other"),raw.replace("tot_requests","tot_project_handoff"),
-                         raw.replace("tot_requests","app_find_slot")] {
+                         raw.replace("tot_optional","tot_direct"),raw.replace("tot_requests","app_find_slot")] {
             assert attr(codex_tool_params(tx,plan,wh_json(invalid)?)?,"namespace")!=""
         }
+        plan.thread="tot-persona:other"
+        let routine = wh_json(raw.replace("tot_requests","tot_routine"))?
+        assert attr(codex_tool_params(tx,plan,routine)?,"namespace")=="tot_optional"
+        assert attr(codex_tool_params(tx,plan,wh_json(std.json.encode(routine).replace("tot_optional","tot_direct"))?)?,"namespace")=="tot_direct"
         plan.driver="claude"
         assert attr(codex_tool_params(tx,plan,wh_json(raw)?)?,"namespace")=="tot_optional"
     }

@@ -251,21 +251,29 @@ fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u
 }
 
 const CODEX_OPTIONAL: str = "tot_optional"
+const CODEX_DIRECT: str = "tot_direct"
 
+// Eager function schemas break the prefix shared by new Codex threads. Keep
+// the role's entry points together so discovering them doesn't pull in the
+// entire workspace catalog. Existing namespaces and persona tools stay put.
 fn codex_tools(tx: Tx, thread: str, tools: str) -> str needs { SQLite } fails { DbError } {
+    let routing = if thread.starts_with("tot-persona:") { "" } else { CODEX_DIRECT }
     first(tx,r#"WITH catalog AS (
         SELECT json_insert(value,'$.type','function') item,
-            coalesce(value->>'type','function')='function'
-            AND (value->>'name' GLOB 'tot_*' OR value->>'name'='t3_thread_organize')
-            AND value->>'name' NOT IN (SELECT value FROM json_each(?2)) deferred
+            CASE WHEN coalesce(value->>'type','function')!='function'
+                OR (value->>'name' NOT GLOB 'tot_*' AND value->>'name'!='t3_thread_organize') THEN ''
+                WHEN value->>'name' IN (SELECT value FROM json_each(?2)) THEN ?3
+                ELSE ?4 END ns
         FROM json_each(?1))
         SELECT json_group_array(json(entry)) FROM (
-            SELECT item entry FROM catalog WHERE NOT deferred
+            SELECT item entry FROM catalog WHERE ns=''
             UNION ALL
-            SELECT json_object('type','namespace','name',?3,'description','Additional Tot tools for this conversation.',
+            SELECT json_object('type','namespace','name',ns,'description',
+                CASE WHEN ns=?3 THEN 'Tot tools: '||group_concat(item->>'name',', ')
+                    ELSE 'Additional Tot tools for this conversation.' END,
                 'tools',json_group_array(json_set(item,'$.deferLoading',json('true'))))
-            FROM catalog WHERE deferred HAVING count(*)>0)"#,
-        [tools.clone(),direct_tool_names(thread),CODEX_OPTIONAL],"[]")?
+            FROM catalog WHERE ns!='' GROUP BY ns)"#,
+        [tools.clone(),direct_tool_names(thread),routing,CODEX_OPTIONAL],"[]")?
 }
 
 priv fn codex_policy(mode: str, lead: bool=false) -> str fails { CodexError } {

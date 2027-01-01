@@ -27,6 +27,7 @@ priv fn run() needs { std.sys.Host }
     let buf = std.bytes.Bytes.new()
     let pos = 0u64
     let thread = ""
+    let namespaces: Map<str,str> = Map.new()
     loop {
         let line = fixture_io.read_line(mut buf,mut pos)?
         if line == "" { break }
@@ -45,6 +46,7 @@ priv fn run() needs { std.sys.Host }
                 thread = attr(params,"threadId")
                 if thread == "" { thread = "codex-${std.enc.hex_str(std.sys.Random.bytes(5)?)}" }
                 let catalog = fixture_io.codex_catalog(params.get("dynamicTools") ?? .Null)?
+                namespaces = catalog.namespaces.clone()
                 fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"cwd\":${params.get("cwd")?},\"sandbox\":${params.get("sandbox")?},\"instructionBytes\":${attr(params,"developerInstructions").len()},\"tools\":${std.json.encode(catalog.names)},\"direct\":${std.json.encode(catalog.direct)},\"directBytes\":${catalog.direct_bytes}}")?
                 send("{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$thread\"}}}")?
             }
@@ -125,7 +127,8 @@ priv fn run() needs { std.sys.Host }
                             }
                         }
                         let arguments = std.json.ObjectBuilder.finish(move arg)
-                        send("{\"id\":\"tool-$n\",\"method\":\"item/tool/call\",\"params\":{$base,\"tool\":${step.get("tool")?},\"arguments\":$arguments,\"callId\":\"call-$n-$turn\"}}")?
+                        let ns = namespaces.get(attr(step,"tool")) ?? ""
+                        send("{\"id\":\"tool-$n\",\"method\":\"item/tool/call\",\"params\":{$base,\"namespace\":\"$ns\",\"tool\":${step.get("tool")?},\"arguments\":$arguments,\"callId\":\"call-$n-$turn\"}}")?
                         loop {
                             let answer = fixture_io.read_line(mut buf,mut pos)?
                             if answer == "" { return }

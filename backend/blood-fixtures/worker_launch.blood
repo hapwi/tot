@@ -85,7 +85,8 @@ fn direct(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoE
     let _ = call(mut p,3,launch,put(args,"runtimeMode",.Str("full-access")),false)?
     let _ = call(mut p,4,"tot_thread_start",args,false)?
     let lead = call(mut p,5,launch,args,true)?
-    assert attr(lead,"threadId").starts_with("tot-project-bot:") && lead.get("projectId")? == id
+    assert attr(lead,"threadId").starts_with("tot-project-bot:") && attr(lead,"status") == "accepted"
+    assert !has(lead,"projectId") && !has(lead,"environmentId") && !has(lead,"runId") && !has(lead,"messageId")
     assert eq(call(mut p,6,launch,args,true)?,lead)
     let _ = call(mut p,7,launch,put(args,"brief",.Str("changed")),false)?
     std.sys.write_text("direct-receipt",std.json.encode(args))?

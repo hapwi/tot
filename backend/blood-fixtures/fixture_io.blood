@@ -3,16 +3,16 @@ namespace fixture_io
 // A Codex namespace is one catalog entry. Its children remain distinct
 // capabilities and are callable only by their advertised namespace.
 pub struct Catalog {
-    names: Vec<str>, deferred: Vec<str>, direct: Vec<str>, direct_bytes: u64
+    names: Vec<str>, namespaces: Map<str,str>, direct: Vec<str>, direct_bytes: u64
 }
 
 pub fn codex_catalog(entries: std.json.Value) -> Catalog fails { NotFound } {
-    let catalog = Catalog { names: [], deferred: [], direct: [], direct_bytes: 0 }
+    let catalog = Catalog { names: [], namespaces: Map.new(), direct: [], direct_bytes: 0 }
     for i in 0..entries.len() {
         let item = entries.at(i)?
         let name = item.get("name")?.as_str() ?? ""
         if item.get("type")? == .Str("namespace") {
-            assert name=="tot_optional" || name=="tot_apps"
+            assert name=="tot_direct" || name=="tot_optional" || name=="tot_apps"
             let tools = item.get("tools")?
             assert tools.len()>0
             for j in 0..tools.len() {
@@ -20,7 +20,7 @@ pub fn codex_catalog(entries: std.json.Value) -> Catalog fails { NotFound } {
                 assert tool.get("type")? == .Str("function") && tool.get("deferLoading")? == .Bool(true)
                 let id = tool.get("name")?.as_str() ?? ""
                 catalog.names.push(id.clone())
-                if name=="tot_optional" { catalog.deferred.push(id.clone()) }
+                catalog.namespaces.insert(id.clone(),name.clone())
             }
         } else {
             assert item.get("type")? == .Str("function")
@@ -32,10 +32,12 @@ pub fn codex_catalog(entries: std.json.Value) -> Catalog fails { NotFound } {
     catalog
 }
 
-// Scripted peers dispatch on the message before Main's project directory.
+// Scripted peers dispatch on the message before Main's work and project context.
 pub fn scenario_text(prompt: str) -> str {
     let end = prompt.find("\n\n[Tot main chat, inputId ") ?? prompt.len()
-    prompt[0..end].clone()
+    let message = prompt[0..end]
+    let work = message.find("\n\nCurrent work (up to six, verify status, no new requests):\n") ?? message.len()
+    message[0..work].clone()
 }
 
 // Discovery uses the plain app server. Conversation turns use Tot's

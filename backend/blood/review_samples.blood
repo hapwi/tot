@@ -17,6 +17,37 @@ priv fn review_tail(text: str, limit: u64) -> str {
 // evidence, even if a shell redirected the output to a log.
 const REVIEW_CHECK_COMMAND: str = r#"(?i)(?:^(?:\S+ -[cl]+ ['"]?)?|(?:\n|&&|;)\s*)(?:env\s+)?(?:[a-z_]\w*=\S*\s+)*(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|(?:\S*/)?python[\d.]*(?: -[a-z]+)* -m (?:unittest|pytest)|git diff --check|pytest|vitest|jest)\b"#
 
+// Shell conditions such as "if test -f ..." are not test runners.
+fn review_check_command(checks: regex.Matcher, command: str) -> bool {
+    if !command.contains(" test ") { return regex.is_match(checks,command) }
+    regex.is_match(checks,command.replace("if test ","if [ ").replace("while test ","while [ ").replace("until test ","until [ "))
+}
+
+// A provider can group code and tests under one item ID. Sample each
+// verified update before clipping, keeping a single citation for the batch.
+// For moves, unknown headers or mismatched metadata use the original diff.
+priv fn review_batch(tx: Tx, id: str, file: str, item: std.json.Value, diff: str) -> str
+    needs { SQLite } fails { DbError } {
+    let changes = item.get("changes") ?? std.json.Value.Null
+    if changes.len()<2 || changes.len()>4 || !diff.starts_with("diff --git ") || diff.len()>24000 { return "" }
+    let parts = diff.split("\ndiff --git ")
+    if parts.len()!=changes.len() { return "" }
+    let excerpts: Vec<str> = []
+    for i in 0..parts.len() {
+        let change = changes.at(i) ?? std.json.Value.Null
+        let path = attr(change,"path")
+        if path=="" || units(path)>160 || (i==0 && path!=file) ||
+           attr(change,"operation")!="update" || change.get_view("oldPath").is_some() { return "" }
+        let section = if i==0 { parts[i].clone() } else { "diff --git ${parts[i]}" }
+        if i+1<parts.len() { section = "$section\n" }
+        let hunk = std.text.strip_prefix(section,patch_section(path,path,"update","")) ?? ""
+        if !hunk.starts_with("@@ ") { return "" }
+        excerpts.push(first(tx,"SELECT json_object('file',?,'excerpt',?)",[path,reply_excerpt(hunk,540)],"")?)
+    }
+    first(tx,"SELECT json_set(?1->0,'$.id',?2,'$.also',json_remove(?1,'$[0]'))",
+        ["[${std.text.join(excerpts,",")}]",id.clone()],"")?
+}
+
 // Keep evidence transient. Inspect both complete fields before taking an
 // excerpt. A failed check supplies context only and never receives a citation.
 fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
@@ -57,7 +88,7 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
         }
         let text = if change { attr(item,"diffStr") } else { attr(item,"output") }
         if change && text=="" { text=attr(item,"newStr") }
-        let check = !change && regex.is_match(checks,name)
+        let check = !change && review_check_command(checks,name)
         // Scripted edits may have no file_change item. Keep the newest
         // printed diff alongside subsequent checks rather than a pre-edit diff.
         let diff = !change && !saw_diff && changes==0 && text.contains("\n@@ ") &&
@@ -66,10 +97,18 @@ fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails {
         if !change && !check && ((!diff && commands.len()>0) || column(rows,3)?!="1") { continue }
         if (!check && text.trim()=="") || regex.is_match(secrets,name) || regex.is_match(secrets,text) { continue }
         if change {
-            files.push(first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
-                [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?)
+            let batch = review_batch(tx,column(rows,0)?,name,item,text)?
+            if batch!="" { files.push(batch) }
+            else {
+                files.push(first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
+                    [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?)
+            }
         } else {
-            let ok = column(rows,3)?=="1"
+            // A successful filter at the end of a pipeline can mask a
+            // failing unittest run. Preserve its actual shell exit code.
+            let masked = check && name.contains("-m unittest") &&
+                (text.starts_with("FAILED (") || text.contains("\nFAILED ("))
+            let ok = column(rows,3)?=="1" && !masked
             // A single shell tool call can edit, print the diff and run the
             // checks. Keep both ends of the command and a bounded result.
             let compound = check && (name.contains("\n") || name.contains("&&") || name.contains(";"))

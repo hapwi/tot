@@ -128,7 +128,7 @@ priv fn tool_catalog_insert(mut catalog: ContextToolCatalog, ns_opt: Option<str>
     let name = opt_str(tool, "name") ?? (opt_str(tool, "type") ?? "")
     let group = match ns_opt {
         .Some(ns) if ns == "mcp__tot" || ns == "mcp__tot_direct" => context_tool_group(name),
-        .Some(ns) if ns == CODEX_OPTIONAL => "Tot tools",
+        .Some(ns) if ns == CODEX_OPTIONAL || ns == CODEX_DIRECT => "Tot tools",
         .Some(ns) if ns == "tot_apps" => "Connected apps",
         .Some(ns) if ns == "mcp__cua_repl" => "Computer use",
         .Some(ns) if ns.starts_with("mcp__") => "Connected apps",

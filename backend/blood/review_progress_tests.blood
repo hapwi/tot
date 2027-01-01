@@ -99,6 +99,86 @@ test "warm review citations bind to inspected provider items and survive exact r
     }
 }
 
+test "review notice keeps code and tests from a single verified batch under one citation" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let target = r#"{"taskId":"task","threadId":"worker","runId":"run","revision":0,"plan":{"criteria":["Rename"],"proof":"execution"}}"#
+        let code = "@@ -1 +1 @@\n-Title\n+Renamed\n"
+        let test_diff = "@@ -2 +2 @@\n-assert title\n+assert renamed\n"
+        let first_diff = patch_section("title","title","update",code)
+        let second = patch_section("test","test","update",test_diff)
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
+          ('turn-item:provider:batch','worker','run',1,'file_change','completed','now',
+          json_object('fileName','title','diffStr',?,'changes',json('[{"operation":"update","path":"title"},{"operation":"update","path":"test"}]')))"#,
+          ["$first_diff$second"])?
+        let notice = review_inspect(tx,tx,target,"key","null","lead",true)?
+        assert first(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.evidence')=1 AND ?1->>'$.evidence[0].id'='e1'
+            AND ?1->>'$.evidence[0].file'='title' AND ?1->>'$.evidence[0].excerpt'=?2
+            AND ?1->>'$.evidence[0].also[0].file'='test' AND ?1->>'$.evidence[0].also[0].excerpt'=?3"#,
+            [notice,code,test_diff],"")?=="1"
+        assert scalar(tx,"SELECT ?->>'$.refs.e1'",setting(tx,"key","null")?,"")?=="turn-item:provider:batch"
+        run_sql(tx,"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.changes[1].path','other')",[])?
+        let mismatch = review_samples(tx,"worker","run")?
+        assert !mismatch.contains("also") && scalar(tx,"SELECT ?->>'$[0].excerpt'",mismatch,"")?=="$first_diff$second"
+        run_sql(tx,"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.changes[1].path','test','$.diffStr',?)",
+            ["$first_diff$second+token=private"])?
+        assert review_samples(tx,"worker","run")?=="[]"
+    }
+}
+
+test "review notice separates an earlier failure from citable rerun evidence" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let target = r#"{"taskId":"task","threadId":"worker","runId":"run","revision":2,
+            "plan":{"goal":"Adjust the fallback","context":"local only","criteria":["Handles blanks","Preserves names"],"proof":"execution"}}"#
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
+            ('turn-item:provider:bad','worker','run',1,'command_execution','failed','now',
+               '{"input":"bun test","exitCode":1,"output":"blank case failed"}'),
+            ('turn-item:provider:good','worker','run',2,'command_execution','completed','now',
+               '{"input":"bun test","exitCode":0,"output":"both passed"}'),
+            ('answer','worker','run',3,'assistant_message','completed','now',
+               '{"text":"Files: greet.py\nChecks: worker summary\nLimitations: offline"}')"#,[])?
+        let notice = review_inspect(tx,tx,target,"key","null","lead",true)?
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.criteria[1]'='Preserves names' AND ?1->>'progressRequired'=1
+            AND ?1->>'$.failedChecks[0].exitCode'=1 AND ?1->>'$.failedChecks[0].ordinal'=1
+            AND ?1->>'$.failedChecks[0].excerpt'='blank case failed' AND ?1->>'$.failedChecks[0].id' IS NULL
+            AND json_array_length(?1,'$.evidence')=1 AND ?1->>'$.evidence[0].id'='e1'
+            AND ?1->>'$.evidence[0].ordinal'=2 AND ?1->>'$.evidence[0].excerpt'='both passed'
+            AND ?1->>'context'='local only' AND ?1->>'$.workerClaims.limitations'='offline'
+            AND ?1->'plan' IS NULL"#,notice,"")?=="1"
+        assert !notice.contains("worker summary")
+        let prior = setting(tx,"key","null")?
+        let accept = r#"{"action":"accept","runId":"run","findings":["Blank case passed","Names passed"],"evidenceIds":["e1"]}"#
+        assert review_decide(tx,target,"key",prior,"lead",std.json.decode<std.json.Value>(accept.replace("e1","turn-item:provider:bad"))?)?==""
+        let full = review_inspect(tx,tx,target,"key",prior,"lead")?
+        assert full.contains("Adjust the fallback") && full.contains("worker summary") && full.contains("blank case failed")
+        assert review_decide(tx,target,"key",setting(tx,"key","null")?,"lead",std.json.decode<std.json.Value>(accept)?)?!=""
+        run_sql(tx,"UPDATE orchestration_v2_projection_turn_items SET ordinal=4 WHERE status='failed'",[])?
+        assert review_inspect(tx,tx,target,"new","null","lead",true)?==""
+        assert setting(tx,"new","")?==""
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET status='completed',
+            payload_json='{"input":"python3 -m unittest 2>&1 | grep FAIL","exitCode":0,"output":"Ran 3 tests\nFAILED (failures=3)"}'
+            WHERE status='failed'"#,[])?
+        assert review_inspect(tx,tx,target,"masked","null","lead",true)?==""
+        let masked = review_inspect(tx,tx,target,"masked","null","lead")?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.evidence')=1
+            AND ?1->>'$.failedChecks[0].exitCode'=0 AND ?1->>'$.failedChecks[0].id' IS NULL
+            AND ?1->>'$.failedChecks[0].excerpt' LIKE '%FAILED (failures=3)'"#,masked,"")?=="1"
+    }
+}
+
 test "third correction requires progress and fresh evidence and rejects repeated work" {
     provide { SQLite.Blood, std.sys.Host } {
         let db = SQLite.open(":memory:")

@@ -1,6 +1,7 @@
 namespace tot
 
-// Keep routing visible across providers. Both discovery paths use the same role list.
+// MCP clients need direct entry points alongside search and call. Codex can
+// discover the same functions from a deferred namespace.
 fn direct_tool_names(thread: str) -> str {
     if thread.starts_with("tot-chat:") { return r#"["tot_projects","tot_project_handoff","tot_recall"]"# }
     if thread.starts_with("tot-project-bot:") {

@@ -4,16 +4,16 @@ namespace tot
 // project, checkout, access mode, parent or provider session.
 fn delegate_schema() -> str {
     r#"[{"type":"function","name":"tot_thread_start",
-        "description":"Start an independent development thread for changes, builds or tests. Reuse clientRequestId on retry. Continue existing work with tot_worker_control.",
+        "description":"Start new work. For retries reuse clientRequestId. For follow-ups use tot_worker_control.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId","readOnly"],
-          "properties":{"task":{"type":"string","description":"Include the goal, relevant context, constraints, approvals and checks. Tot captures commands and file changes for review."},
-            "title":{"type":"string","description":"Short, distinct name for this assignment in the project."},"clientRequestId":{"type":"string"},
-            "outputSchema":{"type":"object","description":"Optional JSON Schema for a structured result. Retrieve output from worker control read or review."},
-            "isolation":{"type":"string","enum":["shared","worktree"],"description":"Independent work defaults to an isolated worktree from the remote default branch. Omit to honor project preferences. Use shared only when the user wants the registered checkout."},
-            "baseRef":{"type":"string","description":"For stacked work only, an existing local branch or full commit. Omit for independent tasks."},
-            "readOnly":{"type":"boolean","description":"False for edits, true for inspection. With restricted edit access, changes require an isolated worktree. Respect the requested checkout."},
-            "prepare":{"type":"boolean","description":"Set false when setup or installing dependencies is out of scope. Never installs for read-only or shared work."},
-            "target":{"type":"object","description":"For a specific worker use providerInstanceId and model from tot_worker_control models. Omit for the saved default.","additionalProperties":false,"required":["model"],
+          "properties":{"task":{"type":"string","description":"Goal, constraints, approvals and checks. Tot captures commands and edits."},
+            "title":{"type":"string","description":"Short, distinct title."},"clientRequestId":{"type":"string"},
+            "outputSchema":{"type":"object","description":"JSON Schema for structured output. Read via worker control or review."},
+            "isolation":{"type":"string","enum":["shared","worktree"],"description":"Omit for project defaults. Use shared only for a requested in-place edit or inspection."},
+            "baseRef":{"type":"string","description":"Existing local branch or full commit for stacked work only."},
+            "readOnly":{"type":"boolean","description":"False for edits, true for inspection. Restricted edits require a worktree."},
+            "prepare":{"type":"boolean","description":"False to skip worktree setup and dependency installation."},
+            "target":{"type":"object","description":"Override the saved model using tot_worker_control models.","additionalProperties":false,"required":["model"],
               "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
                 "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thought_level":{"type":"string"},"thinking":{"type":["boolean","string"]},"variant":{"type":"string"},"agent":{"type":"string"}}}}}}}}]"#
 }
@@ -50,6 +50,8 @@ priv fn codex_grants(tx: Tx, thread: str, instance: str) -> str needs { SQLite }
 // Include only advertised tool definitions, never tokens or per-turn inputs.
 fn codex_catalog(tx: Tx, thread: str, driver: str, instance: str = "codex") -> str needs { SQLite } fails { DbError } {
     if driver!="codex" { return "" }
+    // Moving a function behind discovery alone does not invalidate a warm
+    // session. Both its original bare calls and new scoped calls are accepted.
     let exposure = "$CODEX_OPTIONAL\n${direct_tool_names(thread)}"
     let tools = if thread.starts_with("tot-chat:") { main_tools(tx)? }
         else if thread.starts_with("tot-project-bot:") { project_tools(tx)? }
@@ -402,7 +404,7 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
             if plan.thread.starts_with("tot-project-bot:") {
                 let task = first(tx,"SELECT json_set(?,'$.taskId',?)",[receipt,attr(entry,"messageId")],"")?
                 if scalar(tx,"SELECT 1 FROM tot_thread_waits WHERE worker_run=?",run,"")?=="1" {
-                    task = scalar(tx,"SELECT json_patch(json_object('next','End this turn after dispatch. Review will resume automatically. Do not poll.'),?)",task,"")?
+                    task = scalar(tx,"SELECT json_patch(json_object('next','End this turn. Review resumes automatically. Do not poll.'),?)",task,"")?
                 }
                 return checkout_receipt(tx,thread,task)?
             }
@@ -442,10 +444,12 @@ fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) ->
 // Strip only the Codex discovery wrapper. All existing role, grant,
 // session, turn and argument checks still run in the original handlers.
 fn codex_tool_params(tx: Tx, plan: CodexStart, params: std.json.Value) -> std.json.Value needs { SQLite } fails { DbError } {
-    if plan.driver!="codex" || attr(params,"namespace")!=CODEX_OPTIONAL { return params.clone() }
+    let ns = attr(params,"namespace")
+    if plan.driver!="codex" || (ns!=CODEX_DIRECT && ns!=CODEX_OPTIONAL) { return params.clone() }
     let tool = attr(params,"tool")
-    if (!tool.starts_with("tot_") && tool!="t3_thread_organize") || !provider_slug(tool) ||
-        direct_tool_names(plan.thread).contains("\"$tool\"") { return params.clone() }
+    if (!tool.starts_with("tot_") && tool!="t3_thread_organize") || !provider_slug(tool) { return params.clone() }
+    let direct = direct_tool_names(plan.thread).contains("\"$tool\"")
+    if direct!=(ns==CODEX_DIRECT) || (direct && plan.thread.starts_with("tot-persona:")) { return params.clone() }
     let raw = scalar(tx,"SELECT json_remove(?,'$.namespace')",std.json.encode(params),"")?
     std.json.decode<std.json.Value>(raw) ?? .Null
 }

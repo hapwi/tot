@@ -18,11 +18,8 @@ priv fn inspection_files_case(mut h: HandoffHost, granted: bool) needs { std.sys
     let _ = wh_event(h,"tool",5)?
     let start = wh_event(h,"thread/start",2)?
     assert std.json.encode(start.get("tools")?).contains("tot_thread_files")==granted
-    let direct = start.get("direct")?
-    let bytes = start.get("directBytes")?.as_i64() ?? -1
-    assert bytes>0 && bytes<=900
-    if granted { assert direct==wh_json(r#"["tot_submit_output","tot_thread_files"]"#)? }
-    else { assert direct==wh_json(r#"["tot_submit_output"]"#)? }
+    assert std.json.encode(start.get("tools")?).contains("tot_submit_output")
+    assert start.get("direct")?.len()==0 && start.get("directBytes")?.as_i64()==.Some(0)
     let read = wh_event(h,"tool",2)?
     assert flag(read,"ok")==granted && attr(read,"text").contains("blue sample")==granted
     for i in 3..6 {

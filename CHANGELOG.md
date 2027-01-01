@@ -13,6 +13,7 @@
 - Viewing Tot keeps recently used project bots ready for follow-ups. Background work keeps the worker, its project bot and Tot active even after you leave the chat.
 - Viewing Tot or a project lead keeps its recently used threads ready for follow-ups. Codex leads can review results without restarting their session. Each review keeps its own permissions.
 - Project follow-ups use fewer input tokens. Tot can forward a correction in your own words and send shorter updates while keeping full handoff details in chat. Leads still check the evidence before accepting work.
+- New Codex threads load Tot tools on demand. Project leads can review code and test changes together, see earlier failed checks separately and verify a correction against the instruction the thread received.
 - Follow-ups in Tot, project chats and worker threads reuse the live provider session when possible. Chat shows when a provider is starting, reconnecting, resuming a session or starting MCP servers.
 - Read-only project threads can inspect text files in their assigned checkout without starting a shell when their lead has edit access.
 - Claude, Pi, Grok, Antigravity and OpenCode can find optional tools and connected apps on demand. Codex now defers small app catalogs too, and resumed project threads pick up changes to app access.

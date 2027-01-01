@@ -10,7 +10,7 @@ struct Peer {
     context: str = ""
     quote: str = ""
     tools: Vec<str>
-    deferred: Vec<str> = []
+    namespaces: Map<str,str>
     prefix: str = "call"
 }
 
@@ -78,7 +78,7 @@ fn complete(p: Peer, status: str) needs { std.sys.Stdio } fails { std.sys.IoErro
 }
 fn rpc(mut p: Peer, id: std.json.Value, tool: str, args: std.json.Value, expected: Option<bool>) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
     let key = id.as_str() ?? std.json.encode(id)
-    let ns = if p.deferred.contains(tool) { r#""namespace":"tot_optional","# } else { "" }
+    let ns = if (try p.namespaces.get(tool)) is .Ok(name) { "\"namespace\":\"$name\"," } else { "" }
     send("{\"method\":\"item/tool/call\",\"id\":$id,\"params\":{${base(p)},${ns}\"tool\":\"$tool\",\"callId\":\"${p.prefix}-$key\",\"arguments\":$args}}")?
     let answer = read(mut p)?
     assert answer.get("id")? == id
@@ -113,7 +113,7 @@ priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     let args = std.os.args()
     let cwd = std.sys.Fs.resolve(".")?
     let main_chat = cwd.ends_with("/tot-dev.execution/workspace")
-    let p = Peer { buf: std.bytes.Bytes.new(), main_chat, cwd: cwd.clone(), tools: [] }
+    let p = Peer { buf: std.bytes.Bytes.new(), main_chat, cwd: cwd.clone(), tools: [], namespaces: Map.new() }
     let hello = request(mut p,"initialize")?
     if exists("exit-before-initialize")? { return 2 }
     reply(hello,r#"{"userAgent":"offline/0.171.0"}"#)?
@@ -179,7 +179,7 @@ priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     let dynamic = s.get("dynamicTools") ?? .Null
     let catalog = fixture_io.codex_catalog(dynamic)?
     p.tools = catalog.names.clone()
-    p.deferred = catalog.deferred.clone()
+    p.namespaces = catalog.namespaces.clone()
     let (scenario, access, worker) = classify(mut p,s,t,resume)?
     let delivery = if access != "" { access.clone() } else { scenario.clone() }
     fixture_io.append(if scenario=="project-launch" || scenario=="project-return" { "lead-deliveries" } else { "deliveries" },delivery)?

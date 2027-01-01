@@ -1,7 +1,7 @@
 namespace tot
 
 const REVIEW_FILES_TOOL: str = r#"{"name":"tot_project_files",
-    "description":"After tot_project_review inspect, read evidence by relative path in the inspected thread's checkout. Use nextOffset for long files and directory listings. Assign new investigations and edits to the thread.",
+    "description":"Read a relative path in the inspected thread's checkout. A notice with evidence already counts as inspection. Use nextOffset for long files and directories. Assign edits to the thread.",
     "inputSchema":{"type":"object","properties":{"action":{"enum":["list","read"]},"path":{"type":"string"},
         "offset":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}}"#
 

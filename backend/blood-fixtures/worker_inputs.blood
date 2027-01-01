@@ -86,7 +86,13 @@ fn classify(mut p: Peer, s: std.json.Value, t: std.json.Value, resume: bool) -> 
     }
     if scenario.starts_with("Project lead reports for request") {
         assert p.main_chat && resume && scenario.contains("request-00000001")
-        assert scenario.contains("tot-project-bot:") && scenario.contains("run:thread:")
+        let reports = scenario.split("Reports: ")
+        assert reports.len()==2
+        let lead = parse(reports[1])?.at(0)?
+        let worker = lead.get("workers")?.at(0)?
+        assert lead.get("projectId")? == parse(std.sys.Fs.read_text("direct-receipt")?)?.get("projectId")?
+        assert !has(lead,"threadId") && !has(lead,"runId") && !has(lead,"messageId")
+        assert attr(worker,"threadId")!="" && !has(worker,"runId") && !has(worker,"reviewRunId")
         if failed(isolation()?) { assert scenario.contains("failed") }
         else { assert scenario.contains("finished") }
         scenario = "worker-report"
