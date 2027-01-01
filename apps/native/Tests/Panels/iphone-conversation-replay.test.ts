@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { build } from "vite-plus";
-import { nativeMessage, nativeProjection } from "./fixtures/native-projection.ts";
+import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 
 test("iPhone projects an ordered replay once and ignores replayed duplicates", async () => {
   const bundle = await build({
@@ -170,4 +170,40 @@ test("iPhone projects an ordered replay once and ignores replayed duplicates", a
       { id: "human-literal", role: "user", text: relay, createdBy: undefined, senderThreadId: undefined },
     ],
   );
+
+  const streamSnapshot = {
+    kind: "snapshot", snapshotSequence: 0, hasMoreHistory: true, historyCursor: "older",
+    latestLocalTurnOrdinal: 6, projection: nativeProjection(),
+  };
+  const stream = (sequence: number, text: string, ordinal = 7) => {
+    const frame = partial(sequence, text, true);
+    return { ...frame, event: { ...frame.event, payload: {
+      ...frame.event.payload, ordinal, runId: "run", nodeId: "node", status: "running",
+    } } };
+  };
+  const pair = (sequence: number, text: string) => [
+    { kind: "event", sequence, event: {
+      type: "message.updated", threadId: "thread",
+      payload: { ...nativeMessage("partial", { role: "assistant" }), runId: "run", nodeId: "node", streaming: true, text },
+    } },
+    stream(sequence + 1, text),
+  ];
+  const streamReplay = [
+    ...pair(1, "A"), ...pair(3, "AB"), stream(6, "ABC"),
+    stream(6, "duplicate"), stream(5, "stale"), item(7, 8, "next", "Next"),
+  ];
+  receive([streamSnapshot]);
+  let sequential;
+  for (const frame of streamReplay) sequential = receive([frame]) ?? sequential;
+  assert.deepEqual(rows(sequential), ["ABC", "Next"]);
+  assert.deepEqual(receive([streamSnapshot, ...streamReplay]), sequential);
+  assert.equal(receive(streamReplay), null);
+  assert.deepEqual(rows(receive([streamSnapshot, stream(1, "old", 5), stream(2, "still old", 5)])), []);
+  assert.deepEqual(rows(receive([
+    streamSnapshot, ...pair(1, "A"), ...pair(3, "AB"),
+    { kind: "event", sequence: 5, event: {
+      type: "run.updated", threadId: "thread", payload: nativeRun("run", "thread", "rolled_back"),
+    } },
+    stream(6, "hidden"), stream(7, "still hidden"),
+  ])), []);
 });
