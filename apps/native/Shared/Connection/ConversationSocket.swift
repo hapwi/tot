@@ -46,6 +46,9 @@ final class ConversationSocket {
     /// Advance only with batches handed to the retained projection.
     private(set) var sequence: Int?
     private var threadBatch: [[String: Any]] = []
+    private var replyText = ReplyTextStream()
+    /// Falls back to whole replies if an append ever fails to line up with the text held here.
+    private var acceptsTextAppends = true
     private var subscribeFailures = 0
     private var resubscribe: Task<Void, Never>?
     private var reconnectAttempts = 0
@@ -337,6 +340,7 @@ final class ConversationSocket {
         synchronized = false
         onAvailability(false)
         var input: [String: Any] = ["threadId": target.threadId, "acceptBoundedSnapshot": true, "acceptCompactTurnItems": true, "requestCompletionMarker": true]
+        if acceptsTextAppends { input["acceptTextAppends"] = true }
         if let sequence { input["afterSequence"] = sequence }
         send(["_tag": "Request", "id": id, "tag": "orchestration.subscribeThread", "payload": input, "headers": []], on: channel)
     }
@@ -354,9 +358,17 @@ final class ConversationSocket {
         }
     }
 
-    func receiveThreadChunk(_ values: [Any]) {
+    /// Returns false, publishing nothing, when the chunk extends text this client does not hold.
+    /// The caller drops the channel, and the next subscription resumes from the published cursor.
+    @discardableResult
+    func receiveThreadChunk(_ values: [Any]) -> Bool {
+        guard let values = replyText.restore(values) else {
+            acceptsTextAppends = false
+            return false
+        }
         for value in values { receive(value) }
         if synchronized { flushThreadBatch() }
+        return true
     }
 
     // A large newest message travels over authenticated HTTP. Restore it before
@@ -383,6 +395,7 @@ final class ConversationSocket {
     func endThreadDelivery() {
         // A retry starts at the last published cursor, never halfway through catch-up.
         threadBatch.removeAll(keepingCapacity: true)
+        replyText = ReplyTextStream()
         synchronized = false
         onAvailability(false)
     }
@@ -545,7 +558,7 @@ final class ConversationSocket {
                             guard self.socket === channel, subscription == requestId else { return }
                             values[index] = try Self.restoringNewestPage(page, in: snapshot, thread: target.threadId)
                         }
-                        receiveThreadChunk(values)
+                        guard receiveThreadChunk(values) else { return }
                     }
                     // The server holds the next chunk until this one is acknowledged.
                     if self.socket === channel { send(["_tag": "Ack", "requestId": requestId], on: channel) }

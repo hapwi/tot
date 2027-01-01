@@ -95,6 +95,7 @@
 - Desktop Review no longer keeps every proof screenshot in memory. The open pull request’s images stay, along with some from recent ones, and an image that failed to load is tried again when you reopen its pull request.
 - Review keeps same-named projects separate, opens the first pull request directly and fetches current results when you refresh. Narrow worker views lead with the current activity.
 - Disconnecting an iPhone or losing access clears that host’s conversation and worker history, including delayed saves. A revoked connection keeps its unsent draft for re-pairing.
+- Streaming Tot replies on iPhone use much less data and keep up on slow connections. The phone receives only new text as a reply grows. Both the iPhone app and the host must be updated.
 - Tapping an iPhone reply alert opens the answer that triggered it, even on an earlier page. Queued alerts honor access and notification changes before delivery.
 - iPhone alerts keep working on hosts with very long routine histories, and Tot no longer rechecks every finished routine run every few seconds when nothing has changed.
 - Correcting a host clock backward no longer strands accepted work. Delayed retries keep their wait, and active work keeps its original owner.

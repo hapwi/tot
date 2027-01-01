@@ -51,7 +51,7 @@ fi
 optimization=-Onone
 if [[ "${2:-}" == "--benchmark" ]]; then optimization=-O; fi
 swiftc "$optimization" -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
-  Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/ConversationSocket.swift Shared/Connection/EventStreamParser.swift \
+  Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/ConversationSocket.swift Shared/Connection/ReplyTextStream.swift Shared/Connection/EventStreamParser.swift \
   Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
   Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \
   Shared/Domain/SendAvailability.swift Shared/Domain/ComposerDraft.swift Shared/Domain/MarkdownDocument.swift \
