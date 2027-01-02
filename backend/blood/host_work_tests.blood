@@ -1,0 +1,99 @@
+namespace tot
+
+test "Main runs project work on a linked host and reports its result once" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-host-work", |dir: str| -> () { wh_case(dir,"host_work")? })?
+    }
+}
+
+// Hosts check linked work every 10 seconds on a lane that sleeps for 5, and
+// the other lane delivers the notice up to 5 seconds later.
+priv fn host_work_deadline() -> u64 needs { std.sys.Clock } { std.sys.Clock.now()+45000000000 }
+
+priv fn host_work_post(h: HandoffHost, path: str, headers: [str], body: str) -> std.json.Value
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cmd = std.sys.command("curl")
+    for arg in ["-sS","--max-time","10","--noproxy","*","-H","Content-Type: application/json","-d",body.clone()] { std.sys.arg(mut cmd,arg) }
+    for item in headers { std.sys.arg(mut cmd,"-H"); std.sys.arg(mut cmd,item) }
+    std.sys.arg(mut cmd,"${h.origin}$path")
+    std.json.decode<std.json.Value>(std.sys.run_bytes(cmd,1000000)?.stdout.to_str()?)?
+}
+
+priv fn host_work_pair(h: HandoffHost, instance: str, access: str) -> std.json.Value
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let origin = "Origin: ${h.origin}"
+    let code = attr(host_work_post(h,"/api/machines/invite",[origin.clone(),"X-Tot-Request: 1"],
+        "{\"origin\":\"${h.origin}\",\"access\":\"$access\",\"label\":\"Studio\"}")?,"code")
+    host_work_post(h,"/pairing/exchange",[origin,"X-Tot-Request: 1","X-Tot-Instance: $instance"],
+        "{\"code\":\"$code\",\"deviceLabel\":\"Caller\"}")?
+}
+
+// The host is paired with itself over loopback, so both ends are the real host.
+fn host_work_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let origin = "Origin: ${h.origin}"
+    let machines = wh_call(h,"machines","",200)?
+    let instance = attr(machines,"instanceId")
+    let env = connected_environment(h.host)?
+    let grant = attr(host_work_pair(h,instance,"control")?,"accessToken")
+    assert grant!=""
+    run_sql(h.host,"INSERT OR REPLACE INTO settings(key,value) VALUES('tot-host-links',json_array(json_object('id','link-1','endpoint',?1,'origin',?1,'instanceId',?2,'environmentId',?3,'label','Studio','accessToken',?4)))",
+        [h.origin.clone(),instance.clone(),env.clone(),grant.clone()])?
+
+    let listed = wh_tool(mut h,"Which machines are linked?","tot_host_work",r#"{"action":"list"}"#,true)?
+    let host = listed.get("hosts")?.at(0)?
+    assert attr(host,"hostId")=="link-1" && attr(host.get("projects")?.at(0)?,"projectId")==h.project
+    assert !std.json.encode(listed).contains(grant)
+
+    let script: Vec<str> = [
+        r#"{"match":"Work you sent to another machine changed","reply":"Studio finished."}"#,
+        r#"{"match":"from Tot on another linked machine","reply":"The notes are correct."}"#
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let args = "{\"action\":\"start\",\"hostId\":\"link-1\",\"projectId\":\"${h.project}\",\"message\":\"Check the release notes\",\"clientRequestId\":\"notes\",\"evidence\":\"EVIDENCE\"}"
+    let _ = wh_tool(mut h,"Run it on Studio.","tot_host_work",args.replace("EVIDENCE","never said"),false)?
+    assert first(h.tx,"SELECT count(*) FROM tot_host_work",[],"")?=="0"
+    let sent = wh_tool(mut h,"Run it on Studio.","tot_host_work",args.replace("EVIDENCE","on Studio"),true)?
+    assert attr(sent,"host")=="Studio" && attr(sent,"requestId").starts_with("host-work:")
+    let deadline = host_work_deadline()
+    while first(h.tx,"SELECT 1 FROM tot_host_work WHERE state='done' AND notice=0",[],"")?!="1" { wh_pause(deadline) }
+    assert first(h.tx,"SELECT detail->>'reply' FROM tot_host_work",[],"")?=="The notes are correct."
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE payload_json->>'text' LIKE 'Work you sent to another machine%'",[],"")?=="1"
+
+    // An offline machine keeps its work and is tried again a minute later.
+    run_sql(h.tx,r#"INSERT INTO tot_host_work(id,chat_thread,epoch,link,host,environment_id,project_id,body,state,created_at)
+        SELECT 'host-work:offline',chat_thread,epoch,'link-2','Laptop',environment_id,project_id,body,'working',
+            CAST(unixepoch('subsec')*1000 AS INTEGER) FROM tot_host_work"#,[])?
+    run_sql(h.host,"UPDATE settings SET value=json_insert(value,'$[#]',json_set(value->0,'$.id','link-2','$.endpoint','http://127.0.0.1:9')) WHERE key='tot-host-links'",[])?
+    let later = host_work_deadline()
+    while first(h.tx,"SELECT 1 FROM tot_host_work WHERE id='host-work:offline' AND checked_at>unixepoch('subsec')*1000+30000",[],"")?!="1" { wh_pause(later) }
+    assert first(h.tx,"SELECT state FROM tot_host_work WHERE id='host-work:offline'",[],"")?=="working"
+    // Removing the link ends it with a reason instead of leaving it open.
+    run_sql(h.host,"UPDATE settings SET value=json_remove(value,'$[1]') WHERE key='tot-host-links'",[])?
+    run_sql(h.tx,"UPDATE tot_host_work SET checked_at=0 WHERE id='host-work:offline'",[])?
+    later = host_work_deadline()
+    while first(h.tx,"SELECT 1 FROM tot_host_work WHERE id='host-work:offline' AND state='done' AND notice=0",[],"")?!="1" { wh_pause(later) }
+    assert first(h.tx,"SELECT detail->>'reason' FROM tot_host_work WHERE id='host-work:offline'",[],"")?.contains("no longer linked")
+    wh_idle(h)?
+    run_sql(h.tx,"DELETE FROM tot_host_work WHERE id='host-work:offline'",[])?
+
+    // A repeated request reads the same work. It never starts a second one.
+    let id = first(h.tx,"SELECT id FROM tot_host_work",[],"")?
+    let body = first(h.tx,"SELECT body FROM tot_host_work",[],"")?
+    let auth: Vec<str> = [origin.clone(),"Authorization: Bearer $grant","X-Tot-Instance: $instance"]
+    let again = host_work_post(h,"/api/fleet",auth.view_of(),body)?
+    assert attr(again,"state")=="done" && attr(again,"reply")=="The notes are correct."
+    assert first(h.tx,"SELECT count(*) FROM tot_project_inputs WHERE source_id LIKE 'remote-%'",[],"")?=="1"
+
+    // Neither a changed body, a lower caller mode nor a read grant starts work.
+    let changed = host_work_post(h,"/api/fleet",auth.view_of(),body.replace("release notes","other notes"))?
+    assert attr(changed,"error")!=""
+    let other = body.replace(id,"host-work:other")
+    let _ = wh_call(h,"chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"full-access"}"#,0)?
+    assert attr(host_work_post(h,"/api/fleet",auth.view_of(),other)?,"error").contains("more access")
+    let reader = attr(host_work_pair(h,instance,"read")?,"accessToken")
+    let limited: Vec<str> = [origin.clone(),"Authorization: Bearer $reader","X-Tot-Instance: $instance"]
+    assert attr(host_work_post(h,"/api/fleet",limited.view_of(),other)?,"error").contains("reading only")
+    assert first(h.tx,"SELECT count(*) FROM tot_project_inputs WHERE source_id LIKE 'remote-%'",[],"")?=="1"
+}

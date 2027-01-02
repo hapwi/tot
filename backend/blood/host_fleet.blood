@@ -1,17 +1,18 @@
 namespace tot
 
-const FLEET_OPS_JSON: str = r#"["capabilities","projects","threads","thread","questions","question","answer","organize","requests","request","respond"]"#
+const FLEET_OPS_JSON: str = r#"["capabilities","projects","threads","thread","questions","question","answer","organize","requests","request","respond","start_project_work","project_work"]"#
 const ASSIGNMENT_TTL_MS: i64 = 86400000i64
 
 priv fn fleet_changes_state(op: str) -> bool {
-    op == "answer" || op == "organize" || op == "respond" || op == "reserve_assignment"
+    op == "answer" || op == "organize" || op == "respond" || op == "reserve_assignment" || op == "start_project_work"
 }
 
 priv fn valid_fleet_op(op: str) -> bool {
     op == "capabilities" || op == "projects" || op == "threads" || op == "thread" ||
     op == "questions" || op == "question" || op == "answer" || op == "organize" ||
     op == "requests" || op == "request" || op == "respond" ||
-    op == "reserve_assignment" || op == "assignment_reservation" || op == "project_overview"
+    op == "reserve_assignment" || op == "assignment_reservation" || op == "project_overview" ||
+    op == "start_project_work" || op == "project_work"
 }
 
 priv fn fleet_text(node: std.json.DocNode, key: str) -> str {
@@ -236,7 +237,7 @@ priv fn fleet_organize_thread(tx: Tx, thread_id: str, thread_json: str, action: 
 }
 
 fn fleet_http(host: Tx, execution: u64, req: http.Request, actor_id: str, can_control: bool, now: i64) -> http.Response
-    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     if req.method() == .Get { return fleet_descriptor(host)? }
     if req.method() != .Post { return denied(405, "Use a supported Tot host operation.") }
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
@@ -325,6 +326,14 @@ fn fleet_http(host: Tx, execution: u64, req: http.Request, actor_id: str, can_co
                 return http.Response.json(200, std.json.decode<std.json.Value>(result)?)
             }
         }
+    }
+
+    if op == "start_project_work" || op == "project_work" {
+        let request = fleet_text(input, "clientRequestId")
+        if request == "" { return denied(400, "Give an exact clientRequestId of 1–200 characters.") }
+        let source = fleet_work_source(actor_id, env_id, request)
+        if op == "project_work" { return fleet_work_state(tx, env_id, source)? }
+        return fleet_start_work(host, execution, input, env_id, source, projects_json)?
     }
 
     if op == "projects" {

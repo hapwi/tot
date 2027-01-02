@@ -1,0 +1,67 @@
+namespace tot
+
+// Work a linked Tot host asks for. It enters the project lead's conversation
+// the same way a paired phone's message does, and uses this host's own model,
+// checkout, access and approvals. The caller can never raise that access.
+priv fn fleet_work_source(actor: str, env: str, request: str) -> str {
+    "remote-${digest("$actor\n$env\n$request")}"
+}
+
+priv fn fleet_start_work(host: Tx, execution: u64, input: std.json.DocNode, env: str, source: str, projects: str) -> http.Response
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tx = Tx { db: execution }
+    let project = field(input,"projectId")
+    let text = field(input,"message").trim()
+    if !fleet_is_visible_project(tx,projects,project)? { return denied(400,"Choose a registered project on this Tot host.") }
+    if text=="" || units(text)>20000 { return denied(400,"Give the work in 1 to 20000 characters.") }
+    let mode = chat_access_mode(host)?
+    let limit = mode_rank(field(input,"callerMode"))
+    if limit<0 || mode=="" || mode_rank(mode)>limit {
+        return denied(403,"This machine gives project work more access than the calling Tot conversation has.")
+    }
+    let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let session = setting(host,"chat-session:$current","null")?
+    if current=="" || first(host,"SELECT 1 WHERE ?1->>'id'=?2 AND ?1->>'environmentId'=?3 AND length(?1->>'epoch')>0",
+        [session.clone(),current,env.clone()],"")?!="1" { return denied(409,"Open Tot on that machine once, then try again.") }
+    let bot = bot_id(host,env,project)?
+    let target = direct_target(host,tx,env,bot,"")?
+    if target.error!="" { return denied(409,target.error) }
+    let identity = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',NULL,
+        ?2,?3,NULL,json_array(),json_array(),json(?4),'project-chat')"#,
+        [session.clone(),bot.clone(),text.clone(),composer_context(host,"{}")?],"")?
+    let message = "persona:${digest(first(host,"SELECT json_array(?,?)",[bot.clone(),source.clone()],"")?)}"
+    let send = ProjectSend { env:env.clone(),bot,project:target.project.clone(),title:target.title.clone(),root:target.root.clone(),
+        source:source.clone(),message,raw:"{}",ids:"[]",device:"",text,identity,session,after:"",reply:"",
+        target:target.thread.clone(),addressed:false,origin:"",
+        note:"The user sent this request from Tot on another linked machine. That Tot reads your answer when the work ends. Report the checked outcome or the exact blocker here." }
+    let sent = transaction(execution,true,|mut t: Tx| -> http.Response { accept_project_message(host,t,send,true)? })?
+    if sent.status!=200 { return sent }
+    fleet_work_state(tx,env,source)?
+}
+
+// Done means the lead and every thread it started for this request ended.
+priv fn fleet_work_state(tx: Tx, env: str, source: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"SELECT json_object('threadId',b.thread_id,'messageId',b.message_id,'project',p.title)
+        FROM tot_project_inputs b JOIN projection_projects p USING(project_id) WHERE b.source_id=? AND b.environment_id=?"#,
+        [source.clone(),env.clone()],"")?
+    if raw=="" { return denied(404,"This machine has no such request.") }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let thread = attr(row,"threadId")
+    let message = attr(row,"messageId")
+    let waiting = first(tx,r#"SELECT 1 FROM tot_pending_inputs q WHERE q.status='pending' AND (q.thread_id=?1 OR q.thread_id IN (
+        SELECT d.thread_id FROM tot_delegations d JOIN tot_project_inputs b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run
+        WHERE b.source_id=?2)) LIMIT 1"#,[thread.clone(),source.clone()],"")?=="1"
+    let open = answer_open(tx,thread,message)?
+    let found = answers(tx,thread,message)?
+    let outcome = ""
+    let reply = ""
+    for item in found {
+        if !answer_ended(item.status) { open=true }
+        outcome=item.status.clone()
+        if item.text.trim()!="" { reply=item.text.clone() }
+    }
+    let state = if waiting { "waiting" } else if open || found.len()==0 { "working" } else { "done" }
+    let out = first(tx,r#"SELECT json_object('environmentId',?1,'state',?2,'project',?3,'outcome',CASE WHEN ?2='done' THEN ?4 END,
+        'reply',CASE WHEN ?2='done' THEN ?5 END)"#,[env.clone(),state,attr(row,"project"),outcome,clip(reply,12000)],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(out)?)
+}

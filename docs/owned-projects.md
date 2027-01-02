@@ -101,6 +101,12 @@ Tot reads again on connection and checks connected links every five minutes to c
 
 A visible PR window refreshes every 15 seconds until merge. Successful worker pushes, merges and closes trigger a refresh of that thread's open links. When polling, the host batches linked GitHub reads and aims to refresh pending CI and watched PRs every 15 seconds, other recent open links every minute, and quiet open links every five minutes after an hour of inactivity. Closed links are checked every 15 minutes for reopens. Merged links stop scheduled checks. Network delays and GitHub limits can extend those intervals.
 
+## Work on another computer
+
+Ask Tot to run work on a linked computer by name. Link it first in **Settings → Host & devices** with control access. The project must already be registered there. Tot sends the request to that project's lead, which works in its own checkout with that computer's models, approvals and project conversation. Nothing is copied between the computers, so share code through the repository.
+
+The other computer refuses the request if its access mode is higher than the access mode of the Tot chat that sent it. An interrupted send is retried with the same ID and cannot start the work twice. While work is open, Tot checks the other computer about every 10 seconds, or every minute while that computer is offline. Tot reports when the work ends or needs your decision there. Answer, stop or review the work on that computer. Tot stops waiting after seven days or when the link is removed, and says so.
+
 ## Production deployment updates
 
 Tot checks GitHub deployment history for registered projects on startup, after reconnecting, and every five minutes. The host needs read access through its GitHub CLI account. The first check stays quiet. Later checks pick up production deployment outcomes recorded while the host was away.

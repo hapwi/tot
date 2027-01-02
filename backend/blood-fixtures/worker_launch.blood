@@ -6,7 +6,7 @@ fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
         for tool in ["tot_request_secret"] { expected.push(tool.clone()) }
     }
     if role=="m" {
-        for tool in ["tot_run_scheduled_task_now"] { expected.push(tool.clone()) }
+        for tool in ["tot_run_scheduled_task_now","tot_host_work"] { expected.push(tool.clone()) }
     }
     if (role=="m") && full {
         for tool in ["tot_project_clone"] { expected.push(tool.clone()) }

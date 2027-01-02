@@ -210,6 +210,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     if name.starts_with("eval_") { eval_scenario(mut h,name)? }
     else if name == "project_forge" { forge_scenario(h)? }
     else if name == "workspace_controls" { workspace_controls(mut h)? }
+    else if name == "host_work" { host_work_case(mut h)? }
     else if name == "ordered_delivery" { ordered_delivery_case(mut h)? }
     else if name == "ordered_recovery" { ordered_recovery_case(mut h)? }
     else if name == "workspace_create" { workspace_create_case(mut h)? }
