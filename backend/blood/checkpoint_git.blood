@@ -10,20 +10,234 @@ fn checkpoint_ref(tx: Tx, scope: str, ordinal: i64) -> str needs { SQLite } fail
 
 // Run Git directly. Keep both the user's index and any Git environment
 // inherited by the host out of the checkpoint. Never move HEAD.
-priv fn git_output(repo: CheckpointGit, args: [str]) -> Option<str> needs { std.sys.Process } {
+priv fn git_command(repo: CheckpointGit, args: [str]) -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/git")
     cmd.cwd = repo.cwd.clone()
     cmd.env = .Some(["PATH=/usr/bin:/bin","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/dev/null",
         "GIT_INDEX_FILE=${repo.index}","GIT_TERMINAL_PROMPT=0","GIT_AUTHOR_NAME=Tot","GIT_COMMITTER_NAME=Tot",
         "GIT_AUTHOR_EMAIL=tot@localhost","GIT_COMMITTER_EMAIL=tot@localhost"])
-    for arg in ["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","-c","core.splitIndex=false"] {
+    for arg in ["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","-c","core.splitIndex=false",
+        "-c","core.untrackedCache=false","-c","core.ignoreStat=false","-c","core.trustctime=true","-c","core.checkStat=default"] {
         std.sys.arg(mut cmd,arg)
     }
     for arg in args { std.sys.arg(mut cmd,arg) }
-    let .Ok(out) = try std.sys.run_bytes(cmd,4194304) else { return .None }
+    cmd
+}
+
+priv fn command_output(cmd: std.sys.Command, limit: u64) -> Option<str> needs { std.sys.Process } {
+    let .Ok(out) = try std.sys.run_bytes(cmd,limit) else { return .None }
     if out.truncated || !(out.status is .Code { code: 0 }) { return .None }
     let value: Option<str> = try out.stdout.to_str()
     value
+}
+
+priv fn git_output(repo: CheckpointGit, args: [str]) -> Option<str> needs { std.sys.Process } {
+    command_output(git_command(repo,args),4194304)
+}
+
+// A file must have been untouched this long before Tot hashed it. A later
+// write then always changes its ctime second, even if its mtime is restored. The
+// margin also covers dirty shared mappings, which the kernel writes back and
+// write-protects well within it. See index_cache for that limit.
+const SETTLED_SECONDS: i64 = 120
+
+// Return the saved index for this checkout, or "" when stat data cannot prove
+// that a file is unchanged. Timestamps are only relied on for local disk
+// filesystems on Linux, and only within one boot. A crash can keep new file
+// contents while losing their timestamps.
+priv fn index_cache(repo: CheckpointGit, root: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let git_dir = (git_output(repo,["rev-parse","--absolute-git-dir"]) ?? "").trim_end()
+    // Small checkouts hash faster than the extra checks run. The user's index
+    // is only a size hint here. It cannot say when or how it hashed a file.
+    let .Ok(info) = try std.sys.Fs.lstat("$git_dir/index") else { return "" }
+    if info.len<65536 || info.len>16777216 { return "" }
+    let boot = (std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? "").trim()
+    let expire = std.text.parse_u64((std.sys.Fs.read_text("/proc/sys/vm/dirty_expire_centisecs") ?? "").trim()) ?? 0u64
+    let writeback = std.text.parse_u64((std.sys.Fs.read_text("/proc/sys/vm/dirty_writeback_centisecs") ?? "").trim()) ?? 0u64
+    if boot=="" || expire==0 || writeback==0 || expire>4500 || writeback>1500 { return "" }
+    let kind = std.sys.command("/usr/bin/stat")
+    for arg in ["-f","-c","%T",root.clone()] { std.sys.arg(mut kind,arg) }
+    let disk = (command_output(kind,4096) ?? "").trim()
+    if disk!="btrfs" && disk!="ext2/ext3" && disk!="xfs" { return "" }
+    std.sys.Fs.resolve("tot-dev.execution/checkpoint-${digest("raw-v1\n$boot\n${repo.cwd}\n$git_dir")}") ?? ""
+}
+
+// Filters can rewrite a file without changing its size, safecrlf can reject
+// an unchanged file, and a partial clone may fetch to answer a size query. A
+// changed tracked attributes file makes the attributes depend on add order.
+priv fn plain_checkout(repo: CheckpointGit) -> bool needs { std.sys.Process } {
+    let .Some(keys) = git_output(repo,["config","--list","--name-only","-z"]) else { return false }
+    for key in std.text.split(keys,"\0") {
+        if key.starts_with("filter.") || key=="core.safecrlf" || key=="extensions.partialclone" ||
+            (key.starts_with("remote.") && key.ends_with(".promisor")) { return false }
+    }
+    git_output(repo,["ls-files","-m","-z","--",":(top,glob)**/.gitattributes"]) == .Some("")
+}
+
+// Entries in update-index input form whose content an attribute could rewrite.
+priv fn converted_entries(repo: CheckpointGit) -> Option<str> needs { std.sys.Process } {
+    git_output(repo,["ls-files","-s","-z","--full-name","--",":(top)",
+        ":(top,exclude,attr:!filter !ident !working-tree-encoding)"])
+}
+
+struct Untrusted { entries: str, unhashed: u64, total: u64 }
+
+// A temporary clean filter can vanish between the two attribute checks and
+// leave a same-size blob unrelated to the file. Verify reusable entries once,
+// without attributes or filters. Pass each path separately, including newlines.
+struct CheckpointFile { mode: str, oid: str, path: str }
+
+priv fn verify_checkpoint_files(repo: CheckpointGit, root: str, files: [CheckpointFile], mut found: Vec<str>) -> bool
+    needs { std.sys.Process } {
+    if files.is_empty() { return true }
+    let cmd = git_command(repo,["hash-object","--no-filters","--"])
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 10_000_000_000
+    for file in files { std.sys.arg(mut cmd,file.path) }
+    let .Some(output) = command_output(cmd,65536) else { return false }
+    let ids = std.text.split(output.trim_end(),"\n")
+    if ids.len()!=files.len() { return false }
+    for i in 0..files.len() {
+        let file = files[i]
+        if ids[i]!=file.oid { found.push("${file.mode} ${file.oid}\t${file.path}\0") }
+    }
+    true
+}
+
+// List entries whose cached stat does not prove today's clean result. A trusted
+// file holds exactly its blob's bytes, settled before the given second, and has
+// no attribute that could convert them. Git skips CRLF conversion for text=auto
+// when the blob already contains CRLF, so auto is safe.
+priv fn untrusted_entries(repo: CheckpointGit, settled: i64, verify_root: str = "") -> Option<Untrusted> needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(folder) = try std.sys.Fs.stat(repo.cwd) else { return .None }
+    let device = "  dev: ${folder.dev%4294967296}\t"
+    let converted = converted_entries(repo)?
+    let listing = command_output(git_command(repo,["ls-files","-z","--full-name","--debug",
+        "--format=%(objectmode) %(objectname) %(objectsize) %(eolattr)%x09%(path)"]),33554432)?
+    let found: Vec<str> = [converted]
+    let batch: Vec<CheckpointFile> = []
+    let header = ""
+    let unhashed = 0u64
+    let total = 0u64
+    for part in std.text.split(listing,"\0") {
+        // Each entry's debug lines follow its terminator, before the next header.
+        let next = part.clone()
+        if header!="" {
+            let lines = std.text.splitn(part,"\n",6)
+            if lines.len()!=6 { return .None }
+            let entry = std.text.splitn(header,"\t",2)
+            if entry.len()!=2 { return .None }
+            let fields = std.text.splitn(entry[0]," ",4)
+            if fields.len()!=4 { return .None }
+            let eol = fields[3]
+            let exact = (fields[0]=="100644" || fields[0]=="100755") &&
+                (eol=="" || eol=="-text" || eol.starts_with("text=auto"))
+            let time = std.text.splitn(lines[0],":",3)
+            if time.len()!=3 { return .None }
+            let changed = std.text.parse_i64(time[1].trim()) ?? settled+1
+            let hashed = lines[4]=="  size: ${fields[2]}\tflags: 0" && changed<=settled && lines[2].starts_with(device)
+            total += 1
+            if !hashed { unhashed += 1 }
+            if !exact || !hashed {
+                found.push("${fields[0]} ${fields[1]}\t${entry[1]}\0")
+            } else if verify_root!="" {
+                batch.push(CheckpointFile { mode: fields[0].clone(), oid: fields[1].clone(), path: entry[1].clone() })
+                if batch.len()==256 {
+                    if !verify_checkpoint_files(repo,verify_root,batch,mut found) { return .None }
+                    batch.clear()
+                }
+            }
+            next = lines[5].clone()
+        }
+        header = next
+    }
+    if header!="" || !verify_checkpoint_files(repo,verify_root,batch,mut found) { return .None }
+    .Some(Untrusted { entries:std.text.join(found,""), unhashed, total })
+}
+
+// Replacing an entry drops its stat data, so Git reads that file again.
+priv fn distrust(repo: CheckpointGit, entries: str) -> bool needs { std.sys.Process } {
+    if entries=="" { return true }
+    let .Ok(child) = try std.sys.spawn_stdin(git_command(repo,["update-index","-z","--index-info"])) else { return false }
+    let written = (try child.write_all(std.bytes.of_str(entries))).is_ok()
+    let .Ok(out) = try std.sys.PipeChild.close(move child) else { return false }
+    written && out.status is .Code { code: 0 }
+}
+
+// Start from the index Tot saved after an earlier checkpoint, reset to HEAD.
+// Discard it if it no longer covers most files. A new full capture can then
+// verify a fresh set, without rehashing every file on each ordinary edit.
+priv fn seed_index(repo: CheckpointGit, head: str, cache: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if !(std.sys.Fs.exists(cache) ?? false) { return false }
+    // Keep the index time. Git compares it with file times to find racy edits.
+    let copy = std.sys.command("/bin/cp")
+    for arg in ["-p",cache.clone(),repo.index.clone()] { std.sys.arg(mut copy,arg) }
+    if command_output(copy,4096).is_none() || git_output(repo,["read-tree","--reset",head.clone()]).is_none() ||
+        !plain_checkout(repo) { return false }
+    let .Some(untrusted) = untrusted_entries(repo,9223372036854775806) else { return false }
+    untrusted.unhashed*2<=untrusted.total && distrust(repo,untrusted.entries)
+}
+
+priv fn save_index(repo: CheckpointGit, cache: str, settled: i64, before: str) needs { std.sys.Process, std.sys.Fs } {
+    if !plain_checkout(repo) { return }
+    let .Some(line) = git_output(repo,["rev-parse","--show-toplevel"]) else { return }
+    if !line.ends_with("\n") || line.len()<=1 { return }
+    let .Some(untrusted) = untrusted_entries(repo,settled,line[..line.len()-1]) else { return }
+    if untrusted.unhashed*2>untrusted.total || !distrust(repo,"$before${untrusted.entries}") { return }
+    std.sys.Fs.rename(repo.index,cache) ?? ()
+    if (try std.path.parent(cache)) is .Ok(folder) { prune_indexes(folder) }
+}
+
+// Checkouts come and go, and each boot starts new files.
+priv fn prune_indexes(folder: str) needs { std.sys.Fs } {
+    let files: Vec<(i64,str)> = Vec.new()
+    for file in std.sys.Fs.list(folder) ?? [] {
+        if !file.name.starts_with("checkpoint-") { continue }
+        let path = "$folder/${file.name}"
+        let .Ok(info) = try std.sys.Fs.lstat(path) else { continue }
+        files.push((info.modified.ns,path))
+    }
+    files.sort()
+    for i in 0..files.len() { if i+32<files.len() { std.sys.Fs.remove(files[i].1) ?? () } }
+}
+
+priv fn remove_index(index: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(index) ?? ()
+    std.sys.Fs.remove("$index.lock") ?? ()
+}
+
+struct CheckpointTree { oid: str, seeded: bool }
+
+// Hashing every tracked file dominates large checkpoints. Reuse Tot's own earlier
+// hashes for files that provably have not changed since. The user's index is
+// never a source. It records neither when a file was hashed nor how.
+fn checkpoint_tree(repo: CheckpointGit, head: str, cache: str, margin: i64) -> Option<CheckpointTree>
+    needs { std.sys.Process, std.sys.Fs } {
+    let seeded = head!="" && cache!="" && seed_index(repo,head,cache)
+    if !seeded {
+        remove_index(repo.index)
+        if head!="" { git_output(repo,["read-tree",head.clone()])? }
+    }
+    // The index was just written, so its time is a clock reading from before
+    // any file is hashed.
+    let settled = 0i64
+    let before = ""
+    if head!="" && cache!="" && !seeded {
+        if (try std.sys.Fs.lstat(repo.index)) is .Ok(info) { settled = info.modified.ns/1000000000-margin }
+        // Nothing in a brand new linked worktree has settled yet.
+        if (try std.sys.Fs.lstat("${repo.cwd}/.git")) is .Ok(link) {
+            if link.kind==.File && link.changed.ns/1000000000>settled { settled = 0 }
+        }
+        if settled>0 {
+            let converted = converted_entries(repo)
+            if converted.is_none() || !plain_checkout(repo) { settled = 0 }
+            before = converted ?? ""
+        }
+    }
+    git_output(repo,["add","-A","--","."])?
+    let oid = git_output(repo,["write-tree"])?.trim()
+    if settled>0 { save_index(repo,cache,settled,before) }
+    .Some(CheckpointTree { oid, seeded })
 }
 
 fn snapshot_oid(repo: CheckpointGit, reference: str) -> str needs { std.sys.Process } {
@@ -44,18 +258,14 @@ fn snapshot(cwd: str, reference: str) -> str needs { std.sys.Process, std.sys.Fs
     let saved = snapshot_oid(repo,reference)
     if saved!="" { return saved }
     if git_output(repo,["config","--bool","core.sparseCheckout"]) == .Some("true\n") { return "error" }
-    defer {
-        std.sys.Fs.remove(index) ?? ()
-        std.sys.Fs.remove("$index.lock") ?? ()
-    }
+    defer { remove_index(index) }
     let head = (git_output(repo,["rev-parse","--verify","HEAD"]) ?? "").trim()
-    if head != "" && git_output(repo,["read-tree",head.clone()]).is_none() { return "error" }
-    if git_output(repo,["add","-A","--","."]).is_none() { return "error" }
-    let .Some(tree) = git_output(repo,["write-tree"]) else { return "error" }
+    let .Some(built) = checkpoint_tree(repo,head,index_cache(repo,root),SETTLED_SECONDS) else { return "error" }
+    let tree = built.oid
     let commit = if head == "" {
-        git_output(repo,["commit-tree",tree.trim(),"-m","Tot checkpoint"])
+        git_output(repo,["commit-tree",tree.clone(),"-m","Tot checkpoint"])
     } else {
-        git_output(repo,["commit-tree",tree.trim(),"-p",head.clone(),"-m","Tot checkpoint"])
+        git_output(repo,["commit-tree",tree.clone(),"-p",head.clone(),"-m","Tot checkpoint"])
     }
     let .Some(oid) = commit else { return "error" }
     if (git_output(repo,["rev-parse","--verify","HEAD"]) ?? "").trim() != head { return "error" }

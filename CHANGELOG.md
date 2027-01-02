@@ -6,6 +6,7 @@
 - Small, clear project changes start sooner. Tot can hand them straight to a project thread and report the result itself. Larger or riskier work still goes through the project lead.
 - Visuals in chat measure reliably when their scripts depend on the page width. Some previews could start at zero width and get the wrong height.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
+- On Linux, repeat checkpoints in large repositories finish faster. Tot verifies file contents before reusing them, so the first checkpoint can take longer.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
 - Tot does less background work while idle and no longer stalls updates while checking a finished project report. After a verified shutdown, it reuses database checks, skips completed migrations and catches up on changed turns. Crashes and unexpected database changes still trigger a full check.
