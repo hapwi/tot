@@ -35,7 +35,7 @@ priv fn worker_result_source(host: Tx, tx: Tx, parent: str, original: str, messa
     if session=="" { return "" }
     let rows = statement(tx,r#"SELECT json_object('threadId',t.thread_id,'runId',r.run_id,'projectId',t.project_id,
             'isolation',CASE WHEN coalesce(t.payload_json->>'worktreePath','')='' THEN 'shared' ELSE 'worktree' END,
-            'environmentId',d.environment_id,'taskId',m.message_id,'plan',json(q.plan),'revision',
+            'environmentId',d.environment_id,'status',r.status,'taskId',m.message_id,'plan',json(q.plan),'revision',
             coalesce((SELECT max(revision) FROM tot_review_revisions WHERE task_id=q.task_id),q.revision)),
             d.binding,coalesce(c.binding,d.binding),d.run_id
         FROM tot_delegations d LEFT JOIN tot_review_tasks q ON d.run_id=q.worker_run
@@ -71,8 +71,8 @@ priv fn worker_result_source(host: Tx, tx: Tx, parent: str, original: str, messa
           AND (c.run_id IS NULL OR EXISTS(SELECT 1 FROM tot_codex_resumes l WHERE l.environment_id=d.environment_id
             AND l.thread_id=t.thread_id AND l.run_id=c.run_id AND l.command_id=r.payload_json->>'userMessageId'
             AND c.binding=json_set(d.binding,'$.runId',c.run_id,'$.dispatch',l.command_id,'$.boundAt',c.binding->>'boundAt')))
-          AND ((r.status='completed' AND a.status='completed' AND v.status='completed')
-            OR (?8='true' AND r.status IN ('failed','interrupted','cancelled','rolled_back')
+          AND ((r.status IN ('completed','failed') AND a.status=r.status AND v.status=r.status)
+            OR (?8='true' AND r.status IN ('interrupted','cancelled','rolled_back')
               AND a.status=r.status AND v.status=r.status))
           AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id)
           AND ((q.task_id=m.message_id AND json_valid(q.plan) AND json_type(q.plan)='object' AND q.revision>=0)

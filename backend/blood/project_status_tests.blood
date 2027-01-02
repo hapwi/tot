@@ -21,7 +21,7 @@ test "Main selects project leads by ID and each status handoff carries only its 
             let plan = load_codex_start(tx,job)?
             let prompt = codex_files(tx,plan)?.prompt
             assert prompt.contains("NFL Pick’em") && prompt.contains("pickem-host") && prompt.contains("project-status-01")
-            assert !prompt.contains(dir) && !coordinator_instructions(plan.thread).contains("tot_thread_start")
+            assert !prompt.contains(dir) && coordinator_instructions(plan.thread).contains("Never send the same work both ways")
             assert coordinator_instructions("tot-project-bot:lead").contains("tot_thread_start")
             assert first(tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="0"
             commit_codex_running(db,job,plan,"native")?

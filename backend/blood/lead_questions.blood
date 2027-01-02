@@ -1,0 +1,46 @@
+namespace tot
+
+const ASK_LEAD_TOOL: str = r#"{"type":"function","name":"tot_ask_lead",
+    "description":"Ask whoever assigned this work for one missing fact that blocks you. Then end this turn with the question as your answer. The reply arrives here as your next message. Never use this for approvals, credentials or choices only the user can make.",
+    "inputSchema":{"type":"object","additionalProperties":false,"required":["question"],
+      "properties":{"question":{"type":"string","minLength":1,"maxLength":400}}}}"#
+
+// Record the question against the exact live assignment. Ending the turn
+// wakes the lead even while the workers beside this one are still running.
+fn ask_lead(tx: Tx, plan: CodexStart, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    let question = attr(args,"question").trim()
+    if args.len()!=1 || !review_line(question) { return "Ask one short question without credentials." }
+    if first(tx,r#"INSERT INTO tot_lead_questions(run_id,question)
+        SELECT ?2,?3 WHERE EXISTS(SELECT 1 FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+          WHERE d.thread_id=?1 AND coalesce(c.run_id,d.run_id)=?2)
+        ON CONFLICT(run_id) DO UPDATE SET question=excluded.question RETURNING 1"#,
+        [plan.thread.clone(),plan.run.clone(),question],"")?=="" { return "Only an assigned thread can ask its lead." }
+    r#"{"status":"recorded","next":"End this turn with the question as your answer. Your lead replies in this thread."}"#
+}
+
+// User questions, secrets and approvals stay in the existing pending-input
+// flow. Threads briefed before the tool existed still use the text form.
+fn lead_question(tx: Tx, thread: str, source: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT question FROM tot_lead_questions WHERE run_id=?2
+        UNION ALL SELECT * FROM (SELECT CASE WHEN body LIKE 'Question for lead: _%' THEN substr(body,20,400) ELSE '' END
+          FROM (SELECT trim(payload_json->>'text') body FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=?1 AND run_id=?2 AND type='assistant_message' AND status='completed'
+              AND coalesce(payload_json->>'phase','final_answer')='final_answer'
+            ORDER BY ordinal DESC LIMIT 1))
+        LIMIT 1"#,[thread.clone(),source.clone()],"")?
+}
+
+// One failed run is worth a lead's attention. A second in a row, or a spent
+// usage limit, goes to the user instead of starting a retry loop.
+fn failure_needs_lead(tx: Tx, thread: str, source: str) -> bool needs { SQLite } fails { DbError } {
+    !settlement_usage_limit(tx,thread)? && first(tx,r#"SELECT 1 FROM tot_codex_resumes l
+        JOIN orchestration_v2_projection_runs r ON r.run_id=l.source_run_id AND r.thread_id=l.thread_id
+        WHERE l.thread_id=? AND l.run_id=? AND r.status='failed'"#,[thread.clone(),source.clone()],"")?==""
+}
+
+fn run_failure(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+    let text = first(tx,r#"SELECT substr(coalesce(payload_json->>'$.failure.message',payload_json->>'message',''),1,400)
+        FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND run_id=? AND type='error'
+        ORDER BY ordinal DESC LIMIT 1"#,[thread.clone(),run.clone()],"")?
+    if text!="" && review_safe(text) { text } else { "The run ended with an error." }
+}

@@ -60,19 +60,22 @@ priv fn report_request(host: Tx, tx: Tx, plan: CodexStart, project: str, env: st
           AND NOT EXISTS(SELECT 1 FROM tot_project_chat next LEFT JOIN tot_project_handoffs link USING(source_id)
             WHERE next.thread_id=b.thread_id AND next.rowid>b.rowid AND link.origin IS NOT h.origin)
         ORDER BY h.rowid DESC LIMIT 1"#,
-        [plan.message.clone(),project.clone(),env.clone(),plan.thread.clone(),review,focus],"")?
+        [plan.message.clone(),project.clone(),env.clone(),plan.thread.clone(),review.clone(),focus.clone()],"")?
+    if raw=="" { raw=direct_report(tx,plan,project,env,review,focus)? }
     if raw=="" { return .Null }
     let row = std.json.decode<std.json.Value>(raw)?
     let id = attr(row,"origin")
     let request = stored_json(host,"chat-retained-request:$id")?
     let lead = attr(row,"lead")
-    let bot = bot_id(host,env,project)?
     if attr(request,"status")!="pending" || attr(request,"runId")!=attr(row,"run") ||
        request_gate(host,session,request)?!="" || main_human_input(tx,plan.thread,attr(row,"run"))?!=id ||
        first(host,r#"SELECT 1 FROM work w JOIN messages m ON m.id=w.id AND m.work_id=w.id
          WHERE w.id=?1 AND w.thread_id=?2 AND w.run_id=?3 AND w.request=?4 AND m.text=w.request AND m.role='user'
-           AND w.status='awaiting_request_review'"#,[id.clone(),plan.thread.clone(),attr(row,"run"),attr(row,"text")],"")?!="1" ||
-       stored_json(host,"act-as-thread:$bot")?.as_str()!=.Some(lead.clone()) ||
+           AND w.status='awaiting_request_review'"#,[id.clone(),plan.thread.clone(),attr(row,"run"),attr(row,"text")],"")?!="1" { return .Null }
+    // A direct assignment has no lead turn yet. This is its first one.
+    if lead=="" { return row }
+    let bot = bot_id(host,env,project)?
+    if stored_json(host,"act-as-thread:$bot")?.as_str()!=.Some(lead.clone()) ||
        marked(host,"stopped-run:${attr(row,"leadRun")}")? ||
        !project_grant_matches(host,tx,lead,attr(row,"leadRun"),true)? { return .Null }
     row
@@ -128,7 +131,8 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
         original = attr(prior,"text")
         let last = stored_json(host,"project-bot-input:${attr(prior,"source")}")?.as_str() ?? ""
         let remaining = "Continue only the unfinished part of the original request. Check current progress, keep completed changes and use the same project thread when one exists. Do not repeat completed steps. $brief"
-        if last=="" || first(host,"SELECT 1 WHERE ?1->>12 IN (?2,?3)",[last,digest(brief),digest(remaining)],"")?=="1" {
+        // A direct assignment has no earlier brief to compare with.
+        if attr(prior,"lead")!="" && (last=="" || first(host,"SELECT 1 WHERE ?1->>12 IN (?2,?3)",[last,digest(brief),digest(remaining)],"")?=="1") {
             return "That brief was already delivered. Name only the remaining work and the check that still needs to pass."
         }
         brief = remaining
@@ -143,6 +147,11 @@ fn handoff_project(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> 
     deliver_project_handoff(host,tx,plan,project,brief,env,origin,latest,input)?
 }
 
+fn handoff_source(env: str, message: str, project: str, latest: str) -> str {
+    let ids: Vec<str> = [env.clone(),message.clone(),project.clone(),latest.clone()]
+    "project-handoff:${digest(std.json.encode(ids))}"
+}
+
 fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, brief: str, env: str,
     origin: str, latest: str, input: str, status: bool=false) -> str
     needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
@@ -152,8 +161,7 @@ fn deliver_project_handoff(host: Tx, tx: Tx, plan: CodexStart, project: str, bri
        main_project_root(host,tx,project)?=="" || !local_work_enabled(host)? {
         return "Choose an available registered project on this host."
     }
-    let ids: Vec<str> = [env.clone(),plan.message.clone(),project.clone(),latest.clone()]
-    let source = "project-handoff:${digest(std.json.encode(ids))}"
+    let source = handoff_source(env,plan.message,project,latest)
     // The project and exact user message define one status request. A
     // retry must not depend on how the model paraphrases it or newer work.
     if status {
