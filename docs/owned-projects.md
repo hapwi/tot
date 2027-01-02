@@ -99,6 +99,8 @@ When the account supports GitHub's event subscription preview, Tot connects dire
 
 Tot reads again on connection and checks connected links every five minutes to catch missed changes. Unsupported accounts, dropped connections and links outside the limit use polling automatically.
 
+When checks fail, a review or comment arrives, or a conflict appears on a watched pull request, the host sends the update to the thread whose branch is the PR head. The thread reads the details itself, fixes what the original request covers and updates the same branch. It gets two rounds for each watch. After that, or when the thread is stopped, closed or not the owner, the update goes to Main. Passing checks, merges and closures always go to Main. A repair never merges, closes or replies on the PR. Starting the watch again resets the count.
+
 A visible PR window refreshes every 15 seconds until merge. Successful worker pushes, merges and closes trigger a refresh of that thread's open links. When polling, the host batches linked GitHub reads and aims to refresh pending CI and watched PRs every 15 seconds, other recent open links every minute, and quiet open links every five minutes after an hour of inactivity. Closed links are checked every 15 minutes for reopens. Merged links stop scheduled checks. Network delays and GitHub limits can extend those intervals.
 
 ## Production deployment updates

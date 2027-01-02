@@ -86,6 +86,7 @@ priv fn background_lane(environment: str, forge: bool)
             try { observe_pull_subscriptions(tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry pull request watches.") }
         }
         if !forge {
+            try { send_pull_repairs(tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry pull request repairs.") }
             try { deliver_pull_notices(tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry queued review notices.") }
         }
         if forge && now>=reviews {

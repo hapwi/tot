@@ -844,6 +844,7 @@ fn migrate_execution(db: u64, resumed: bool) needs { SQLite } fails { DbError, s
             run_sql(tx,"DROP TABLE tot_capped_revisions",[])?
         }
         exec_sql(tx, FOLLOWUP_SCHEMA)?
+        exec_sql(tx, PULL_REPAIR_SCHEMA)?
         exec_sql(tx, HISTORY_RETENTION_SCHEMA)?
         upgrade_legacy_blood_tables(tx)?
         if needs_backfill { migrate_legacy_v2_events_and_receipts(tx)? }
