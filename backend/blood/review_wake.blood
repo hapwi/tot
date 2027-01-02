@@ -172,7 +172,7 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
             let decision = setting(host,key,"null")?
             if first(host,"SELECT 1 WHERE ?1->>'runId'=?2 AND ?1->>'action' IN ('accept','blocked')",
                 [decision,source.clone()],"")?=="1" || !valid_id(task) || held(host,task)? ||
-               marked(host,"report-only:$origin")? { continue }
+               marked(host,"report-only:$origin")? || user_has_thread(host,attr(session,"environmentId"),child)? { continue }
             if worker_turn_block(tx,thread)?=="" && worker_delete_block(tx,child)?=="" {
                 let active = review_binding(host,tx,thread,ReviewOwner { parent: parent.clone(), source: source.clone(), binding: binding.clone() })?
                 if active=="" { continue }

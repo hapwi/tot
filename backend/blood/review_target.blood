@@ -8,19 +8,24 @@ fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
     project_worker_result(host,tx,plan,task,false)?
 }
 
+priv fn user_has_result(host: Tx, tx: Tx, page: str) -> bool needs { SQLite } fails { DbError } {
+    page!="" && user_has_thread(host,scalar(tx,"SELECT ?->>'environmentId'",page,"")?,scalar(tx,"SELECT ?->>'threadId'",page,"")?)?
+}
+
 fn project_worker_result(host: Tx, tx: Tx, plan: CodexStart, task: str, organize: bool) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     if !valid_id(task) || !provider_slug(plan.instance) || plan.interaction!="default" ||
        held(host,task)? || active_turn_binding(tx,plan.thread,plan.run)?=="" { return "" }
     if project_turn_authorized(host,tx,plan.thread,plan.run)? {
         if plan.mode!=chat_access_mode(host)? { return "" }
-        return worker_result_source(host,tx,plan.thread,plan.run,plan.message,plan.binding,plan.cwd,task,organize)?
+        let page = worker_result_source(host,tx,plan.thread,plan.run,plan.message,plan.binding,plan.cwd,task,organize)?
+        return if user_has_result(host,tx,page)? { "" } else { page }
     }
     let wake = review_wake_origin(host,tx,plan,task)?
     if wake=="" { return "" }
     let origin = std.json.decode<std.json.Value>(wake)?
     let page = worker_result_source(host,tx,plan.thread,attr(origin,"parent"),attr(origin,"message"),attr(origin,"binding"),plan.cwd,task,organize)?
-    if page=="" || scalar(tx,"SELECT ?->>'runId'",page,"")?!=attr(origin,"source") { return "" }
+    if page=="" || scalar(tx,"SELECT ?->>'runId'",page,"")?!=attr(origin,"source") || user_has_result(host,tx,page)? { return "" }
     page
 }
 
