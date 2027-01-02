@@ -169,6 +169,9 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
         return http.Response.json(200,std.json.decode<std.json.Value>(scalar(tx,"SELECT ?->'accepted'",saved,"null")?)?)
     }
     if target.latest != run { return denied(409,"The worker moved to another run. Read its current state.") }
+    if ask.sender.starts_with("tot-project-bot:") && user_has_thread(host,env,thread)? {
+        return denied(409,"The user is working in this thread. Leave it until they hand it back.")
+    }
     if first(tx,r#"SELECT 1 FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
         WHERE d.thread_id=? AND d.environment_id=? AND coalesce(c.run_id,d.run_id)=? AND coalesce(c.binding,d.binding)=?"#,
         [thread.clone(),env.clone(),run.clone(),setting(host,"acting-for:$env:$thread:run:$run","")?],"")? != "1" {
