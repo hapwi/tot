@@ -17,6 +17,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     let steer_effect = ""
     let steer_message = ""
     let sent_steers = Map.new<str,str>()
+    let closed_to_steers = false
     let tx = Tx { db }
     loop {
         let clock = std.sys.Clock.now()
@@ -46,7 +47,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
                 let response = take_decision(db,plan,started)?
                 if response!="" { codex_send(mut child,response,deadline)? }
             }
-            if interrupt_id=="" && steer_id == "" {
+            if interrupt_id=="" && steer_id == "" && !closed_to_steers {
                 let id = "tot-${wire.serial + 1}"
                 let data = if direct_bot_thread(plan.thread) {
                     claim_project_steer(tx,plan,started,id)?
@@ -83,7 +84,10 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         if method == "" && steer_id != "" && attr(frame,"id") == steer_id {
             let result = frame.get("result") ?? std.json.Value.Null
             let ok = !frame.get_view("error").is_some() && attr(result,"turnId") == started.native_turn
+            let unread = plan.thread.starts_with("tot-project-bot:") && steer_never_read(frame)
+            if unread { closed_to_steers = true }
             transaction(db,true,|mut t: Tx| -> () {
+                if unread { release_steer(t,plan,steer_effect,worker_now(t)?)?; return }
                 finish_steers(t,plan.thread,plan.run,steer_effect,if ok { "succeeded" } else { "failed" },worker_now(t)?)?
             })?
             if ok { streak = ToolStreak {} }
@@ -361,6 +365,9 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
         if !preservable_local_start(tx,effect)? { fail DbError { code: 19 } }
         return
     }
+    // Settle immediately. A provider answer that has not arrived yet is uncertain.
+    if status=="completed" { requeue_unread_steers(tx,plan,scalar(tx,"SELECT ?->>'id'",turn,"")?,now)? }
+    if status=="failed" { hold_after_failed_followup(tx,cmd,plan.run,plan.instance,now)? }
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
     if status=="interrupted" { run_sql(tx,"DELETE FROM tot_forced_turns WHERE run_id=?",[plan.run.clone()])? }
     finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?

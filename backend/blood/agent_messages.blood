@@ -59,7 +59,7 @@ fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str
     // turn item. Keep the same client and item IDs when it starts.
     first(tx,r#"WITH queued AS (
         SELECT 'turn-item:message:'||replace(m.message_id,':','%3A') turn_item_id,'user_message' type,'pending' status,r.run_id,
-          json_set(m.payload_json,'$.messageId',m.message_id) j,r.ordinal,b.source_id client,
+          json_set(m.payload_json,'$.messageId',m.message_id) j,coalesce(r.payload_json->>'queuePosition',r.ordinal) ordinal,b.source_id client,
           CASE WHEN r.payload_json->>'queueHeld'=1 THEN 'held' ELSE 'queued' END queue
         FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
           JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)

@@ -55,14 +55,7 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
         FROM orchestration_v2_projection_runs WHERE run_id=?4"#,[item,ordinal,now.clone(),run.clone()],"")?
     let provider = scalar(tx,"SELECT provider_instance_id FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
     let sequence = emit_thread(tx,cmd,"turn-item.updated",data,provider,"",now)?
-    loop {
-        let queued = scalar(tx,r#"SELECT json_set(r.payload_json,'$.queueHeld',json('true'))
-            FROM orchestration_v2_projection_runs r JOIN tot_codex_queue q USING(thread_id,run_id)
-            WHERE r.thread_id=? AND r.status='queued' AND coalesce(r.payload_json->>'queueHeld',0)=0
-            ORDER BY r.ordinal LIMIT 1"#,thread,"")?
-        if queued == "" { break }
-        sequence = emit_thread(tx,cmd,"run.updated",queued,provider,"",now)?
-    }
+    sequence = hold_codex_queue(tx,cmd,thread,provider,now,sequence)?
     if phase == "starting" {
         sequence = interrupt_before_start(tx,cmd,run,provider,data,now)?
     } else if phase == "bound" {
@@ -72,6 +65,23 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
         accepted: now.clone(), sequence, status: "accepted", error: .None }
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
     true
+}
+
+fn hold_codex_queue(tx: Tx, cmd: std.json.Value, thread: str, provider: str, now: str, previous: i64, failed_followup: str = "") -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let sequence = previous
+    loop {
+        let queued = scalar(tx,r#"SELECT json_set(r.payload_json,'$.queueHeld',json('true'))
+            FROM orchestration_v2_projection_runs r JOIN tot_codex_queue q USING(thread_id,run_id)
+            WHERE r.thread_id=? AND r.status='queued' AND coalesce(r.payload_json->>'queueHeld',0)=0
+            ORDER BY r.ordinal LIMIT 1"#,thread,"")?
+        if queued == "" { break }
+        if failed_followup!="" {
+            queued = first(tx,"SELECT json_set(?,'$.failedFollowupRunId',?)",[queued,failed_followup.clone()],"")?
+        }
+        sequence = emit_thread(tx,cmd,"run.updated",queued,provider,"",now)?
+    }
+    sequence
 }
 
 // The task owning the provider pipe is the only consumer of this effect.

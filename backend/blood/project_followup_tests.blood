@@ -1,0 +1,460 @@
+namespace tot
+
+struct FollowupCase { bot: str, plan: CodexStart, started: CodexStarted }
+
+priv fn followup_post(db: u64, bot: str, id: str, text: str) -> std.json.Value
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno } {
+    let body = first(Tx { db },"SELECT json_object('id',?,'messageId',?,'text',?)",[bot.clone(),id.clone(),text.clone()],"")?
+    let response = project_message(Tx { db },db,updates_test_post("/api/project-chat/message",32u32,body,"")?,true)?
+    assert response.status==200
+    let .Text(data) = response.body else { assert false; return .Null }
+    std.json.decode<std.json.Value>(data)?
+}
+
+priv fn followup_turn(db: u64, native: str) -> FollowupCase
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, CodexError } {
+    let tx = Tx { db }
+    let .Some(job) = claim_effect(db,"project","provider-turn.start",worker_now(tx)?,5000,false)? else { fail DbError { code: 12 } }
+    let plan = load_codex_start(tx,job)?
+    commit_codex_running(db,job,plan,"native")?
+    commit_codex_turn(db,job,plan,native)?
+    FollowupCase { bot: "", plan, started: CodexStarted { native_thread: "native", native_turn: native.clone() } }
+}
+
+// One running project turn with its first message already delivered.
+priv fn followup_fixture(db: u64, dir: str) -> FollowupCase
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { http.Rejected, DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
+    initialize(db)?
+    init_execution(db)?
+    let tx = Tx { db }
+    let _ = bg_test_setup(tx,tx)?
+    assert register_project_folder(tx,db,dir,"Demo","")? is .Ok(_)
+    refresh_projects(tx,tx,"env")?
+    let bot = bot_id(tx,"env",first(tx,"SELECT project_id FROM projection_projects WHERE title='Demo'",[],"")?)?
+    let _ = followup_post(db,bot,"follow-request-0","start here")?
+    let turn = followup_turn(db,"turn-1")?
+    turn.bot = bot
+    turn
+}
+
+priv fn followup_settle(db: u64, turn: FollowupCase, status: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut t: Tx| -> () {
+        settle_codex(t,turn.plan,turn.started,status,unavailable_codex_turn_token_usage(false))?
+    })?
+}
+
+priv fn followup_queue(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT coalesce(group_concat(b.source_id,',' ORDER BY r.payload_json->>'queuePosition'),'')
+        FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN tot_codex_queue q USING(thread_id,run_id,message_id) WHERE r.status='queued'"#,[],"")?
+}
+
+priv fn followup_notices(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE command_type='steering.delivery-unconfirmed'",[],"")?
+}
+
+test "a completed project turn queues the follow-ups it never sent in order and answers each once" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-queue", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let accepted = followup_post(db,turn.bot,"follow-request-1","first follow-up")?
+            assert attr(accepted,"status")=="queued"
+            let _ = followup_post(db,turn.bot,"follow-request-2","second follow-up")?
+            // A slash command cannot steer. It was sent last and must stay last.
+            let _ = followup_post(db,turn.bot,"follow-request-3","/note third")?
+            assert first(tx,"SELECT count(*) FROM tot_project_steers",[],"")?=="2"
+            assert followup_queue(tx)?=="follow-request-3"
+            let before = first(tx,"SELECT json_group_array(json_array(source_id,identity_hash,message_id,accepted_at) ORDER BY source_id) FROM tot_project_inputs",[],"")?
+            followup_settle(db,turn,"completed")?
+            assert followup_queue(tx)?=="follow-request-1,follow-request-2,follow-request-3"
+            assert followup_notices(tx)?=="0"
+            assert first(tx,"SELECT count(*) FROM tot_project_steers",[],"")?=="0"
+            assert first(tx,"SELECT json_group_array(json_array(source_id,identity_hash,message_id,accepted_at) ORDER BY source_id) FROM tot_project_inputs",[],"")?==before
+            assert first(tx,"SELECT count(*) FROM tot_chat_predecessors WHERE observed_run_id=?",[turn.plan.run.clone()],"")?=="3"
+            // A client retry sees the queued message, not a failed delivery.
+            let retry = followup_post(db,turn.bot,"follow-request-1","first follow-up")?
+            assert attr(retry,"status")=="queued" && attr(retry,"messageId")==attr(accepted,"messageId")
+            assert member(retry,"duplicate").as_bool()==.Some(true) && member(retry,"delivered").as_bool()==.Some(true)
+            let queued = agent_message_page(tx,turn.plan.thread,true,"","")?
+            assert scalar(tx,"SELECT group_concat(value->>'text',',' ORDER BY key) FROM json_each(?,'$.items')",queued,"")?=="start here,first follow-up,second follow-up,/note third"
+            assert !queued.contains("unconfirmed")
+            let step = 1u64
+            for text in ["first follow-up","second follow-up","/note third"] {
+                let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                capture_checkpoint(db,capture)?
+                step += 1
+                let next = followup_turn(db,"turn-$step")?
+                assert next.plan.text.contains(text)
+                followup_settle(db,next,"completed")?
+            }
+            assert followup_queue(tx)?==""
+            let page = agent_message_page(tx,turn.plan.thread,true,"","")?
+            assert scalar(tx,"SELECT group_concat(value->>'text',',' ORDER BY key) FROM json_each(?,'$.items')",page,"")?=="start here,first follow-up,second follow-up,/note third"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.start'",[],"")?=="4"
+        })?
+    }
+}
+
+test "only a follow-up that was never written moves past an uncertain one" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        for released in [false,true] {
+            std.r#test.with_temp_dir("follow-claimed", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","written")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
+                let request = claim_project_steer(tx,turn.plan,turn.started,"rpc")?
+                assert request.contains("written")
+                if released { release_steer(tx,turn.plan,scalar(tx,"SELECT ?->>'effect'",request,"")?,"now")? }
+                followup_settle(db,turn,"completed")?
+                assert followup_queue(tx)?==(if released { "follow-request-1,follow-request-2" } else { "follow-request-2" })
+                assert followup_notices(tx)?==(if released { "0" } else { "1" })
+                assert first(tx,"SELECT coalesce(group_concat(source_id),'') FROM tot_project_steers",[],"")?==(if released { "" } else { "follow-request-1" })
+            })?
+        }
+    }
+}
+
+priv fn never_read(body: str) -> bool fails { std.json.Bad } { steer_never_read(std.json.decode<std.json.Value>(body)?) }
+
+test "only the exact no-active-turn answer proves a follow-up was not read" {
+    assert never_read(r#"{"id":"tot-1","error":{"code":-32600,"message":"no active turn to steer"}}"#)?
+    assert !never_read(r#"{"id":"tot-1","error":{"code":-32603,"message":"no active turn to steer"}}"#)?
+    assert !never_read(r#"{"id":"tot-1","error":{"code":-32600,"message":"internal error"}}"#)?
+    assert !never_read(r#"{"id":"tot-1","error":{"code":-32600,"message":"expected active turn id `a` but found `b`"}}"#)?
+    assert !never_read(r#"{"id":"tot-1","result":{"turnId":"turn"}}"#)?
+}
+
+test "stops, holds, revoked access, failures and handoffs never requeue a follow-up" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        for name in ["interrupted","failed","stop","stopped","held-queue","held-message","session","access","handoff","other-turn","archived"] {
+            std.r#test.with_temp_dir("follow-refused", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let run = turn.plan.run
+                let _ = followup_post(db,turn.bot,"follow-request-1","not sent")?
+                match name {
+                    "stop" => { assert request_interrupt(tx,turn.plan.thread,run,worker_now(tx)?)? }
+                    "stopped" => save_setting(tx,"stopped-run:$run","true")?,
+                    "held-queue" => {
+                        let _ = followup_post(db,turn.bot,"follow-request-2","/note later")?
+                        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.queueHeld',json('true')) WHERE status='queued'",[])?
+                    }
+                    "held-message" => save_setting(tx,"stop:follow-request-1","true")?,
+                    "session" => run_sql(tx,"UPDATE tot_project_grants SET epoch='other' WHERE message_id=(SELECT message_id FROM tot_project_steers)",[])?,
+                    "access" => run_sql(tx,"UPDATE tot_project_grants SET mode='auto'",[])?,
+                    "handoff" => run_sql(tx,"UPDATE tot_project_steers SET source_id='project-handoff:'||source_id",[])?,
+                    "other-turn" => run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET payload_json=json_set(payload_json,'$.providerTurnId','old') WHERE effect_type='provider-turn.steer'",[])?,
+                    "archived" => run_sql(tx,"UPDATE orchestration_v2_projection_threads SET archived_at='now' WHERE thread_id=?",[turn.plan.thread.clone()])?,
+                    _ => ()
+                }
+                followup_settle(db,turn,if name=="interrupted" || name=="failed" { name } else { "completed" })?
+                let moved = first(tx,"SELECT count(*) FROM tot_project_chat WHERE source_id GLOB '*follow-request-1'",[],"")?
+                assert "$name:$moved"=="$name:0"
+                assert first(tx,"SELECT count(*) FROM tot_project_steers",[],"")?=="1"
+                assert first(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")?=="cancelled"
+            })?
+        }
+    }
+}
+
+// Enough history that a read keyed only by thread exceeds the query limit.
+priv fn seed_followup_history(tx: Tx, thread: str) needs { SQLite } fails { DbError } {
+    let count = "WITH RECURSIVE n(z) AS (SELECT 1 UNION ALL SELECT z+1 FROM n WHERE z<5000) "
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_messages $count SELECT 'old-'||z,thread_id,'old-run-'||z,'old-node-'||z,role,streaming,created_at,updated_at,json_set(payload_json,'$.id','old-'||z,'$.runId','old-run-'||z) FROM n,(SELECT * FROM orchestration_v2_projection_messages WHERE thread_id=?1 LIMIT 1)",[thread.clone()])?
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_turn_items $count SELECT 'old-item-'||z,thread_id,'old-run-'||z,'old-node-'||z,provider_thread_id,provider_turn_id,parent_item_id,-z,type,status,updated_at,json_set(payload_json,'$.id','old-item-'||z,'$.runId','old-run-'||z,'$.messageId','old-'||z) FROM n,(SELECT * FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND type='user_message' LIMIT 1)",[thread.clone()])?
+    run_sql(tx,"INSERT INTO orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,status,payload_json,attempt_count,available_at,created_at,updated_at) $count SELECT 'old-effect-'||z,'old-command-'||z,?1,'provider-turn.steer','succeeded',json_object('type','provider-turn.steer','messageId','old-'||z),1,'now','now','now' FROM n",[thread.clone()])?
+}
+
+test "a long project conversation settles uncertain and unsent follow-ups" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-long", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let _ = followup_post(db,turn.bot,"follow-request-1","written")?
+            let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
+            seed_followup_history(tx,turn.plan.thread)?
+            assert claim_project_steer(tx,turn.plan,turn.started,"rpc")?.contains("written")
+            followup_settle(db,turn,"completed")?
+            assert followup_queue(tx)?=="follow-request-2"
+            assert followup_notices(tx)?=="1"
+        })?
+    }
+}
+
+// Give the provider one outstanding request. Only a matching answer received
+// before turn completion can decide its delivery.
+priv fn followup_stream(db: u64, turn: FollowupCase, before: [str], after: [str]) -> str
+    needs { std.sys.Host, WorkspaceFiles, SQLite, std.mem.Arena } fails { DbError, std.json.Bad, std.os.Errno, std.Malformed, CodexError, std.sys.IoError } {
+    let cmd = std.sys.command("sleep")
+    std.sys.arg(mut cmd,"5")
+    let child = codex_spawn(cmd)?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    for frame in before { wire.pending.push(std.json.decode<std.json.Value>(frame)?) }
+    wire.pending.push(std.json.decode<std.json.Value>(r#"{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn-1","status":"completed"}}}"#)?)
+    for frame in after { wire.pending.push(std.json.decode<std.json.Value>(frame)?) }
+    let usage = make_codex_turn_token_usage_state()
+    let status = codex_stream(db,turn.plan,turn.started,mut child,mut wire,std.sys.Clock.now()+4_000_000_000,mut usage)?
+    assert wire.pending.len() - wire.pending_index == after.len()
+    assert wire.deltas.fragments==0
+    status
+}
+
+test "a project turn settles immediately without waiting for a late follow-up answer" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        let late = r#"{"method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"turn-1","itemId":"late","delta":"LATE"}}"#
+        let tool = r#"{"id":"late-tool","method":"item/tool/call","params":{"threadId":"native","turnId":"turn-1","callId":"late","tool":"tot_projects","arguments":{}}}"#
+        let refused = r#"{"id":"tot-1","error":{"code":-32600,"message":"no active turn to steer"}}"#
+        let accepted = r#"{"id":"tot-1","result":{"turnId":"turn-1"}}"#
+        // An answer to another request never decides this follow-up.
+        let stale = r#"{"id":"tot-9","error":{"code":-32600,"message":"no active turn to steer"}}"#
+        for name in ["refused","accepted","lost","late refusal","late success"] {
+            std.r#test.with_temp_dir("follow-stream", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","written")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
+                let before: Vec<str> = [stale.clone()]
+                if name=="refused" { before.push(refused.clone()) }
+                if name=="accepted" { before.push(accepted.clone()) }
+                let after: Vec<str> = [late.clone(),tool.clone()]
+                if name=="late refusal" { after.push(refused.clone()) }
+                if name=="late success" { after.push(accepted.clone()) }
+                assert followup_stream(db,turn,before,after)?=="completed"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE role='assistant'",[],"")?=="0"
+                assert "$name:${followup_queue(tx)?}"=="$name:${if name=="refused" { "follow-request-1,follow-request-2" } else { "follow-request-2" }}"
+                assert "$name:${followup_notices(tx)?}"=="$name:${if name!="accepted" && name!="refused" { "1" } else { "0" }}"
+            })?
+        }
+    }
+}
+
+test "a photo sent behind unsent follow-ups keeps its message and place across a restart" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-photo", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let _ = followup_post(db,turn.bot,"follow-request-1","first")?
+            let photo = "11111111-1111-4111-8111-111111111111"
+            let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','')",[chat_owner(tx,tx)?],"")?
+            store_photo(tx,photo,owner,"{\"id\":\"$photo\",\"type\":\"image\",\"name\":\"p.png\",\"mimeType\":\"image/png\",\"sizeBytes\":3}",true,std.bytes.of_str("png"))?
+            let body = first(tx,"SELECT json_object('id',?,'messageId','follow-request-2','text','photo','photos',json_array(?))",[turn.bot.clone(),photo.clone()],"")?
+            let sent = project_message(tx,db,updates_test_post("/api/project-chat/photo-message",41u32,body,"")?,true)?
+            assert sent.status==200
+            followup_settle(db,turn,"completed")?
+            recover_local_starts(db)?
+            assert followup_queue(tx)?=="follow-request-1,follow-request-2"
+            assert first(tx,"SELECT b.source_id FROM tot_photos p JOIN tot_project_chat b ON b.thread_id=p.thread_id AND b.message_id=p.message_id WHERE p.id=?",[photo.clone()],"")?=="follow-request-2"
+            for (step,count) in [("turn-2","0"),("turn-3","1")] {
+                let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                capture_checkpoint(db,capture)?
+                let next = followup_turn(db,step)?
+                assert first(tx,"SELECT count(*) FROM tot_photos WHERE message_id=?",[next.plan.message.clone()],"")?==count
+                followup_settle(db,next,"completed")?
+            }
+            assert followup_notices(tx)?=="0"
+        })?
+    }
+}
+
+test "a host lost before turn completion keeps the reply and resends nothing" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-lost", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            commit_assistant(db,turn.plan,turn.started,"answer","The whole reply.",.Complete,"final_answer")?
+            let _ = followup_post(db,turn.bot,"follow-request-1","written")?
+            let _ = followup_post(db,turn.bot,"follow-request-2","waiting")?
+            assert claim_project_steer(tx,turn.plan,turn.started,"rpc")?.contains("written")
+            // Nothing durable says that the turn had ended, so it is reported as cut off.
+            for _ in 0..2 { recover_local_starts(db)? }
+            assert first(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",[turn.plan.run.clone()],"")?=="failed"
+            assert first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE role='assistant' AND streaming=0",[],"")?=="The whole reply."
+            assert followup_notices(tx)?=="2"
+            for (id,text) in [("follow-request-1","written"),("follow-request-2","waiting")] {
+                let retry = followup_post(db,turn.bot,id,text)?
+                assert attr(retry,"status")=="unconfirmed" && member(retry,"duplicate").as_bool()==.Some(true)
+            }
+            assert followup_queue(tx)?=="" && followup_notices(tx)?=="2"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="1"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')",[],"")?=="0"
+        })?
+    }
+}
+
+test "a failed requeued follow-up holds later messages until explicitly resumed in order" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        for scenario in ["failure","crash","twice"] {
+            std.r#test.with_temp_dir("follow-failed", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","new turn")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","/note next")?
+                followup_settle(db,turn,"completed")?
+                assert followup_queue(tx)?=="follow-request-1,follow-request-2"
+                let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                capture_checkpoint(db,capture)?
+                let next = followup_turn(db,"turn-2")?
+                if scenario!="failure" { recover_local_starts(db)? } else { followup_settle(db,next,"failed")? }
+                let receipt = followup_post(db,turn.bot,"follow-request-1","new turn")?
+                assert attr(receipt,"status")=="unconfirmed" && member(receipt,"delivered").as_bool()==.Some(false)
+                assert member(receipt,"duplicate").as_bool()==.Some(true)
+                assert followup_queue(tx)?=="follow-request-2"
+                let _ = followup_post(db,turn.bot,"follow-request-3","another")?
+                assert followup_queue(tx)?=="follow-request-2,follow-request-3"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='queued' AND payload_json->>'queueHeld'=1",[],"")?=="2"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="4"
+                let thread = turn.plan.thread.clone()
+                let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-2'",[],"")?
+                let later = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-3'",[],"")?
+                let failed = next.plan.run.clone()
+                assert !resume_project_queue(tx,thread,later,failed)?
+                assert !resume_project_queue(tx,thread,head,turn.plan.run)?
+                save_setting(tx,"stop:follow-request-3","true")?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                save_setting(tx,"stop:follow-request-3","false")?
+                save_setting(tx,"stopped-run:$failed","true")?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                save_setting(tx,"stopped-run:$failed","false")?
+                run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.restartQueueHold',1) WHERE run_id=?",[later.clone()])?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_remove(payload_json,'$.restartQueueHold') WHERE run_id=?",[later.clone()])?
+                let msg = scalar(tx,"SELECT message_id FROM tot_codex_queue WHERE run_id=?",later,"")?
+                let epoch = scalar(tx,"SELECT epoch FROM tot_project_grants WHERE message_id=?",msg,"")?
+                run_sql(tx,"UPDATE tot_project_grants SET epoch='other' WHERE message_id=?",[msg.clone()])?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                run_sql(tx,"UPDATE tot_project_grants SET epoch=? WHERE message_id=?",[epoch,msg])?
+                assert followup_queue(tx)?=="follow-request-2,follow-request-3"
+                assert transaction(db,true,|mut t: Tx| -> bool {
+                    resume_project_queue(t,thread,head,failed)?
+                })?
+                assert !resume_project_queue(tx,thread,head,failed)?
+                assert followup_queue(tx)?=="follow-request-3"
+                let resumed = followup_turn(db,"turn-3")?
+                assert resumed.plan.run==head && resumed.plan.text.contains("/note next")
+                if scenario=="twice" {
+                    recover_local_starts(db)?
+                    assert !resume_project_queue(tx,thread,later,failed)?
+                    assert transaction(db,true,|mut t: Tx| -> bool {
+                        resume_project_queue(t,thread,later,head)?
+                    })?
+                } else {
+                    followup_settle(db,resumed,"completed")?
+                    let .Some(last_capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                    capture_checkpoint(db,last_capture)?
+                }
+                let last = followup_turn(db,"turn-4")?
+                assert last.plan.run==later && last.plan.text.contains("another")
+                followup_settle(db,last,"completed")?
+                assert followup_queue(tx)?==""
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.start'",[],"")?=="4"
+            })?
+        }
+    }
+}
+
+test "an older queued message that fails after a moved follow-up does not block the next one" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        for resumed in [false,true] {
+            std.r#test.with_temp_dir("follow-older", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","first follow-up")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","second follow-up")?
+                // This run is numbered before the moved follow-ups but runs after them.
+                let _ = followup_post(db,turn.bot,"follow-request-3","/note older")?
+                if resumed { let _ = followup_post(db,turn.bot,"follow-request-4","/note last")? }
+                followup_settle(db,turn,"completed")?
+                let step = 1u64
+                let failed = ""
+                for text in ["first follow-up","second follow-up","/note older"] {
+                    if failed=="" {
+                        let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                        capture_checkpoint(db,capture)?
+                    } else {
+                        let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-2'",[],"")?
+                        assert transaction(db,true,|mut t: Tx| -> bool { resume_project_queue(t,turn.plan.thread,head,failed)? })?
+                        failed = ""
+                    }
+                    step += 1
+                    let next = followup_turn(db,"turn-$step")?
+                    assert next.plan.text.contains(text)
+                    let status = if step==4 || (resumed && step==2) { "failed" } else { "completed" }
+                    followup_settle(db,next,status)?
+                    if status=="failed" { failed = next.plan.run.clone() }
+                }
+                if resumed {
+                    let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-4'",[],"")?
+                    assert transaction(db,true,|mut t: Tx| -> bool { resume_project_queue(t,turn.plan.thread,head,failed)? })?
+                } else { let _ = followup_post(db,turn.bot,"follow-request-5","/note last")? }
+                let last = followup_turn(db,"turn-5")?
+                assert last.plan.text.contains("/note last") && last.plan.text.contains("/note older")
+                followup_settle(db,last,"completed")?
+                assert followup_queue(tx)?==""
+            })?
+        }
+    }
+}
+
+test "a file from another agent does not block resuming a held project queue" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-agent", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let _ = followup_post(db,turn.bot,"follow-request-1","one")?
+            let _ = followup_post(db,turn.bot,"follow-request-2","/note two")?
+            followup_settle(db,turn,"completed")?
+            let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+            capture_checkpoint(db,capture)?
+            let next = followup_turn(db,"turn-2")?
+            followup_settle(db,next,"failed")?
+            let session = chat_owner(tx,tx)?
+            let env = connected_environment(tx)?
+            let thread = turn.plan.thread.clone()
+            let target = direct_target(tx,tx,env,turn.bot,thread)?
+            let photo = "11111111-1111-4111-8111-111111111111"
+            let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','agent:tot-chat:x')",[session.clone()],"")?
+            store_photo(tx,photo,owner,"{\"id\":\"$photo\",\"type\":\"file\",\"name\":\"p.txt\",\"mimeType\":\"text/plain\",\"sizeBytes\":3}",true,std.bytes.of_str("abc"))?
+            let ids = "[\"$photo\"]"
+            let source = "files-0000000000000000000000000000000000000001"
+            let pair = first(tx,"SELECT json_array(?,?)",[turn.bot.clone(),source.clone()],"")?
+            let message = "persona:${digest(pair)}"
+            let identity = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','agent:tot-chat:x',?2,'agent file',NULL,json_array(),json(?3),NULL,'project-chat',?4,'tot-chat:x')",[session.clone(),turn.bot.clone(),ids.clone(),thread.clone()],"")?
+            let send = ProjectSend { env, bot:turn.bot.clone(), project:target.project.clone(), title:target.title.clone(), root:target.root.clone(), source, message,
+                raw:"{}", ids, device:"agent:tot-chat:x", text:"agent file", identity, session, after:"", reply:"", target:thread.clone(), addressed:false, origin:"", note:"", sender:"tot-chat:x" }
+            let out = accept_project_message(tx,tx,send,true)?
+            assert out.status==200
+            let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-2'",[],"")?
+            assert transaction(db,true,|mut t: Tx| -> bool { resume_project_queue(t,thread,head,next.plan.run)? })?
+            let second = followup_turn(db,"turn-3")?
+            followup_settle(db,second,"completed")?
+            let .Some(c2) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+            capture_checkpoint(db,c2)?
+            let third = followup_turn(db,"turn-4")?
+            assert third.plan.text.contains("agent file")
+        })?
+    }
+}

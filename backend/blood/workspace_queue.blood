@@ -4,7 +4,7 @@ namespace tot
 // id. A follow-up only gets its run at checkpoint capture, so its stable
 // command id identifies it until then. Neither includes restart requests.
 priv const WORKSPACE_QUEUE: str = r#"WITH items AS (
-    SELECT q.run_id id,q.message_id mid,'message' kind,m.payload_json->>'text' text,
+    SELECT q.run_id id,q.message_id mid,'message' kind,r.payload_json->>'failedFollowupRunId' failed,m.payload_json->>'text' text,
         coalesce(json_array_length(m.payload_json,'$.attachments'),0) attachments,m.created_at created,
         coalesce(r.payload_json->>'queuePosition',r.ordinal) position,r.ordinal ordinal
     FROM tot_codex_queue q JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
@@ -13,7 +13,7 @@ priv const WORKSPACE_QUEUE: str = r#"WITH items AS (
       AND m.message_id=r.payload_json->>'userMessageId' AND m.payload_json->>'notification' IS NULL
       AND m.payload_json->>'delegatedCompletion' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
     UNION ALL
-    SELECT command_id,command_id,'followup',message,coalesce(json_array_length(input_json,'$[4]'),0),created_at,coalesce(accepted_json->>'queuePosition',rowid),rowid
+    SELECT command_id,command_id,'followup',NULL,message,coalesce(json_array_length(input_json,'$[4]'),0),created_at,coalesce(accepted_json->>'queuePosition',rowid),rowid
       FROM tot_worker_followups WHERE thread_id=?1 AND environment_id=?2 AND delivery='queue' AND status='pending'),
     ordered AS (SELECT *,row_number() OVER(ORDER BY kind DESC,position,ordinal) pos FROM items)
 "#
@@ -21,7 +21,7 @@ priv const WORKSPACE_QUEUE: str = r#"WITH items AS (
 priv fn workspace_queue_read(tx: Tx, env: str, thread: str, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
     let entry = r#"json_object('queuedRunId',id,'messageId',mid,'text',substr(text,1,?3+0),
         'truncated',json(CASE WHEN length(text)>?3+0 THEN 'true' ELSE 'false' END),
-        'attachmentCount',attachments,'createdAt',created,'position',pos)"#
+        'attachmentCount',attachments,'createdAt',created,'position',pos,'failedFollowupRunId',failed)"#
     if attr(args,"action")=="read" {
         return first(tx,"$WORKSPACE_QUEUE SELECT $entry FROM ordered WHERE id=?4",
             [thread.clone(),env.clone(),"16000",attr(args,"queuedRunId")],"That message is no longer queued.")?
@@ -175,6 +175,11 @@ priv fn workspace_queue(tx: Tx, c: WorkspaceCall, record: str) -> str
     } else if action=="reorder" {
         if !c.args.get_view("beforeRunId").is_some() { return "Set beforeRunId to another queued id or null to move to the end." }
         ok = workspace_reorder(tx,record,c.env,thread,id,attr(c.args,"beforeRunId"))?
+    } else if action=="resume" {
+        if c.role!="m" || kind!="message" || !resume_project_queue(tx,thread,id,attr(c.args,"targetRunId"))? {
+            return "Only Main Tot can resume the first unsent message after a failed project follow-up. Refresh the queue and check access."
+        }
+        ok = true
     } else if action=="promote_to_steer" {
         let active = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='running'",thread,"")?
         let expected = attr(c.args,"targetRunId")

@@ -436,6 +436,8 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
     if send.sender=="" && prior.is_null() && !source.starts_with("project-handoff:") && (send.addressed || send.origin != "") { watch_answer(host,send,thread)? }
     sync_run_usage(host,tx,thread)?
     // An earlier reply in the same run does not confirm a new steer.
+    // A moved message leaves a cancelled steer. Its new run owns delivery
+    // unless that run also failed or was interrupted.
     let receipt = first(tx,r#"SELECT json_patch(json_remove(?1,'$.at'),json_object(
         'delivered',json(CASE WHEN e.status IN ('failed','cancelled') THEN 'false' ELSE 'true' END),
         'duplicate',json(?2),'status',CASE WHEN e.status IN ('failed','cancelled') THEN 'unconfirmed'
@@ -444,9 +446,12 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
             WHERE m.thread_id=b.thread_id AND m.run_id=b.run_id AND m.role='assistant' AND m.streaming=0
               AND (e.status IS NULL OR m.updated_at>=b.accepted_at))
           THEN 'already_replied' ELSE 'queued' END))
-        FROM tot_project_inputs b LEFT JOIN orchestration_v2_effect_outbox e
+        FROM tot_project_inputs b LEFT JOIN tot_project_steers s ON s.source_id=b.source_id
+        LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=b.run_id AND r.thread_id=b.thread_id
+        LEFT JOIN orchestration_v2_effect_outbox e
           ON e.thread_id=b.thread_id AND e.command_id='act-as:'||b.message_id
           AND e.effect_type='provider-turn.steer' AND e.payload_json->>'messageId'=b.message_id
+          AND (s.source_id IS NOT NULL OR r.status IN ('failed','interrupted','cancelled'))
         WHERE b.source_id=?3"#,[entry,"$duplicate",source.clone()],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(receipt)?)
 }
