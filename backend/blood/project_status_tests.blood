@@ -114,7 +114,7 @@ test "a saved project reply wakes only its failed parent after restart and survi
             recover_local_starts(db)?
             sync_main_turn(db,main.thread)?
             assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",main.run,"")?=="failed"
-            assert ready_project_origins(tx,tx,"env","[]",main.thread,"unrelated")?=="[]"
+            assert ready_project_sources(tx,tx,"env","[]",main.thread,"unrelated")?=="[]"
             save_setting(tx,"stopped-run:${main.run}","true")?
             assert !deliver_worker_results(db)?
             run_sql(tx,"DELETE FROM settings WHERE key=?",["stopped-run:${main.run}"])?
