@@ -1,10 +1,19 @@
 # Desktop and host lifetime
 
 One desktop owns the local Blood process. A private connection ties that
-process to the hosting app. Closing the workspace window leaves the host
-available while the app stays open. **Quit Tot** ends hosting. Paired
-computers go offline until the hosting computer opens Tot again. Quitting a
-paired client has no effect on that host.
+process to the hosting app. **Quit Tot** ends hosting. Paired devices go
+offline until the hosting computer opens Tot again. Quitting a paired client
+has no effect on that host.
+
+On Linux, closing the workspace window also quits Tot and its host. To keep
+hosting after the window closes, turn on **Keep running in the tray** in
+**Settings → General**. The choice is saved on that computer. Tot still quits
+when nothing is showing tray icons, because there would be no way to reopen it.
+On macOS, closing the window leaves the host running until you quit.
+
+Quitting first checks for active work. If there is some, Tot stays open and
+says why. **Quit anyway** stops that work. An update being applied always
+finishes first.
 
 Opening Tot reads the selected installation and checks the original
 instance and loopback address. Only a verified local Blood service may

@@ -113,7 +113,14 @@ pub(super) struct Setting {
 
 /// The access that makes a setting's control usable. Without it, search still shows the row.
 #[derive(Clone, Copy)]
-enum Needs { Nothing, SettingsAccess, FullControl }
+enum Needs {
+    Nothing,
+    SettingsAccess,
+    FullControl,
+    /// Listed only in the app that runs the host on this computer.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    HostingHere,
+}
 use Needs::{FullControl, Nothing, SettingsAccess};
 
 const fn setting(tab: SettingsTab, label: &'static str, key: &'static str, words: &'static str, needs: Needs) -> Setting {
@@ -126,6 +133,8 @@ pub(super) const SETTINGS: &[Setting] = &[
     setting(SettingsTab::General, "Detailed replies", "settings-detailed-replies", "verbose explain", SettingsAccess),
     setting(SettingsTab::General, "Progress updates", "settings-progress-updates", "status notifications", SettingsAccess),
     setting(SettingsTab::General, "Suggested replies", "settings-prompt-suggestions", "prompt suggestions tab", SettingsAccess),
+    #[cfg(target_os = "linux")]
+    setting(SettingsTab::General, "Keep running in the tray", "settings-keep-in-tray", "close window background quit host", Needs::HostingHere),
     setting(SettingsTab::General, "Clean up old tool output", "settings-old-tool-cleanup", "storage database history retention reasoning", SettingsAccess),
     setting(SettingsTab::General, "Custom instructions", "settings-instructions", "rules guidance prompt", SettingsAccess),
     #[cfg(not(target_os = "ios"))]
@@ -224,13 +233,13 @@ impl Found {
 }
 
 /// Every page in order without a query; otherwise the pages and settings it matches, best first.
-fn results(query: &str) -> Vec<Found> {
+fn results(query: &str, hosting_here: bool) -> Vec<Found> {
     let query = query.trim().to_ascii_lowercase();
     let pages = SettingsTab::ALL.iter().copied().map(Found::Page);
     if query.is_empty() {
         return pages.collect();
     }
-    let mut found: Vec<_> = pages.chain(SETTINGS.iter().map(Found::Setting))
+    let mut found: Vec<_> = pages.chain(SETTINGS.iter().filter(|setting| hosting_here || !matches!(setting.needs, Needs::HostingHere)).map(Found::Setting))
         .filter_map(|entry| Some((entry.rank(&query)?, entry))).collect();
     found.sort_by_key(|(rank, _)| *rank);
     found.into_iter().map(|(_, entry)| entry).collect()
@@ -302,6 +311,7 @@ fn open_found(s: &mut DesktopSurfacesState, found: Found, narrow: bool, tx: &mut
             Nothing => true,
             SettingsAccess => scopes.can_write_settings,
             FullControl => scopes.can_manage_limits,
+            Needs::HostingHere => s.hosting_here,
         } {
             // A field left focused on another page would take focus back as that page returns.
             for field in [&mut s.owner_name_edit, &mut s.nickname_edit, &mut s.instructions_edit,
@@ -394,7 +404,7 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
             }
             if !matches!(ev.key, Key::Down | Key::Up | Key::Home | Key::End) { return false; }
             let searching = searching(s);
-            let mut found = results(&s.settings_search.text);
+            let mut found = results(&s.settings_search.text, s.hosting_here);
             found.retain(|entry| can_open(s, *entry));
             let next = if search {
                 match ev.key {
@@ -453,7 +463,7 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
                 .on_submit(move |root: &mut S, tx| {
                     let state = write(root);
                     let query = state.settings_search.text.trim();
-                    if !query.is_empty() && let Some(found) = results(query).into_iter().find(|found| can_open(state, *found)) {
+                    if !query.is_empty() && let Some(found) = results(query, state.hosting_here).into_iter().find(|found| can_open(state, *found)) {
                         open_found(state, found, narrow, tx);
                     }
                 }),
@@ -469,7 +479,7 @@ fn directory<S: 'static>(
     narrow: bool,
 ) -> El {
     let searching = searching(s);
-    let found = results(&s.settings_search.text);
+    let found = results(&s.settings_search.text, s.hosting_here);
     // What Enter opens from the field.
     let first = (searching && s.settings_search.focused).then(|| found.iter().find(|found| can_open(s, **found)).map(|found| found.key(true))).flatten();
     let item = |found: Found| {
@@ -779,14 +789,14 @@ mod tests {
         use super::{Found, SettingsTab, results};
         for name in ["codex", "ChatGPT", "chat gpt", "OpenAI", "Claude", "Claude Code", "Anthropic", "OpenCode",
             "open code", "Grok", "xAI", "Pi", "Antigravity", "Gemini", "Google"] {
-            assert!(results(name).iter().any(|found| matches!(found, Found::Page(SettingsTab::Providers))), "{name}");
+            assert!(results(name, false).iter().any(|found| matches!(found, Found::Page(SettingsTab::Providers))), "{name}");
         }
     }
 
     #[test]
     fn settings_search_ranks_whole_words_before_parts_of_words() {
         use super::{Found, results};
-        let labels = |query: &str| results(query).into_iter().map(Found::label).collect::<Vec<_>>();
+        let labels = |query: &str| results(query, false).into_iter().map(Found::label).collect::<Vec<_>>();
         let model = labels("model");
         assert_eq!(model[..2], ["Main conversation model", "Worker model"]);
         for (query, first) in [("models", "Providers"), ("provider", "Providers"), ("update", "Updates"),

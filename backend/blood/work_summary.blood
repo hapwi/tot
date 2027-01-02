@@ -9,6 +9,7 @@ fn flight_tasks(host: Tx, pending: str) -> str needs { SQLite } fails { DbError,
 fn summary_tasks(host: Tx, pending: str, history: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let reports = flight_reports(host)?
     let queued = flight_queue(host)?
+    let shared = flight_shared(host)?
     let changes = first(host,"SELECT 1 FROM settings WHERE key>='task-change:' AND key<'task-change;' LIMIT 1",[],"")?=="1"
     // A group can qualify through a member or its owner. Include both ends
     // of every link so unmarked owners and siblings still contribute evidence.
@@ -44,7 +45,7 @@ fn summary_tasks(host: Tx, pending: str, history: bool) -> str needs { SQLite } 
     defer { let _ = SQLite.finish(rows) }
     let results: Vec<std.json.Value> = Vec.new()
     while next_row(rows)? {
-        let task = flight_task(host,column(rows,0)?,column(rows,1)?,pending,history,reports,queued,changes)?
+        let task = flight_task(host,column(rows,0)?,column(rows,1)?,pending,history,reports,queued,shared,changes)?
         if task != "" { results.push(std.json.decode<std.json.Value>(task)?) }
     }
     std.json.encode(results)
@@ -89,6 +90,67 @@ priv fn flight_assessments(host: Tx, rows: str, workers: str) -> str needs { SQL
     std.json.encode(accepted)
 }
 
+// Inputs every task compares against. Read and parse them once per summary,
+// not once per task. Large accounts have hundreds of tasks.
+priv struct FlightCard { open: bool, merged: bool, bound: bool, works: Set<str>, thread: str, anywhere: bool, env: str }
+priv struct FlightWake { work: str, value: str }
+priv struct FlightShared { plan: str, cards: Vec<FlightCard>, wakes: Vec<FlightWake>, projects: Map<str,str> }
+
+priv fn flight_shared(host: Tx) -> FlightShared needs { SQLite } fails { DbError, std.json.Bad } {
+    let cards: Vec<FlightCard> = []
+    let saved = prepare(host,r#"SELECT value->>'state',json_array_length(value,'$.associations')>0,
+        CASE WHEN json_array_length(value,'$.associations')>0
+            THEN (SELECT json_group_array(l.value->>'workId') FROM json_each(c.value,'$.associations') l WHERE l.value->>'workId' IS NOT NULL)
+            ELSE json_array(coalesce(value->>'workId','')) END,
+        coalesce(value->>'linkedThreadId',''),value->>'linkedEnvironmentId' IS NULL,coalesce(value->>'linkedEnvironmentId','')
+        FROM json_each((SELECT value FROM settings WHERE key='pull-request-cards')) c
+        WHERE value->>'state' IN ('open','merged')"#)?
+    defer { let _ = SQLite.finish(saved) }
+    while next_row(saved)? {
+        let state = column(saved,0)?
+        let works: Set<str> = Set.new()
+        for work in std.json.decode<Vec<str>>(column(saved,2)?)? { if work!="" { works.insert(work.clone()) } }
+        cards.push(FlightCard { open: state=="open", merged: state=="merged", bound: column(saved,1)?=="1", works,
+            thread: column(saved,3)?, anywhere: column(saved,4)?=="1", env: column(saved,5)? })
+    }
+    let wakes: Vec<FlightWake> = []
+    let waiting = prepare(host,r#"SELECT value->>'workId',value FROM settings WHERE key>='task-wake:' AND key<'task-wake;'
+        AND value->>'workId' IS NOT NULL AND value->>'phase' NOT IN ('accepted','obsolete') ORDER BY value->>'at'"#)?
+    defer { let _ = SQLite.finish(waiting) }
+    while next_row(waiting)? { wakes.push(FlightWake { work: column(waiting,0)?, value: column(waiting,1)? }) }
+    let projects: Map<str,str> = Map.new()
+    let named = prepare(host,r#"SELECT value->>'id',coalesce(value->>'title','')
+        FROM json_each((SELECT value FROM settings WHERE key='discovery'),'$.projects') WHERE value->>'id' IS NOT NULL"#)?
+    defer { let _ = SQLite.finish(named) }
+    while next_row(named)? {
+        let id = column(named,0)?
+        if !projects.contains(id) { projects.insert(id,column(named,1)?) }
+    }
+    let plan = first(host,r#"SELECT json_group_array(json(value)) FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items')
+        WHERE value->>'workId'!=''"#,[],"[]")?
+    FlightShared { plan, cards, wakes, projects }
+}
+
+// A card's own work links take priority over the thread it was opened from.
+priv fn flight_merged(cards: [FlightCard], members: Vec<str>, workers: str) -> bool fails { std.json.Bad } {
+    if cards.len==0 { return false }
+    let threads = std.json.decode<Vec<std.json.Value>>(workers)?
+    let merged = false
+    for card in cards {
+        let matched = false
+        for work in members { if card.works.contains(work) { matched = true; break } }
+        if !matched && !card.bound && card.thread!="" {
+            for t in threads {
+                if attr(t,"threadId")==card.thread && (card.anywhere || attr(t,"environmentId")==card.env) { matched = true; break }
+            }
+        }
+        if !matched { continue }
+        if card.open { return false }
+        merged = true
+    }
+    merged
+}
+
 priv fn flight_report_reason(text: str) -> str {
     let result = ""
     let lines = text.split("\n")
@@ -116,13 +178,15 @@ priv fn flight_reports(host: Tx) -> Map<str,str> needs { SQLite } fails { DbErro
 }
 
 priv fn flight_task(host: Tx, id: str, rows: str, pending: str, history: bool,
-    reports: Map<str,str>, queued: Map<str,str>, changes: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    reports: Map<str,str>, queued: Map<str,str>, shared: FlightShared, changes: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let saved: Vec<std.json.Value> = Vec.new()
     let assignments: Vec<FlightAssignment> = Vec.new()
     let requests: Vec<std.json.Value> = Vec.new()
     let stopped = false
+    let members: Vec<str> = []
     for member in std.json.decode<Vec<std.json.Value>>(rows)? {
         let work = attr(member,"id")
+        members.push(work.clone())
         if (try reports.get(work)) is .Ok(value) { saved.push(std.json.decode<std.json.Value>(value)?) }
         if marked(host,"stop:$work")? { stopped = true }
         let assigned = setting(host,"workers:$work","[]")?
@@ -164,20 +228,13 @@ priv fn flight_task(host: Tx, id: str, rows: str, pending: str, history: bool,
     let direct_act = task_activity(host,id)? != ""
     let change_act = changes && task_change_activity(host,id)? != ""
     let resume = setting(host,"task-resume-authorization:$id",setting(host,"task-budget-wait:$id","null")?)?
+    let wakes: Vec<std.json.Value> = []
+    for wake in shared.wakes { if members.contains(wake.work) { wakes.push(std.json.decode<std.json.Value>(wake.value)?) } }
     let evidence = first(host,r#"WITH
         members AS (SELECT value row,value->>'id' work FROM json_each(?2)),
         threads AS (SELECT value t,value->>'status' status FROM json_each(?3)),
-        plan AS (SELECT a.value item FROM json_each((SELECT value FROM settings WHERE key='ordered-work'),'$.items') a
-            WHERE a.value->>'workId' IN (SELECT work FROM members)),
-        wakes AS (SELECT value wake FROM settings WHERE key>='task-wake:' AND key<'task-wake;'
-            AND value->>'workId' IN (SELECT work FROM members) AND value->>'phase' NOT IN ('accepted','obsolete')
-            ORDER BY value->>'at'),
-        prs AS (SELECT a.value->>'state' status FROM json_each((SELECT value FROM settings WHERE key='pull-request-cards')) a
-            WHERE CASE WHEN json_array_length(a.value,'$.associations')>0 THEN EXISTS(
-                SELECT 1 FROM json_each(a.value,'$.associations') l WHERE l.value->>'workId' IN (SELECT work FROM members))
-              ELSE a.value->>'workId' IN (SELECT work FROM members) OR EXISTS(
-                SELECT 1 FROM threads WHERE t->>'threadId'=a.value->>'linkedThreadId'
-                  AND (a.value->>'linkedEnvironmentId' IS NULL OR t->>'environmentId'=a.value->>'linkedEnvironmentId')) END)
+        plan AS (SELECT a.value item FROM json_each(?13) a WHERE a.value->>'workId' IN (SELECT work FROM members)),
+        wakes AS (SELECT value wake FROM json_each(?14) ORDER BY key)
         SELECT json_object(
           'owner',json((SELECT row FROM members ORDER BY work=?1 DESC LIMIT 1)),
           'workIds',json((SELECT json_group_array(work) FROM members)),
@@ -204,23 +261,24 @@ priv fn flight_task(host: Tx, id: str, rows: str, pending: str, history: bool,
           'retained',json((SELECT value FROM json_each(?8) WHERE value->>'status'='blocked' LIMIT 1)),
           'answered',NOT EXISTS(SELECT 1 FROM threads WHERE status!='completed') AND
             (?9->>'$.acknowledgement.kind'='answered-result' OR (?9->>'$.fact.phase'='visible' AND ?9->>'$.event.update.kind'='completed')),
-          'merged',EXISTS(SELECT 1 FROM prs WHERE status='merged') AND NOT EXISTS(SELECT 1 FROM prs WHERE status='open'),
+          'merged',json(?15),
           'override',json((SELECT ?12 WHERE ?12->>'state' IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM members WHERE row->>'request'!='' AND row->>'created_at'>?12->>'recordedAt')))
         )"#,[id.clone(),rows.clone(),workers,pending.clone(),resume,goal.clone(),assessments,retained,report.clone(),WORKSPACE,
-            "$stopped",setting(host,"task-status:$id","null")?],"")?
-    flight_state(host,id,evidence,active,direct_act,change_act,goal,identity,review,report,summary,history)?
+            "$stopped",setting(host,"task-status:$id","null")?,shared.plan.clone(),std.json.encode(wakes),
+            "${flight_merged(shared.cards.view_of(),members,workers)?}"],"")?
+    let project = shared.projects.get(attr(std.json.decode<std.json.Value>(evidence)?,"projectId")) ?? ""
+    flight_state(host,id,evidence,active,direct_act,change_act,goal,identity,review,report,summary,project,history)?
 }
 
 priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, direct_act: bool, change_act: bool,
-    goal: str, identity: str, review: str, report: str, summary: str, history: bool) -> str needs { SQLite } fails { DbError } {
+    goal: str, identity: str, review: str, report: str, summary: str, project: str, history: bool) -> str needs { SQLite } fails { DbError } {
     first(host,r#"WITH facts AS (
         SELECT ?2->'owner' owner,?2->'part' part,?2->'hold' hold,?2->'budget' budget,?2->'override' change,
           coalesce(?2->>'$.part.reason',?2->>'$.part.blocker',?2->>'evidence') blocker,
           ?12->>'title' renamed,
           CASE WHEN ?13->>'request'=?2->>'$.owner.request' THEN ?13->>'title' END named,
-          (SELECT p.value->>'title' FROM json_each((SELECT value FROM settings WHERE key='discovery'),'$.projects') p
-            WHERE p.value->>'id'=?2->>'projectId') project
+          ?14 project
     ), observed AS (
         SELECT *,CASE WHEN ?2->>'question' THEN 'needs-input'
             WHEN ?2->>'stopped' OR ?2->>'hold' IS NOT NULL THEN CASE WHEN ?10='true' AND ?2->>'hold' IS NOT NULL AND NOT (?2->>'stopped') THEN 'working' ELSE 'held' END
@@ -274,5 +332,5 @@ priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, direct_act:
             ELSE coalesce(?6->>'needs',part->>'next',?4->>'$.next[0]') END)
         FROM final WHERE ?11='true' OR state NOT IN ('done','shipped')"#,
         [id.clone(),evidence.clone(),"$active",goal.clone(),identity.clone(),review.clone(),report.clone(),summary.clone(),"$direct_act","$change_act","$history",
-            setting(host,"task-title:$id","null")?,setting(host,"task-name:$id","null")?],"")?
+            setting(host,"task-title:$id","null")?,setting(host,"task-name:$id","null")?,project.clone()],"")?
 }

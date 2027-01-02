@@ -205,6 +205,15 @@ impl Tray {
         #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
         { let _ = (spec, on_event); Err(TrayError::Unsupported) }
     }
+    /// Whether something is showing tray items right now. On Linux a tray can be created with no
+    /// host to draw it, which would leave a hidden app with no way back; elsewhere the system
+    /// always draws it.
+    pub fn has_host(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "dbus"))]
+        { self.native.has_host() }
+        #[cfg(not(all(target_os = "linux", feature = "dbus")))]
+        { cfg!(any(target_os = "macos", target_os = "windows")) }
+    }
     pub fn set_menu(&self, menu: Vec<TrayItem>) {
         #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
         self.native.set_menu(menu);

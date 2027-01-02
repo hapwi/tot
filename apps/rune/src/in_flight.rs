@@ -96,17 +96,62 @@ pub(crate) fn refresh(s: &mut State) {
     s.attention.read.request((), move |_| host.attention());
 }
 
-fn refresh_due(s: &State, now: f64) -> bool {
-    if s.attention.reading { return false; }
+/// The host's feed says something changed. The next poll reads it, no sooner than `read_wait`
+/// after the last read, so a busy feed can't keep the host summarizing back to back.
+pub(crate) fn changed(s: &mut State) {
+    s.attention.changed_while_reading = true;
+}
+
+/// How long after the last read the next one is worth making; `None` while nothing shows it.
+fn read_wait(s: &State) -> Option<f64> {
+    if s.attention.reading || !s.window_actions.visible { return None; }
     let active = s.attention.snapshot.as_ref().is_some_and(|snap| !snap.items.is_empty()
         || snap.work_plan.as_ref().is_some_and(WorkPlan::needs_attention));
-    if !(s.flight_activity_shown() || (s.page == Page::Main && (active || s.attention.changed_while_reading))) { return false; }
-    if s.attention.changed_while_reading { return true; }
-    if now - s.attention.last_read < 5. { return false; }
-    let quiet = s.attention.read_error.is_none()
-        && s.attention.snapshot.is_some() && !active
-        && crate::quiet_with_live_feed(s);
-    !quiet || now - s.attention.last_read >= crate::QUIET_FEED_READ_SECONDS
+    if !(s.flight_activity_shown() || (s.page == Page::Main && (active || s.attention.changed_while_reading))) { return None; }
+    if s.attention.changed_while_reading {
+        return Some(if s.flight_activity_shown() { 1. } else { 5. });
+    }
+    // With the feed open every change arrives as an event, unfinished work included.
+    let live = s.attention.read_error.is_none() && s.attention.snapshot.is_some()
+        && s.chat_updates.as_ref().is_some_and(|updates| updates.connected());
+    Some(if live { crate::QUIET_FEED_READ_SECONDS } else { 5. })
+}
+
+fn refresh_due(s: &State, now: f64) -> bool {
+    read_wait(s).is_some_and(|wait| now - s.attention.last_read >= wait)
+}
+
+/// When a change the feed already announced should be read.
+pub(crate) fn wake(s: &State, now: f64) -> Option<std::time::Duration> {
+    s.attention.changed_while_reading.then(|| read_wait(s)).flatten()
+        .map(|wait| std::time::Duration::from_secs_f64((s.attention.last_read + wait - now).max(0.)))
+}
+
+#[test]
+fn a_busy_feed_cannot_keep_the_host_summarizing() {
+    use crate::host::chat_updates::ChatUpdates;
+    let mut s = crate::tests::state("http://127.0.0.1:9", false);
+    s.page = Page::Main;
+    s.chat_updates = Some(ChatUpdates::detached_for_test(true));
+    s.attention.snapshot = Some(serde_json::from_value(serde_json::json!({
+        "environmentId": null, "projectIds": [], "items": [], "workPlan": {"revision":"now","items":[
+            {"id":"first","title":"First","state":"review","actions":["plan-accept"],
+             "workers":[],"dependencies":[],"waitingFor":[],"attempt":1}]}
+    })).unwrap());
+    // Unfinished work alone only backs the feed up.
+    assert!(!refresh_due(&s, 5.));
+    assert!(refresh_due(&s, crate::QUIET_FEED_READ_SECONDS));
+    // An event is read promptly, but a run of them stays spaced out.
+    changed(&mut s);
+    assert!(!refresh_due(&s, 4.));
+    assert_eq!(wake(&s, 4.), Some(std::time::Duration::from_secs(1)));
+    assert!(refresh_due(&s, 5.));
+    // Nobody sees a hidden window, so it reads nothing until it is shown again.
+    s.window_actions.visible = false;
+    assert!(!refresh_due(&s, 600.));
+    assert_eq!(wake(&s, 600.), None);
+    s.window_actions.visible = true;
+    assert!(refresh_due(&s, 600.));
 }
 
 #[test]
