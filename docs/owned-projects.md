@@ -108,6 +108,10 @@ When checks fail, a review or comment arrives, or a conflict appears on a watche
 
 A visible PR window refreshes every 15 seconds until merge. Successful worker pushes, merges and closes trigger a refresh of that thread's open links. When polling, the host batches linked GitHub reads and aims to refresh pending CI and watched PRs every 15 seconds, other recent open links every minute, and quiet open links every five minutes after an hour of inactivity. Closed links are checked every 15 minutes for reopens. Merged links stop scheduled checks. Network delays and GitHub limits can extend those intervals.
 
+## Working in a thread yourself
+
+Tell Tot or the project lead that you want to take a project thread. The lead can no longer message, review, change, apply or settle it, and messages the lead had queued there are cancelled. A turn that is already running continues until it ends or you stop it. The thread keeps its history, checkout, model and access, and your own messages work as before. Its results still reach Tot, without a lead review. When you hand the thread back, the lead can send follow-ups again and reviews the next result. This applies to threads a lead started. Separate project conversations have no lead.
+
 ## Production deployment updates
 
 Tot checks GitHub deployment history for registered projects on startup, after reconnecting, and every five minutes. The host needs read access through its GitHub CLI account. The first check stays quiet. Later checks pick up production deployment outcomes recorded while the host was away.

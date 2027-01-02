@@ -7,6 +7,7 @@
 - Visuals in chat measure reliably when their scripts depend on the page width. Some previews could start at zero width and get the wrong height.
 - When checks fail, a review arrives or a conflict appears on a pull request Tot is watching, the thread that opened it gets the update directly and tries a fix. After two tries, Tot brings it to you. Merging still needs your approval.
 - When a request covers several projects, Tot no longer holds finished results until the slowest one ends. Projects that finish together still share one update, and failures are reported right away.
+- You can take over a project thread and hand it back. Tell Tot or the project lead you want to work in it yourself. The lead stops messaging, reviewing and applying that thread until you return it.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.

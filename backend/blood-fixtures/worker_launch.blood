@@ -12,7 +12,7 @@ fn expect_workspace(mut expected: Vec<str>, role: str, full: bool) {
         for tool in ["tot_project_clone"] { expected.push(tool.clone()) }
     }
     if role=="m" || role=="l" {
-        for tool in ["tot_thread_search","tot_queue","tot_task_cancel","tot_thread_force_stop","tot_create_threads"] { expected.push(tool.clone()) }
+        for tool in ["tot_thread_search","tot_queue","tot_task_cancel","tot_thread_force_stop","tot_thread_claim","tot_create_threads"] { expected.push(tool.clone()) }
     }
     if role=="l" || role=="w" { expected.push("tot_consult") }
     if role=="m" || role=="l" || role=="w" {

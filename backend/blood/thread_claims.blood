@@ -1,0 +1,29 @@
+namespace tot
+
+// The user can work in a project thread themselves. Until they hand it back,
+// the lead and host automation leave it alone. The thread, its history and its
+// access stay the same. Results still reach Main, without a lead review.
+fn user_has_thread(host: Tx, env: str, thread: str) -> bool needs { SQLite } fails { DbError } {
+    marked(host,"user-thread:$env:$thread")?
+}
+
+priv fn workspace_claim(tx: Tx, c: WorkspaceCall, record: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = scalar(tx,"SELECT ?->>'id'",record,"")?
+    if thread=="" || thread.starts_with("tot-") { return "Choose a project thread started by a lead." }
+    if !workspace_evidence(tx,c)? { return "Quote the user's request to take this thread or hand it back." }
+    let key = "user-thread:${c.env}:$thread"
+    let cancelled = "0"
+    if attr(c.args,"action")=="take" {
+        save_setting(tx,key,"true")?
+        // Instructions the lead queued earlier must not arrive in the user's work.
+        cancelled = first(tx,r#"SELECT count(*) FROM tot_worker_followups WHERE thread_id=? AND environment_id=?
+            AND status='pending' AND sender GLOB 'tot-project-bot:*'"#,[thread.clone(),c.env.clone()],"0")?
+        run_sql(tx,r#"UPDATE tot_worker_followups SET status='cancelled',reason=?3,
+            accepted_json=json_set(accepted_json,'$.status','cancelled','$.reason',?3)
+            WHERE thread_id=?1 AND environment_id=?2 AND status='pending' AND sender GLOB 'tot-project-bot:*'"#,
+            [thread.clone(),c.env.clone(),"The user took this thread."])?
+    } else { run_sql(tx,"DELETE FROM settings WHERE key=?",[key])? }
+    first(tx,"SELECT json_object('threadId',?,'controlledBy',?,'cancelledLeadMessages',CAST(? AS INTEGER))",
+        [thread,if attr(c.args,"action")=="take" { "user" } else { "lead" },cancelled],"")?
+}
