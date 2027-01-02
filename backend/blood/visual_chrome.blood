@@ -57,7 +57,9 @@ priv const VISUAL_SHELL: str = r#"<!doctype html><meta charset="utf-8">
   });
   for(const width of widths){
     const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts');
-    f.width=String(width);f.height='HEIGHT';frames.push(f);f.src=url;document.body.append(f);
+    f.width=String(width);f.height='HEIGHT';frames.push(f);document.body.append(f);
+    // Lay the frame out before it loads, or its scripts can start at zero width.
+    f.getBoundingClientRect();f.src=url;
   }
   document.currentScript.remove();
 })();

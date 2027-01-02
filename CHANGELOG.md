@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Visuals in chat measure reliably when their scripts depend on the page width. Some previews could start at zero width and get the wrong height.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - On Linux, repeat checkpoints in large repositories finish faster. Tot verifies file contents before reusing them, so the first checkpoint can take longer.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
