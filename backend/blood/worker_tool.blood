@@ -102,7 +102,7 @@ priv fn review_worker_status(host: Tx, tx: Tx, plan: CodexStart, args: std.json.
         return "During a review use tot_project_review revise for corrections to the inspected task."
     }
     let row = first(tx,r#"SELECT json_object('environmentId',?1->>'environmentId','projectId',t.project_id,
-        'threadId',t.thread_id,'title',t.title,'taskId',?1->>'taskId','runId',?1->>'runId','status','completed',
+        'threadId',t.thread_id,'title',t.title,'taskId',?1->>'taskId','runId',?1->>'runId','status',?1->>'status',
         'isolation',?1->>'isolation','modelSelection',json(t.payload_json->'modelSelection'))
         FROM orchestration_v2_projection_threads t WHERE t.thread_id=?1->>'threadId'
           AND (?2->>'action'='list' OR ?2->>'threadId'=t.thread_id)

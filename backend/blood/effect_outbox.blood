@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS tot_review_wakes (
     generation INTEGER NOT NULL, message_id TEXT UNIQUE NOT NULL, command TEXT UNIQUE NOT NULL,
     payload TEXT NOT NULL, run_id TEXT UNIQUE, UNIQUE(parent_run,generation)
 );
+-- A blocked worker's question to its lead, bound to the run that asked.
+CREATE TABLE IF NOT EXISTS tot_lead_questions (run_id TEXT PRIMARY KEY, question TEXT NOT NULL);
 -- Capture the destination at acceptance. Never infer it from a later session.
 CREATE TABLE IF NOT EXISTS tot_worker_results (
     worker_run TEXT PRIMARY KEY REFERENCES tot_delegations(run_id),

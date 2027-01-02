@@ -4,7 +4,7 @@ namespace tot
 // an MCP connection can persist that value in private host settings.
 const SECRET_TOOL: str = r#"{"type":"function","name":"tot_request_secret","description":"Ask the user for a password, token or key in a private card. Never ask for one in chat. ask returns a requestId and the file that will hold the answer; the value is never shown to you. To configure an MCP server, use a saved requestId as secretRef in this turn. A successful save consumes it. Keep your turn open: use check until it is saved or declined, or run the returned waitCommand. Use the file only inside the command that needs it, such as tool --token \"$(cat FILE)\", and never print it or copy it into a project. Use forget when done. Tot removes the file after a day or when it quits.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"enum":["ask","check","forget"]},"label":{"type":"string","description":"Short name for the value, such as npm token."},"reason":{"type":"string","description":"What you will use it for."},"requestId":{"type":"string"}}}}"#
 
-fn worker_tools() -> str { "[$WORKER_TERMINAL_TOOL,$SKILLS_TOOL,$SECRET_TOOL]" }
+fn worker_tools() -> str { "[$WORKER_TERMINAL_TOOL,$SKILLS_TOOL,$SECRET_TOOL,$ASK_LEAD_TOOL]" }
 
 fn init_private(db: u64) needs { SQLite, std.sys.Fs } fails { DbError } {
     check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_private; CREATE TABLE tot_private(id TEXT PRIMARY KEY,thread TEXT,run TEXT,title TEXT,reason TEXT,status TEXT,file TEXT,at INTEGER)"))?
