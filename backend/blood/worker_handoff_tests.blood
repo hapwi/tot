@@ -229,6 +229,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     else if name == "chain_steers" { chain_steers_case(mut h)? }
     else if name == "unconfirmed_steer" { unconfirmed_steer_case(mut h)? }
     else if name == "wait_batch" || name == "wait_first" { wait_batch_case(mut h,name=="wait_batch")? }
+    else if name == "lead_problems" { lead_problems_case(mut h)? }
     else if name == "direct_start" || name=="direct_escalate" { direct_start_case(mut h,name=="direct_escalate")? }
     else if name == "project_handoff" { project_handoff_case(mut h)? }
     else if name == "project_return" || name=="project_recheck" { project_return_case(mut h,name=="project_recheck")? }

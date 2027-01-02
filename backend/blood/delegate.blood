@@ -216,7 +216,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
         tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="tot_recall" || tool=="tot_project_handoff" || tool=="tot_thread_start" || tool=="thread_launch" || tool=="tot_requests" || tool=="tot_routine" || tool=="tot_act_as" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_task_activity" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_request_secret"
     } else if plan.thread.starts_with("tot-project-bot:") {
         tool=="tot_thread_start" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker" || tool=="tot_thread_wait" || tool=="tot_worker_control" || tool=="tot_attach_file" || tool=="tot_skills"
-    } else if plan.thread.starts_with("tot-persona:") { tool=="tot_routine" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_request_secret" } else { tool=="tot_terminal" || tool=="tot_skills" || tool=="tot_request_secret" }
+    } else if plan.thread.starts_with("tot-persona:") { tool=="tot_routine" || tool=="tot_attach_file" || tool=="tot_skills" || tool=="tot_request_secret" } else { tool=="tot_terminal" || tool=="tot_skills" || tool=="tot_request_secret" || tool=="tot_ask_lead" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
        !valid_id(attr(params,"callId")) { return "" }
@@ -268,6 +268,10 @@ priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
             if attr(params,"tool")=="tot_skills" {
                 let _ = active_codex_run(tx,plan,started)?
                 return skills_tool(host,plan.cwd,params.get("arguments") ?? std.json.Value.Null)?
+            }
+            if tool=="tot_ask_lead" {
+                let _ = active_codex_run(tx,plan,started)?
+                return ask_lead(tx,plan,args)?
             }
             if attr(params,"tool")=="tot_request_secret" {
                 let _ = active_codex_run(tx,plan,started)?
