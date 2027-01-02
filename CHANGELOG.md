@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot can run project work on another linked computer. Ask for it by machine name, and the result comes back to your chat when that computer finishes or needs a decision. Both computers need this version.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.

@@ -37,7 +37,7 @@ fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sy
 }
 
 fn serve_background_jobs(environment: str, _enabled: bool)
-    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     // GitHub can take tens of seconds per checkout. Keep it away from
     // device delivery and handoff recovery, with separate SQLite handles.
     let vars = std.sys.Env.vars()
@@ -48,12 +48,12 @@ fn serve_background_jobs(environment: str, _enabled: bool)
 }
 
 priv fn start_background_lane(environment: str, forge: bool, fixed: std.sys.EnvMap)
-    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     provide { std.sys.Env.Fixed(fixed.clone()) } { background_lane(environment,forge) }
 }
 
 priv fn background_lane(environment: str, forge: bool)
-    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     std.tasks.sleep(std.time.millis(300)) ?? return
     let db = SQLite.open_runtime()
     if db==0 { return }
@@ -67,6 +67,7 @@ priv fn background_lane(environment: str, forge: bool)
     let deployments = std.sys.Clock.now()+60000000000
     let watches = 0u64
     let cleanup = 0u64
+    let remote = 0u64
     let retention = std.sys.Clock.now()+60000000000
     let delivery = 0u64
     let routines_seen = ""
@@ -87,6 +88,11 @@ priv fn background_lane(environment: str, forge: bool)
         }
         if !forge {
             try { deliver_pull_notices(tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry queued review notices.") }
+            try { deliver_host_work(tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry results from linked machines.") }
+        }
+        if forge && now>=remote {
+            try { poll_host_work(tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry work on linked machines.") }
+            remote = std.sys.Clock.now()+10000000000
         }
         if forge && now>=reviews {
             reviews = now+60000000000
