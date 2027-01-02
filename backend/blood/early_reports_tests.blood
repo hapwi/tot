@@ -1,0 +1,47 @@
+namespace tot
+
+test "a finished project reports while another project on the same request still works" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-early-reports", |dir: str| -> () { wh_case(dir,"early_reports")? })?
+    }
+}
+
+priv fn early_report_count(h: HandoffHost) -> str needs { SQLite } fails { DbError } {
+    first(h.tx,"SELECT count(DISTINCT report) FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?
+}
+
+fn early_reports_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let other = "${h.root}/other"
+    std.sys.Fs.make_dir_all(other)?
+    let _ = fixture_git(other,["init","-qb","main"])?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Other\",\"workspaceRoot\":\"$other\"}",0)?
+    let second = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",other,"")?
+    assert second!="" && second!=h.project
+    let request = "Check Demo quickly and Other slowly."
+    let script: Vec<str> = [
+        r#"{"match":"Other projects on this request are still working","reply":"Demo is done."}"#,
+        r#"{"match":"Project lead reports for request","reply":"Other is done."}"#,
+        r#"{"match":"Quick part","reply":"Demo looks good."}"#,
+        r#"{"match":"Slow part","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Slow","task":"HOLD slow check","clientRequestId":"slow"}}}"#,
+        "{\"match\":\"$request\",\"reply\":\"Sent both.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Quick part\"},\"then\":[{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"$second\",\"brief\":\"Slow part\"}}]}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message","{\"id\":\"main-early-00001\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT count(*) FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(run_id) WHERE d.request_id='slow' AND r.status='running'",[],"")?!="1" { wh_pause(deadline) }
+    while first(h.tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r JOIN tot_project_inputs b USING(thread_id,run_id)
+        WHERE b.project_id=? AND r.status='completed'"#,[h.project.clone()],"")?=="" { wh_pause(deadline) }
+    // Results that end close together wait for one shared report.
+    std.sys.Clock.sleep(std.time.millis(2500))
+    assert early_report_count(h)?=="0"
+    run_sql(h.tx,r#"UPDATE orchestration_v2_projection_runs SET completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 minutes')
+        WHERE run_id IN (SELECT run_id FROM tot_project_inputs WHERE project_id=?)"#,[h.project.clone()])?
+    while early_report_count(h)?!="1" { wh_pause(deadline) }
+    assert first(h.tx,"SELECT group_concat(project_id) FROM tot_project_handoffs JOIN tot_project_inputs USING(source_id) WHERE report IS NOT NULL",[],"")?==h.project
+    assert first(h.tx,"SELECT 1 FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(run_id) WHERE d.request_id='slow' AND r.status='running'",[],"")?=="1"
+    std.sys.write_text("${h.root}/release","")?
+    while early_report_count(h)?!="2" { wh_pause(deadline) }
+    assert first(h.tx,"SELECT 1 FROM tot_project_handoffs WHERE report IS NULL",[],"")?==""
+    wh_idle(h)?
+}

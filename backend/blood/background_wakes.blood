@@ -49,7 +49,7 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
         return true
     }
     if routine_work_pending(host,tx)? || relay_answers(host,tx,false)? { return true }
-    if ready_project_origins(host,tx,env,"[]","")?!="[]" { return true }
+    if ready_project_sources(host,tx,env,"[]","")?!="[]" { return true }
     if first(host,"SELECT 1 FROM work WHERE status='waiting_for_workers' LIMIT 1",[],"")? != "" {
         return true
     }
