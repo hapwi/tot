@@ -24,7 +24,7 @@ Tot's competitive focus is a local-first project lead: the user's own host, loca
 
 Tot's Blood host serves the persistent conversation and project work. Native clients render the composer, work area, embedded browser and document viewers. External execution references retain the exact environment, thread and run for history or previously authorized work. Local chats and attachments work independently. Keep the centered companion with localized blur and Tot's coordinated charcoal/light palette.
 
-The main chat accepts requests and steering once. Tot coordinates with the project lead, who assigns work to project threads and checks results. Native provider tools follow the selected access policy. The host preserves ownership, reply targets, stops, pending decisions and unresolved deliveries across restarts.
+The main chat accepts requests and steering once. For one small, clear change, Tot starts the project thread itself and reports the result. Otherwise it coordinates with the project lead, who assigns work to project threads and checks results. Native provider tools follow the selected access policy. The host preserves ownership, reply targets, stops, pending decisions and unresolved deliveries across restarts.
 
 Tot owns provider configuration in its own backend. Settings → Providers edits Tot's provider instances, executable paths, CLI homes and launch options independently. Existing installed CLIs and supported sign-ins may be reused on the host; regular T3 Code settings never remain a live source that overwrites Tot's choices. T3 is a code and UX reference, not the owner of Tot's settings.
 

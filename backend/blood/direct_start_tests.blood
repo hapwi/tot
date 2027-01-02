@@ -1,0 +1,60 @@
+namespace tot
+
+test "main starts one small assignment without a lead turn and closes it from the result" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-direct-start", |dir: str| -> () { wh_case(dir,"direct_start")? })?
+    }
+}
+
+test "an unfinished direct assignment goes to the project lead once" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-direct-escalate", |dir: str| -> () { wh_case(dir,"direct_escalate")? })?
+    }
+}
+
+fn direct_start_case(mut h: HandoffHost, escalate: bool)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let request = "Fix the typo in the readme."
+    let start = "{\"tool\":\"tot_thread_start\",\"arguments\":{\"projectId\":\"${h.project}\",\"title\":\"Fix typo\",\"task\":\"Correct the readme typo\",\"clientRequestId\":\"typo\"}}"
+    let handoff = "{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Finish the remaining readme section.\"}}"
+    let finish = if escalate { "${handoff[0..handoff.len()-1]},\"then\":[$handoff,$start]}" } else {
+        r#"{"tool":"tot_requests","arguments":{"action":"addressed","reason":"The typo is fixed."}}"#
+    }
+    let script: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"The lead finished it.","call":{"tool":"tot_requests","arguments":{"action":"addressed","reason":"The lead finished the section."}}}"#,
+        "{\"match\":\"Internal project work update\",\"reply\":\"The worker reported back.\",\"call\":$finish}",
+        r#"{"match":"Project coordination context supplied by Tot","reply":"The remaining section is finished."}"#,
+        r#"{"match":"Correct the readme typo","reply":"Fixed the typo."}"#,
+        "{\"match\":\"$request\",\"reply\":\"On it.\",\"call\":{\"tool\":\"tot_thread_start\",\"arguments\":{\"projectId\":\"missing\",\"title\":\"Fix typo\",\"task\":\"Correct the readme typo\",\"clientRequestId\":\"wrong\"},\"then\":[$start,$start,${start.replace("\"clientRequestId\":\"typo\"","\"clientRequestId\":\"second\"")}]}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let id = "direct-start-0001"
+    let _ = wh_call(h,"message","{\"id\":\"$id\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let deadline = wh_deadline()
+    while attr(stored_json(h.host,"chat-retained-request:$id")?,"status")!="addressed" { wh_pause(deadline) }
+    wh_idle(h)?
+    let events = wh_events(h,"tool")?
+    // Unknown projects and a second thread for the same request are refused.
+    // A retry returns the original receipt.
+    assert !flag(events[0],"ok") && flag(events[1],"ok") && flag(events[2],"ok") && !flag(events[3],"ok")
+    assert attr(events[3],"text").contains("tot_project_handoff")
+    let receipt = wh_json(attr(events[1],"text"))?
+    assert attr(receipt,"threadId")==attr(wh_json(attr(events[2],"text"))?,"threadId")
+    assert attr(receipt,"next").contains("End this turn") && attr(receipt,"isolation")=="worktree"
+    let thread = attr(receipt,"threadId")
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
+    assert first(h.tx,r#"SELECT 1 FROM tot_delegations d JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE d.thread_id=? AND d.binding->>'route'='worker' AND d.binding->>'originId'=? AND t.project_id=?
+          AND t.payload_json->>'$.lineage.parentThreadId' IS NULL"#,[thread,id.clone(),h.project.clone()],"")?=="1"
+    let leads = first(h.tx,"SELECT count(*) FROM tot_project_chat",[],"")?
+    if !escalate {
+        // One Main turn to start, one worker turn and one Main turn to report.
+        assert leads=="0" && wh_events(h,"turn")?.len()==3
+        return
+    }
+    assert flag(events[4],"ok") && flag(events[5],"ok") && !flag(events[6],"ok")
+    assert attr(wh_json(attr(events[4],"text"))?,"runId")==attr(wh_json(attr(events[5],"text"))?,"runId")
+    assert leads=="1" && first(h.tx,"SELECT count(*) FROM tot_project_handoffs WHERE origin=? AND report IS NOT NULL",[id.clone()],"")?=="1"
+    assert first(h.tx,r#"SELECT 1 FROM tot_project_chat b JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE m.payload_json->>'text'=?"#,[request],"")?=="1"
+}

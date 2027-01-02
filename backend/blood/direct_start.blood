@@ -1,0 +1,71 @@
+namespace tot
+
+// Main can start one worker itself when a request needs no planning. The
+// worker uses the same route as scheduled work, so its checkout, stop,
+// follow-up and report rules stay the same as any directly owned worker.
+fn direct_start_tool(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_set(json_remove(?1->0,'$.type'),'$.description',?2,
+        '$.inputSchema.properties.projectId',json('{"type":"string","description":"Registered project that owns this work."}'),
+        '$.inputSchema.required',json('["projectId","task","title","clientRequestId"]'))"#,
+        [delegate_schema(),"Start one small, clear change or check in one project without a lead turn. The result returns to you. Use it only when one thread can finish the work and needs no planning or separate review. Use tot_project_handoff for everything else. To correct a thread you started use tot_worker_control follow-up. Reuse clientRequestId for retries."],"")?
+}
+
+// Return why this turn must use the project lead instead, or an empty string.
+// Only the user's live request can take the direct path. Scheduled work keeps
+// its own project restrictions in the shared dispatch.
+fn direct_start_block(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if main_tool_request(host,tx,plan)?=="" {
+        return if control_turn_active(host,tx,plan)? { "" }
+            else { "Start work from the user's live request. To finish work from a report use tot_project_handoff." }
+    }
+    let project = attr(args,"projectId")
+    if !valid_id(project) { return "Choose one registered project." }
+    let chosen = stored_json(host,"chat-selected-project:${plan.message}")?
+    if !chosen.is_null() && chosen.as_str()!=.Some(project.clone()) { return "Choose the project the user selected." }
+    if first(tx,r#"SELECT 1 FROM tot_project_handoffs h JOIN tot_project_inputs b USING(source_id)
+        WHERE h.origin=? AND b.project_id=? AND h.report IS NULL LIMIT 1"#,[plan.message.clone(),project.clone()],"")?=="1" {
+        return "This project's lead already has the request. Send the addition with tot_project_handoff."
+    }
+    // Several threads for one request need someone to divide and check them.
+    if first(tx,r#"SELECT 1 FROM tot_delegations d WHERE d.parent_thread=? AND d.parent_run=?
+        AND d.binding->>'projectId'=? AND d.request_id!=? LIMIT 1"#,
+        [plan.thread.clone(),plan.run.clone(),project,attr(args,"clientRequestId")],"")?=="1" {
+        return "This request already has a direct thread in this project. Use tot_project_handoff for work that needs more than one."
+    }
+    ""
+}
+
+// The user's own message and its confirmed corrections authorize the work.
+fn direct_start_input(host: Tx, tx: Tx, plan: CodexStart) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let original = main_tool_request(host,tx,plan)?
+    if original=="" || held(host,plan.message)? { return "" }
+    handoff_input(tx,plan,original)?
+}
+
+// A direct result can move the unfinished part of its own request to the lead.
+// Only this report, or the host's check of that exact request, can do it once.
+fn direct_report(tx: Tx, plan: CodexStart, project: str, env: str, review: str, focus: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"SELECT json_object('origin',i.message_id,'run',i.run_id,'text',m.payload_json->>'text',
+        'input',coalesce((SELECT message_id FROM tot_confirmed_steers
+          WHERE thread_id=i.thread_id AND run_id=i.run_id ORDER BY position DESC LIMIT 1),i.message_id))
+        FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run
+        JOIN tot_chat_delivery i ON i.thread_id=d.parent_thread AND i.run_id=d.parent_run AND i.message_id=d.binding->>'originId'
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=i.thread_id AND m.run_id=i.run_id AND m.message_id=i.message_id
+        WHERE w.message_id IS NOT NULL AND (?5!='' OR w.message_id=?1) AND (?6='' OR i.message_id=?6)
+          AND w.chat_thread=?4 AND d.parent_thread=?4 AND d.environment_id=?3
+          AND d.binding->>'projectId'=?2 AND d.binding->>'route'='worker'
+          AND NOT EXISTS(SELECT 1 FROM tot_chat_steers s WHERE s.run_id=i.run_id AND NOT EXISTS(
+            SELECT 1 FROM tot_confirmed_steers c WHERE c.thread_id=?4 AND c.message_id=s.message_id))
+        ORDER BY w.rowid DESC LIMIT 1"#,
+        [plan.message.clone(),project.clone(),env.clone(),plan.thread.clone(),review.clone(),focus.clone()],"")?
+    if raw=="" { return "" }
+    let row = std.json.decode<std.json.Value>(raw)?
+    // A lost reply can repeat this exact handoff. Another turn cannot.
+    let source = handoff_source(env,plan.message,project,attr(row,"input"))
+    if first(tx,r#"SELECT 1 FROM tot_project_handoffs h JOIN tot_project_inputs b USING(source_id)
+        WHERE h.origin=? AND b.project_id=? AND h.source_id!=? LIMIT 1"#,[attr(row,"origin"),project.clone(),source],"")?=="1" { return "" }
+    raw
+}
