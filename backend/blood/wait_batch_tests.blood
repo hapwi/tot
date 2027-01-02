@@ -12,6 +12,46 @@ test "explicit all lets a worker question reach the lead while its sibling runs"
     }
 }
 
+test "a worker question and a worker failure each wake the lead once" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-problems", |dir: str| -> () { wh_case(dir,"lead_problems")? })?
+    }
+}
+
+priv fn revise_step(reason: str) -> str {
+    "{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"inspect\"},\"toTask\":true,\"then\":[{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"revise\",\"reason\":\"$reason\"},\"toTask\":true,\"toRun\":true}]}"
+}
+
+fn lead_problems_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let request = "Build the two exports."
+    // Write every reply before the work starts. A worker can ask at any time.
+    let script: Vec<str> = [
+        "{\"match\":\"A worker has a question.\",\"reply\":\"Answered.\",\"call\":${revise_step("Use CSV.")}}",
+        "{\"match\":\"A worker failed.\",\"reply\":\"Sent a fix.\",\"call\":${revise_step("Try the plain writer.")}}",
+        r#"{"match":"Project lead reports for request","reply":"One export needs you."}"#,
+        r#"{"match":"Project coordination context supplied by Tot","reply":"Started both.","call":{"tool":"tot_thread_start","arguments":{"title":"Ask","task":"Inspect formats","clientRequestId":"one"},"then":[{"tool":"tot_thread_start","arguments":{"title":"Hold","task":"HOLD second export","clientRequestId":"two"}},{"tool":"tot_thread_wait","arguments":{"mode":"all"}}]}}"#,
+        r#"{"match":"Use CSV","status":"failed","reply":"none"}"#,
+        r#"{"match":"Try the plain writer","status":"failed","reply":"none"}"#,
+        r#"{"match":"Inspect formats","reply":"Which format?","call":{"tool":"tot_ask_lead","arguments":{"question":"Which format should the export use?"}}}"#,
+        "{\"match\":\"$request\",\"reply\":\"Sent.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"$request\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message","{\"id\":\"main-problems-01\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let deadline = wh_deadline()
+    // The answer is accepted while the sibling still holds the shared folder.
+    while first(h.tx,"SELECT count(*) FROM tot_review_revisions",[],"")?!="1" { wh_pause(deadline) }
+    assert first(h.tx,"SELECT r.status FROM orchestration_v2_projection_runs r JOIN tot_delegations d USING(run_id) WHERE d.request_id='two'",[],"")?!="completed"
+    std.sys.write_text("${h.root}/release","")?
+    deadline = wh_deadline()
+    while first(h.tx,"SELECT count(*) FROM orchestration_v2_projection_runs r JOIN tot_delegations d USING(thread_id) WHERE d.request_id='one' AND r.status='failed'",[],"")?!="2" { wh_pause(deadline) }
+    deadline = wh_deadline()
+    while first(h.tx,"SELECT report FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="" { wh_pause(deadline) }
+    let texts = first(h.tx,r#"SELECT group_concat(substr(payload->>'text',1,24),'|' ORDER BY w.generation) FROM tot_review_wakes w
+        JOIN tot_review_tasks q USING(task_id) JOIN tot_delegations d ON d.run_id=q.worker_run WHERE d.request_id='one'"#,[],"")?
+    assert texts=="A worker has a question.|A worker failed. Use tot"
+}
+
 fn wait_batch_case(mut h: HandoffHost, compare: bool)
     needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
     let wait = if compare { r#"{"mode":"all"}"# } else { "{}" }

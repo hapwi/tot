@@ -38,8 +38,9 @@ pub fn dispatch(mut buf: std.bytes.Bytes, mut pos: u64, config: std.json.Value, 
         let run = std.json.encode(target[1])
         tool = "tot_worker_control"
         args = "{\"action\":\"follow-up\",\"threadId\":$thread,\"runId\":$run,\"message\":\"CHECK_LIVE_FOLLOWUP\",\"clientRequestId\":\"offline-worker-followup\",\"evidence\":\"CONTINUE_WORKER\"}"
-    } else if manifest.contains("tot_thread_start") {
-        assert !manifest.contains("tot_project_handoff")
+    } else if manifest.contains("tot_project_review") {
+        // Main can start one thread too. Only a lead reviews results.
+        assert manifest.contains("tot_thread_start") && !manifest.contains("tot_project_handoff")
         tool = "tot_thread_start"
         args = "{\"title\":\"Offline edit\",\"task\":\"EDIT_IN_WORKTREE\",\"clientRequestId\":\"offline-$name-edit\",\"isolation\":\"worktree\",\"readOnly\":false,\"target\":{\"providerInstanceId\":\"$name\",\"model\":\"$model\"}}"
     } else {

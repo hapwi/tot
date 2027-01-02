@@ -35,7 +35,7 @@ priv fn approvals(mut p: Peer) needs { std.sys.Host } fails { std.sys.IoError, s
 
 fn checkout(mut p: Peer, scenario: str, s: std.json.Value, t: std.json.Value, resume: bool, linked: bool) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let revision = scenario == "review-revision-one" || scenario == "review-revision-two"
-    let expected: Vec<str> = ["tot_terminal","tot_skills","tot_request_secret"]
+    let expected: Vec<str> = ["tot_terminal","tot_skills","tot_request_secret","tot_ask_lead"]
     let sandbox = attr(s,"sandbox")
     expect_forge(mut expected,sandbox=="danger-full-access")
     expect_workspace(mut expected,"w",sandbox=="danger-full-access")
