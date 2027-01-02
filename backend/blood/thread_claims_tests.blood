@@ -1,0 +1,62 @@
+namespace tot
+
+test "the lead leaves a thread the user took and resumes after it is handed back" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-thread-claims", |dir: str| -> () { wh_case(dir,"thread_claims")? })?
+    }
+}
+
+priv fn claim_follow(id: str, thread: str, run: str) -> str {
+    "{\"match\":\"Ask the thread again $id\",\"reply\":\"Asked.\",\"call\":{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"$thread\",\"runId\":\"$run\",\"clientRequestId\":\"$id\",\"message\":\"Check again\",\"evidence\":\"Ask the thread again $id\"}}}"
+}
+
+fn thread_claims_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let start: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"Done."}"#,
+        r#"{"match":"A worker finished","reply":"The lead checked it."}"#,
+        r#"{"match":"Start the slow part","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Slow","task":"HOLD slow part","clientRequestId":"slow"}}}"#,
+        "{\"match\":\"Do the slow part.\",\"reply\":\"Sent.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Start the slow part\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(start,"\n"))?
+    let _ = wh_call(h,"message",r#"{"id":"main-claim-00001","text":"Do the slow part.","clientBrowser":"none"}"#,0)?
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT 1 FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(run_id) WHERE r.status='running'",[],"")?!="1" { wh_pause(deadline) }
+    let _ = wh_event(h,"holding",0)?
+    let thread = first(h.tx,"SELECT thread_id FROM tot_delegations",[],"")?
+    let run = first(h.tx,"SELECT run_id FROM tot_delegations",[],"")?
+    let env = connected_environment(h.host)?
+
+    // The request itself must name the change.
+    let _ = wh_tool(mut h,"Take it.","tot_thread_claim","{\"threadId\":\"$thread\",\"action\":\"take\",\"evidence\":\"never said\"}",false)?
+    assert !user_has_thread(h.host,env,thread)?
+    let taken = wh_tool(mut h,"I will finish it myself.","tot_thread_claim","{\"threadId\":\"$thread\",\"action\":\"take\",\"evidence\":\"finish it myself\"}",true)?
+    assert attr(taken,"controlledBy")=="user" && user_has_thread(h.host,env,thread)?
+    let listed = wh_tool(mut h,"List threads.","tot_worker_control",r#"{"action":"list"}"#,true)?
+    assert attr(listed.get("workers")?.at(0)?,"controlledBy")=="user"
+
+    std.sys.write_text("${h.root}/release","")?
+    let _ = wh_settled(h,thread,1)?
+    while first(h.tx,"SELECT 1 FROM tot_project_handoffs WHERE report IS NULL",[],"")?!="" { wh_pause(deadline) }
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="0"
+
+    // The lead is refused even with a live request. The user is not.
+    let bot = bot_id(h.host,env,h.project)?
+    let script: Vec<str> = [start[0].clone(),start[1].clone(),
+        claim_follow("one",thread,run),claim_follow("two",thread,run)]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let before = wh_events(h,"tool")?.len()
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"lead-claim-00001\",\"text\":\"Ask the thread again one\"}",0)?
+    let refused = wh_event(h,"tool",before)?
+    assert !flag(refused,"ok") && attr(refused,"text").contains("The user is working in this thread")
+    assert first(h.tx,"SELECT count(*) FROM tot_worker_followups",[],"")?=="0"
+
+    let back = wh_tool(mut h,"Give it back to the lead.","tot_thread_claim","{\"threadId\":\"$thread\",\"action\":\"hand_back\",\"evidence\":\"Give it back\"}",true)?
+    assert attr(back,"controlledBy")=="lead" && !user_has_thread(h.host,env,thread)?
+    let again = wh_events(h,"tool")?.len()
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"lead-claim-00002\",\"text\":\"Ask the thread again two\"}",0)?
+    assert flag(wh_event(h,"tool",again)?,"ok")
+    let _ = wh_settled(h,thread,2)?
+    wh_idle(h)?
+}

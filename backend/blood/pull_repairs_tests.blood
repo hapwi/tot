@@ -1,0 +1,70 @@
+namespace tot
+
+test "a watched pull request returns to its own thread twice and then reports to Main" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-pull-repairs", |dir: str| -> () { wh_case(dir,"pull_repairs")? })?
+    }
+}
+
+priv fn repair_notice(h: HandoffHost, thread: str, change: str) needs { SQLite } fails { DbError } {
+    run_sql(h.tx,r#"INSERT INTO tot_pull_notices(environment_id,thread_id,ref,change,detail,generation)
+        SELECT environment_id,thread_id,ref,?2,json_object('projectId',project_id,'threadId',thread_id,
+          'pullRequest','https://source.tanstack.com/@acme/demo/pull/7','change',?2),hex(randomblob(16))
+        FROM tot_pull_subscriptions WHERE thread_id=?1"#,[thread.clone(),change.clone()])?
+}
+
+priv fn repairs_delivered(h: HandoffHost) needs { SQLite, std.sys.Clock } fails { DbError } {
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT 1 FROM tot_pull_notices",[],"")?!="" { wh_pause(deadline) }
+}
+
+priv fn repair_reports(h: HandoffHost) -> str needs { SQLite } fails { DbError } {
+    first(h.tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages
+        WHERE payload_json->>'text' LIKE 'A watched pull request changed.%'"#,[],"")?
+}
+
+fn pull_repairs_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let w = wh_launch(mut h,"Open the pull request",true)?
+    let _ = wh_settled(h,w.thread,1)?
+    wh_reported(h,w.thread)?
+    wh_idle(h)?
+    let _ = fixture_git(h.repo,["remote","add","origin","https://source.tanstack.com/@acme/demo.git"])?
+    // Record a fresh observation so the live poller leaves the fixture alone.
+    run_sql(h.tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.pullRequests',json_array(
+        json_object('host','source.tanstack.com','repository','acme/demo','number',7,'source','explicit',
+          'url','https://source.tanstack.com/@acme/demo/pull/7',
+          'snapshot',json_object('headBranch','someone-else','fork',json('false'),'state','open')))) WHERE thread_id=?"#,[w.thread.clone()])?
+    run_sql(h.tx,r#"INSERT INTO tot_pull_subscriptions(environment_id,project_id,thread_id,ref,chat_thread,epoch,origin,watch_until,baseline,checked_at)
+        SELECT o.environment_id,?1,?2,'source.tanstack.com/acme/demo#7',o.thread_id,o.epoch,?3,'merged','{"state":"open"}',unixepoch()
+        FROM tot_chat_origin o"#,[h.project.clone(),w.thread.clone(),digest(worktree_origin(h.repo))])?
+    // Another branch's pull request never changes this checkout.
+    repair_notice(h,w.thread,"checks failed")?
+    repairs_delivered(h)?
+    assert wh_runs(h,w.thread)?.len()==1 && repair_reports(h)?=="1"
+    wh_idle(h)?
+    run_sql(h.tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,
+        '$.pullRequests[0].snapshot.headBranch',payload_json->>'branch') WHERE thread_id=?"#,[w.thread.clone()])?
+    for (round,change) in [(2u64,"checks failed"),(3u64,"new comment, new review")] {
+        repair_notice(h,w.thread,change)?
+        repairs_delivered(h)?
+        let _ = wh_settled(h,w.thread,round)?
+        wh_reported(h,w.thread)?
+        wh_idle(h)?
+        let text = scalar(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' ORDER BY rowid DESC LIMIT 1",w.thread,"")?
+        assert text.contains("pull/7 changed: $change.") && text.contains("Do not merge") && repair_reports(h)?=="1"
+    }
+    repair_notice(h,w.thread,"merge conflict")?
+    repairs_delivered(h)?
+    assert wh_runs(h,w.thread)?.len()==3 && repair_reports(h)?=="2"
+    wh_idle(h)?
+    // The lead reviewed every repair but accepted none. That result asks the
+    // user. Later pull request failures are news, not a second question.
+    repair_notice(h,w.thread,"checks failed again")?
+    repairs_delivered(h)?
+    wh_idle(h)?
+    assert wh_runs(h,w.thread)?.len()==3 && first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="3"
+    for (text,count) in [("%\"fixRounds\":2%\"asked\":0%","1"),("%merge conflict%\"asked\":1%","1"),("%checks failed again%\"asked\":1%","1")] {
+        assert first(h.tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE payload_json->>'text' LIKE ?",[text.clone()],"")?==count
+    }
+}

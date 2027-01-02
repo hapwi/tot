@@ -110,7 +110,7 @@ fn review(mut p: Peer, scenario: str, assignment: std.json.Value, access: bool) 
             let _ = call(mut p,205,control,put(put(read,"action",.Str("pause")),"runId",.Str(run.clone())),false)?
         }
         assert attr(inspected,"runId") == run && inspected.get("revision")? == parse("$revision")?
-        assert inspected.get("progressRequired")? == parse(if revision>=2 { "true" } else { "false" })?
+        assert inspected.get("fixRoundsLeft")? == parse("${2-revision}")?
         assert inspected.get("evidence")? == parse("[]")? && attr(inspected.get("plan")?,"proof") == "direct"
         accept = put(accept,"runId",.Str(run.clone()))
         let n = 10*revision

@@ -30,27 +30,18 @@ test "quick review binds one inspected item while detailed review still requires
     }
 }
 
-test "third correction requires progress and fresh evidence and rejects repeated work" {
+test "a correction that repeats an earlier one is refused" {
     provide { SQLite.Blood, std.sys.Host } {
         let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?
         let tx = Tx { db }
-        let prior = r#"{"action":"inspect","evidenceIds":["edit"],"directIds":[]}"#
-        let raw = r#"{"taskId":"task","reason":"fix contrast","progress":"layout repaired","evidenceIds":["edit"]}"#
-        let args = std.json.decode<std.json.Value>(raw)?
-        let done = correction_decision(tx,prior,args,2,"execution")?
-        assert done!="" && correction_decision(tx,prior,args,2,"direct")?==""
-        assert correction_decision(tx,prior,std.json.decode<std.json.Value>(raw.replace("edit","other"))?,2,"execution")?==""
-        assert correction_decision(tx,prior,std.json.decode<std.json.Value>(raw.replace("layout repaired",""))?,2,"execution")?==""
-        run_sql(tx,"INSERT INTO tot_review_revisions VALUES('task',3,'source','run',?,'prompt')",[done])?
-        assert correction_decision(tx,prior,args,3,"execution")?==""
-        let fresh = std.json.decode<std.json.Value>(raw.replace("contrast","spacing").replace("layout repaired","contrast repaired").replace("edit","new"))?
-        let reread = prior.replace("edit","new")
-        assert correction_decision(tx,reread,fresh,3,"execution")?==""
-        let changed = scalar(tx,"SELECT json_set(?,'$.sampleHash','fresh')",reread,"")?
-        assert correction_decision(tx,changed,fresh,3,"execution")?!=""
+        let prior = r#"{"action":"inspect","evidenceIds":["edit"]}"#
+        let done = correction_decision(tx,prior,"task","fix contrast")?
+        assert done!=""
+        run_sql(tx,"INSERT INTO tot_review_revisions VALUES('task',1,'source','run',?,'prompt')",[done])?
+        assert correction_decision(tx,prior,"task"," Fix contrast ")?=="" && correction_decision(tx,prior,"task","fix spacing")?!=""
     }
 }
 

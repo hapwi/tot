@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+- Project work now has a firm stopping point. After two rounds of fixes, or when a change grows past what you asked for, Tot stops and tells you how big it is and what is still open. It asks once whether to keep going, accept it or drop it. If you continue, the same thread picks up with two new rounds.
 - Project leads now hear right away when one of their threads fails or asks a question. They can answer or send one fix without bringing it to you first. Approvals, credentials and your decisions still come to you.
 - Small, clear project changes start sooner. Tot can hand them straight to a project thread and report the result itself. Larger or riskier work still goes through the project lead.
 - Visuals in chat measure reliably when their scripts depend on the page width. Some previews could start at zero width and get the wrong height.
+- When checks fail, a review arrives or a conflict appears on a pull request Tot is watching, the thread that opened it gets the update directly and tries a fix. After two tries, Tot brings it to you. Merging still needs your approval.
+- When a request covers several projects, Tot no longer holds finished results until the slowest one ends. Projects that finish together still share one update, and failures are reported right away.
+- You can take over a project thread and hand it back. Tell Tot or the project lead you want to work in it yourself. The lead stops messaging, reviewing and applying that thread until you return it.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.

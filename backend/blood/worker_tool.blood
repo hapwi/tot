@@ -54,6 +54,9 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
         return "Choose the exact worker thread and run."
     }
     if marked(host,"closed-worker:$env:$thread")? { return "This worker was closed." }
+    if lead && change && user_has_thread(host,env,thread)? {
+        return "The user is working in this thread. Leave it until they hand it back."
+    }
     if action == "resume" && args.get_view("modelSelection").is_some() { return "Set the model first, then resume the paused run." }
     let model = if args.get_view("modelSelection").is_some() { std.json.encode(args.get("modelSelection") ?? std.json.Value.Null) } else { "" }
     let mode = if args.get_view("mode").is_some() { attr(args,"mode") } else { "auto" }
@@ -66,7 +69,7 @@ fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value)
     if follow && request.trim()!="" { request="${latest_instruction(tx,plan)?}:$request" }
     let response = worker_action(host,tx,env,WorkerAsk { action: action.clone(), thread: thread.clone(), run, active: "", parent, enabled: true,
         followup: FollowupAsk { action, message: attr(args,"message"), mode, request,
-            selection: model, sender: plan.thread.clone(), schema } })?
+            selection: model, sender: plan.thread.clone(), schema, input: turn_input(tx,plan)? } })?
     let .Text(body) = response.body else { return "Cannot read the worker's state." }
     if response.status==200 && follow {
         let assigned = first(tx,r#"INSERT INTO tot_project_followups(command_id,source_id,worker_run)
@@ -148,6 +151,9 @@ priv fn list_workers(host: Tx, tx: Tx, env: str, parent: str, project: str) -> s
         let run = column(rows,1)?
         if attr(stored_json(host,"stopped-run:$run")?,"stopMode") == "pause" {
             item = first(tx,"SELECT json_set(?1,'$.status',CASE WHEN ?1->>'status' IN ('starting','running','waiting') THEN 'pausing' ELSE 'paused' END)",[item],"")?
+        }
+        if user_has_thread(host,env,scalar(tx,"SELECT ?->>'threadId'",item,"")?)? {
+            item = scalar(tx,"SELECT json_set(?,'$.controlledBy','user')",item,"")?
         }
         list = first(tx,"SELECT json_insert(?,'$[#]',json(?))",[list,item],"")?
     }

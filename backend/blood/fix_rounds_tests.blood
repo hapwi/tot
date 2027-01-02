@@ -1,0 +1,136 @@
+namespace tot
+
+priv fn stop_ask(input: str, pull: str) -> FollowupAsk {
+    FollowupAsk { action: "follow-up", message: "more", mode: "auto", request: "r", selection: "", sender: "lead", input: input.clone(), pull: pull.clone() }
+}
+
+priv fn stop_handoff(h: HandoffHost, brief: str) -> str {
+    "{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"$brief\"}}"
+}
+
+priv fn stop_review(task: str, action: str, reason: str) -> str {
+    "{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"$action\",\"taskId\":\"$task\",\"reason\":\"$reason\"},\"toRun\":true}"
+}
+
+test "fix rounds count each accepted correction once and restart only on the user's word" {
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env','lead','parent','one','hash','worker','run-1',
+            '{"originId":"first","messageId":"task"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_review_tasks VALUES('task','run-1','{}',0,'prompt')",[])?
+        // First-time work and words added to a running turn are not fixes.
+        assert followup_round(tx,tx,"env","worker",true,stop_ask("first",""))?==""
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("first",""))?=="follow-up"
+        let key = revision_key(tx,"env","lead","worker","task")?
+        save_setting(tx,key,r#"{"runId":"run-1","action":"accept"}"#)?
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("first",""))?==""
+        run_sql(tx,"DELETE FROM settings WHERE key=?",[key.clone()])?
+        // One count covers corrections and pull request repairs. A replay adds nothing.
+        record_round(tx,"a","worker","review")?
+        record_round(tx,"a","worker","review")?
+        init_execution(db)?
+        assert fix_rounds(tx,"worker")?==1 && thread_stop(tx,tx,"env","worker")?==""
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("","acme#7"))?=="pull"
+        record_round(tx,"b","worker","pull","","acme#7")?
+        assert fix_rounds(tx,"worker")?==2
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("first",""))?=="stopped"
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("","acme#7"))?=="stopped"
+        // The same stop is marked as asked after its first delivery.
+        assert scalar(tx,"SELECT ?->>'asked'",thread_stop(tx,tx,"env","worker")?,"")?=="0"
+        mark_asked(tx,"worker")?
+        assert scalar(tx,"SELECT ?->>'asked'",pull_stop(tx,tx,"env","worker")?,"")?=="1"
+        // Accepting the second result ends the stop, but not for another repair.
+        save_setting(tx,key,r#"{"runId":"run-1","action":"accept"}"#)?
+        assert thread_stop(tx,tx,"env","worker")?=="" && pull_stop(tx,tx,"env","worker")?!=""
+        // A new human message renews the allowance. An older one cannot.
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("second",""))?=="request"
+        record_round(tx,"c","worker","request","second")?
+        assert fix_rounds(tx,"worker")?==0
+        record_round(tx,"d","worker","review")?
+        record_round(tx,"e","worker","review")?
+        run_sql(tx,"DELETE FROM settings WHERE key=?",[key])?
+        assert followup_round(tx,tx,"env","worker",false,stop_ask("second",""))?=="stopped"
+        // So does a message the user writes in the thread.
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+            VALUES('d','worker','r','user',0,'now','now','{"createdBy":"agent"}'),('e','worker','r','user',0,'now','now','{"createdBy":"agent"}'),
+              ('u','worker','r','user',0,'now','now','{"createdBy":"user"}')"#,[])?
+        assert fix_rounds(tx,"worker")?==0
+    }
+}
+
+test "a third round is refused, the user is asked once and their answer resumes the thread" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-fix-rounds", |dir: str| -> () { wh_case(dir,"fix_rounds")? })?
+    }
+}
+
+priv fn stop_script(h: HandoffHost, wakes: [str]) needs { std.sys.Host } fails { std.sys.IoError } {
+    let lines: Vec<str> = []
+    for wake in wakes { lines.push(wake.clone()) }
+    // Main tries to continue on its own. The host has to refuse it.
+    lines.push("{\"match\":\"Project lead reports for request\",\"reply\":\"Keep going, accept it or drop it?\",\"call\":${stop_handoff(h,"Try the export once more.")}}")
+    lines.push(r#"{"match":"Project coordination context supplied by Tot","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Export","task":"HOLD write the export","isolation":"worktree","readOnly":false,"clientRequestId":"one"}}}"#)
+    lines.push("{\"match\":\"Build the export.\",\"reply\":\"Sent.\",\"call\":${stop_handoff(h,"Build it.")}}")
+    std.sys.write_text("${h.root}/next.jsonl",std.text.join(lines,"\n"))?
+    wh_process("/bin/mv",["${h.root}/next.jsonl","${h.root}/turns.jsonl"])?
+}
+
+priv fn stop_count(h: HandoffHost, sql: str) -> str needs { SQLite } fails { DbError } { first(h.tx,"SELECT count(*) FROM $sql",[],"")? }
+
+// Each step spans several agent turns, so each has its own time limit.
+priv fn stop_reports(h: HandoffHost, thread: str, runs: u64, count: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = wh_settled(h,thread,runs)?
+    let reported = wh_deadline()
+    while stop_count(h,"tot_background_deliveries WHERE kind='provider-control'")?!=count { wh_pause(reported) }
+    wh_idle(h)?
+    let parked = wh_deadline()
+    while first(h.host,"SELECT 1 FROM settings WHERE key='chat-retained-request:stop-request-0001' AND value->>'status'='blocked'",[],"")?=="" { wh_pause(parked) }
+}
+
+fn fix_rounds_case(mut h: HandoffHost, mut child: std.sys.IoChild)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    stop_script(h,[])?
+    let _ = wh_call(h,"message",r#"{"id":"stop-request-0001","text":"Build the export.","clientBrowser":"none"}"#,0)?
+    // The worker holds until the review script knows its task ID.
+    let deadline = wh_deadline()
+    while stop_count(h,"tot_review_tasks")?=="0" { wh_pause(deadline) }
+    let task = first(h.tx,"SELECT task_id FROM tot_review_tasks",[],"")?
+    let thread = first(h.tx,"SELECT thread_id FROM tot_delegations",[],"")?
+    // Each review tries every correction. A turn can only land one.
+    let steps: Vec<str> = [stop_review(task,"revise","Fix the header."),stop_review(task,"revise","Fix the footer."),stop_review(task,"revise","Fix the margins."),
+        stop_review(task,"stop","Three files. The margins are still wrong.")]
+    let wake = "{\"match\":\"A worker finished.\",\"reply\":\"Reviewed.\",\"call\":{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"inspect\",\"taskId\":\"$task\"},\"then\":[${std.text.join(steps,",")}]}}"
+    stop_script(h,[wake.clone()])?
+    std.sys.write_text("${h.root}/release","")?
+    stop_reports(h,thread,3,"1")?
+    assert stop_count(h,"tot_review_revisions")?=="2" && stop_count(h,"tot_fix_rounds")?=="2" && stop_count(h,"tot_fix_stops")?=="1"
+    let tools = std.json.encode(std.json.Value.Str(std.sys.Fs.read_text("${h.root}/codex.jsonl")?))
+    assert tools.contains("has used its two rounds of fixes") && tools.contains("waiting for the user's decision")
+    let report = first(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE payload_json->>'text' LIKE 'Project lead reports%'",[],"")?
+    assert report.contains("\"fixRounds\":2") && report.contains("\"asked\":0") && report.contains("The margins are still wrong.")
+    assert report.contains("ask whether to keep going")
+    // A restart keeps the count, the question and the stop.
+    wh_stop(mut child)?
+    let next = std.sys.spawn_io(wh_start(h.root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move next)
+    h.origin = read_origin(mut next)?
+    std.sys.Clock.sleep(std.time.millis(1500))
+    wh_idle(h)?
+    assert stop_count(h,"tot_fix_rounds")?=="2" && stop_count(h,"tot_background_deliveries")?=="1" && wh_runs(h,thread)?.len()==3
+    // The user's answer continues the same thread with a fresh allowance.
+    let run = attr(wh_runs(h,thread)?.at(2)?,"id")
+    let resume = "{\"match\":\"The user wants two more rounds.\",\"reply\":\"Resumed.\",\"call\":{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"$thread\",\"runId\":\"$run\",\"message\":\"Fix what is left.\",\"clientRequestId\":\"resume\",\"evidence\":\"Keep going\"}}}"
+    let answer = "{\"match\":\"Keep going please.\",\"reply\":\"Sent.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"The user wants two more rounds.\"}}}"
+    stop_script(h,[wake,resume,answer])?
+    let _ = wh_call(h,"message",r#"{"id":"stop-request-0002","text":"Keep going please.","clientBrowser":"none"}"#,0)?
+    stop_reports(h,thread,5,"2")?
+    assert stop_count(h,"tot_delegations")?=="1"
+    assert first(h.tx,"SELECT group_concat(kind,',' ORDER BY id) FROM tot_fix_rounds",[],"")?=="review,review,request,review"
+    // The lead stopped this one early. That is a new question, asked once.
+    assert stop_count(h,"tot_fix_stops")?=="2" && stop_count(h,"tot_background_deliveries WHERE kind='request-control'")?=="0"
+}

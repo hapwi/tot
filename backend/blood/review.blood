@@ -2,12 +2,11 @@ namespace tot
 
 const REVIEW_TOOL: str = r#"{
     "name":"tot_project_review",
-    "description":"Inspect a completed task. Accept with its runId, one finding per criterion and inspected evidence IDs unless singleEvidence is true. Only use latest-read after a successful tot_project_files or tot_terminal read in this review. Revise sends a correction to the same thread. After two corrections include progress and evidenceIds showing what improved. Stop if stuck. Revise and blocked require a reason. Decisions grant no authority.",
+    "description":"Inspect a completed task. Accept with its runId, one finding per criterion and inspected evidence IDs unless singleEvidence is true. Only use latest-read after a successful tot_project_files or tot_terminal read in this review. Revise sends a correction or an answer to the same thread. Work gets two rounds of fixes. Use stop when they are spent or the work outgrew the request, with how big the change is and what is still open. Revise, blocked and stop require a reason. Decisions grant no authority.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action","taskId"],
-      "properties":{"action":{"enum":["inspect","accept","revise","blocked"]},"taskId":{"type":"string"},"runId":{"type":"string"},
+      "properties":{"action":{"enum":["inspect","accept","revise","blocked","stop"]},"taskId":{"type":"string"},"runId":{"type":"string"},
         "findings":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":400,"minLength":1}},
         "evidenceIds":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string"}},
-        "progress":{"type":"string","maxLength":400,"minLength":1},
         "reason":{"type":"string","maxLength":400,"minLength":1}}}
 }"#
 
@@ -81,10 +80,11 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
     let thread = attr(row,"threadId")
     let event = attr(row,"runId")
     let question = lead_question(tx,thread,event)?
+    let rounds = fix_rounds(tx,thread)?
     let failure = if attr(row,"status")=="failed" { run_failure(tx,thread,event)? } else { "" }
     first(host,r#"SELECT json_patch(json_set(json_remove(?1,'$.projectId','$.environmentId'),
         '$.output',json((SELECT payload_json->'$.output.value' FROM orchestration_v2_projection_runs WHERE run_id=?1->>'runId')),
-        '$.singleEvidence',json(?6),'$.progressRequired',json(CASE WHEN ?1->>'revision'>=2 AND ?7='' THEN 'true' ELSE 'false' END),'$.decision',?2->>'action','$.evidence',json(?3),'$.workerResult',json(?5),
+        '$.singleEvidence',json(?6),'$.fixRoundsLeft',CAST(?9 AS INTEGER),'$.decision',?2->>'action','$.evidence',json(?3),'$.workerResult',json(?5),
         '$.failedChecks',json((SELECT json_group_array(json(value)) FROM json_each(?4) WHERE value->>'failed'=1)),
         '$.note',CASE WHEN ?1->>'$.plan.proof'='direct'
           THEN 'Read the artifact with tot_project_files or tot_terminal now and cite latest-read.'
@@ -94,25 +94,29 @@ fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str
         json_object('question',nullif(?7,''),'failure',nullif(?8,''),
         'next',CASE WHEN ?8<>'' THEN 'Use revise with what to change, or blocked with the reason. A failed run cannot be accepted.'
           WHEN ?7<>'' THEN 'Answer with revise using verified facts. If only the user can answer, use blocked with the question.' END))"#,
-        [target.clone(),receipt,evidence,samples,report,"$single",question,failure],"")?
+        [target.clone(),receipt,evidence,samples,report,"$single",question,failure,"${if rounds<FIX_ROUNDS { FIX_ROUNDS-rounds } else { 0 }}"],"")?
 }
 
 fn review_line(text: str) -> bool {
     text.trim()!="" && units(text)<=400 && review_safe(text)
 }
 
-fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: std.json.Value) -> str
+fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: std.json.Value, change: str="") -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     let action = attr(args,"action")
+    // A stop is a blocked result that only the user can reopen.
+    let stop = action=="stop"
     let raw = std.json.encode(args)
     if first(host,r#"SELECT 1 WHERE ?1->>'runId'=?2->>'runId' AND ?3->>'runId'=?2->>'runId'
-        AND ?1->>'leadRun'=?4 AND ?1->>'action' IN ('inspect',?3->>'action')"#,
+        AND ?1->>'leadRun'=?4 AND ?1->>'action' IN ('inspect',CASE ?3->>'action' WHEN 'stop' THEN 'blocked' ELSE ?3->>'action' END)"#,
         [prior.clone(),target.clone(),raw.clone(),lead.clone()],"")?=="" { return "" }
     let next = ""
-    if action=="blocked" {
+    if action=="blocked" || stop {
         let reason = attr(args,"reason")
         if !review_line(reason) { return "" }
         next=first(host,"SELECT json_set(?,'$.action','blocked','$.reason',?)",[prior.clone(),reason],"")?
+        // A retry keeps the size that was first recorded.
+        if stop { next=first(host,"SELECT json_set(?1,'$.stop',json(coalesce(?1->'stop',json_object('change',?2))))",[next,change.clone()],"")? }
     } else if action=="accept" {
         if scalar(host,"SELECT ?->>'status'",target,"")?=="failed" {
             return "A failed run cannot be accepted. Use revise with what to change, or blocked with the reason."
@@ -168,7 +172,7 @@ fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) ->
     }
     if tool=="tot_project_review" && attr(args,"action")=="revise" {
         if !review_line(attr(args,"reason")) || !valid_id(task) || !valid_id(attr(args,"runId")) ||
-           scalar(tx,"SELECT 1 FROM json_each(?) WHERE CASE WHEN key='evidenceIds' THEN type!='array' ELSE key NOT IN ('action','taskId','runId','reason','progress') OR type!='text' END LIMIT 1",
+           scalar(tx,"SELECT 1 FROM json_each(?) WHERE key NOT IN ('action','taskId','runId','reason') OR type!='text' LIMIT 1",
                std.json.encode(args),"")?!="" { return "" }
         if scalar(tx,"SELECT 1 FROM tot_review_revisions WHERE source_run=?",attr(args,"runId"),"")?=="1" {
             return revision_retry(host,tx,plan,args)?
@@ -183,7 +187,8 @@ fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) ->
     if tool=="tot_project_review" {
         if attr(args,"action")=="inspect" { return review_inspect(host,tx,target,key,prior,lead)? }
         if attr(args,"action")=="revise" { return revise_result(host,tx,target,key,prior,plan,args)? }
-        return review_decide(host,target,key,prior,lead,args)?
+        let change = if attr(args,"action")=="stop" { change_size(tx,scalar(tx,"SELECT ?->>'threadId'",target,"")?)? } else { "" }
+        return review_decide(host,target,key,prior,lead,args,change)?
     }
     if first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect' AND ?1->>'leadRun'=?2 AND ?1->>'runId'=?3->>'runId'"#,
         [prior.clone(),lead.clone(),target.clone()],"")?=="" { return "" }
