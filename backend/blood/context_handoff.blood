@@ -229,6 +229,16 @@ fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal:
 
     let strategy = if reuse_id != "" && reuse_last_ord > 0 { "delta_since_target_last_seen" } else { "full_thread_summary" }
     let base_ordinal = if strategy == "delta_since_target_last_seen" { reuse_last_ord } else { 0i64 }
+    if base_ordinal > 0 {
+        // Queued runs can finish out of order. A failure after the last good
+        // turn still needs its context here when its run number is lower.
+        let missed = first(tx, r#"SELECT coalesce(min(r.ordinal),0) FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id=?1 AND r.status='failed' AND r.ordinal<CAST(?2 AS INTEGER)
+              AND r.completed_at>=(SELECT completed_at FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND ordinal=CAST(?2 AS INTEGER))"#,
+            [thread.clone(), "$base_ordinal"], "0")?
+        let ordinal = std.text.parse_i64(missed) ?? 0i64
+        if ordinal > 0 { base_ordinal = ordinal-1 }
+    }
 
     let encoded_thread = provider_component(thread)
     let suffix = if adapter.shared_session { "shared" } else { "thread:$encoded_thread:${std.Uuid.v4()?.text()}" }

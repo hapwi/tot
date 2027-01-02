@@ -371,3 +371,90 @@ test "a failed requeued follow-up holds later messages until explicitly resumed 
         }
     }
 }
+
+test "an older queued message that fails after a moved follow-up does not block the next one" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        for resumed in [false,true] {
+            std.r#test.with_temp_dir("follow-older", |dir: str| -> () {
+                let db = SQLite.open(":memory:")
+                defer { let _ = SQLite.close(db) }
+                let turn = followup_fixture(db,dir)?
+                let tx = Tx { db }
+                let _ = followup_post(db,turn.bot,"follow-request-1","first follow-up")?
+                let _ = followup_post(db,turn.bot,"follow-request-2","second follow-up")?
+                // This run is numbered before the moved follow-ups but runs after them.
+                let _ = followup_post(db,turn.bot,"follow-request-3","/note older")?
+                if resumed { let _ = followup_post(db,turn.bot,"follow-request-4","/note last")? }
+                followup_settle(db,turn,"completed")?
+                let step = 1u64
+                let failed = ""
+                for text in ["first follow-up","second follow-up","/note older"] {
+                    if failed=="" {
+                        let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+                        capture_checkpoint(db,capture)?
+                    } else {
+                        let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-2'",[],"")?
+                        assert transaction(db,true,|mut t: Tx| -> bool { resume_project_queue(t,turn.plan.thread,head,failed)? })?
+                        failed = ""
+                    }
+                    step += 1
+                    let next = followup_turn(db,"turn-$step")?
+                    assert next.plan.text.contains(text)
+                    let status = if step==4 || (resumed && step==2) { "failed" } else { "completed" }
+                    followup_settle(db,next,status)?
+                    if status=="failed" { failed = next.plan.run.clone() }
+                }
+                if resumed {
+                    let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-4'",[],"")?
+                    assert transaction(db,true,|mut t: Tx| -> bool { resume_project_queue(t,turn.plan.thread,head,failed)? })?
+                } else { let _ = followup_post(db,turn.bot,"follow-request-5","/note last")? }
+                let last = followup_turn(db,"turn-5")?
+                assert last.plan.text.contains("/note last") && last.plan.text.contains("/note older")
+                followup_settle(db,last,"completed")?
+                assert followup_queue(tx)?==""
+            })?
+        }
+    }
+}
+
+test "a file from another agent does not block resuming a held project queue" {
+    provide { std.sys.Host, NativeWorkspaceFiles, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("follow-agent", |dir: str| -> () {
+            let db = SQLite.open(":memory:")
+            defer { let _ = SQLite.close(db) }
+            let turn = followup_fixture(db,dir)?
+            let tx = Tx { db }
+            let _ = followup_post(db,turn.bot,"follow-request-1","one")?
+            let _ = followup_post(db,turn.bot,"follow-request-2","/note two")?
+            followup_settle(db,turn,"completed")?
+            let .Some(capture) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+            capture_checkpoint(db,capture)?
+            let next = followup_turn(db,"turn-2")?
+            followup_settle(db,next,"failed")?
+            let session = chat_owner(tx,tx)?
+            let env = connected_environment(tx)?
+            let thread = turn.plan.thread.clone()
+            let target = direct_target(tx,tx,env,turn.bot,thread)?
+            let photo = "11111111-1111-4111-8111-111111111111"
+            let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','agent:tot-chat:x')",[session.clone()],"")?
+            store_photo(tx,photo,owner,"{\"id\":\"$photo\",\"type\":\"file\",\"name\":\"p.txt\",\"mimeType\":\"text/plain\",\"sizeBytes\":3}",true,std.bytes.of_str("abc"))?
+            let ids = "[\"$photo\"]"
+            let source = "files-0000000000000000000000000000000000000001"
+            let pair = first(tx,"SELECT json_array(?,?)",[turn.bot.clone(),source.clone()],"")?
+            let message = "persona:${digest(pair)}"
+            let identity = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId','agent:tot-chat:x',?2,'agent file',NULL,json_array(),json(?3),NULL,'project-chat',?4,'tot-chat:x')",[session.clone(),turn.bot.clone(),ids.clone(),thread.clone()],"")?
+            let send = ProjectSend { env, bot:turn.bot.clone(), project:target.project.clone(), title:target.title.clone(), root:target.root.clone(), source, message,
+                raw:"{}", ids, device:"agent:tot-chat:x", text:"agent file", identity, session, after:"", reply:"", target:thread.clone(), addressed:false, origin:"", note:"", sender:"tot-chat:x" }
+            let out = accept_project_message(tx,tx,send,true)?
+            assert out.status==200
+            let head = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='follow-request-2'",[],"")?
+            assert transaction(db,true,|mut t: Tx| -> bool { resume_project_queue(t,thread,head,next.plan.run)? })?
+            let second = followup_turn(db,"turn-3")?
+            followup_settle(db,second,"completed")?
+            let .Some(c2) = claim_next(db,"project","checkpoint.capture",worker_now(tx)?,5000,false,true)? else { assert false; return }
+            capture_checkpoint(db,c2)?
+            let third = followup_turn(db,"turn-4")?
+            assert third.plan.text.contains("agent file")
+        })?
+    }
+}

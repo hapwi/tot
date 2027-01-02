@@ -41,7 +41,7 @@ fn resume_project_queue(tx: Tx, thread: str, head: str, failed: str) -> bool
     if pending.len()==0 || pending[0]!=head { return false }
     for run in pending {
         let input = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
-            'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
+            'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text','sender',m.payload_json->>'senderThreadId')
             FROM tot_codex_queue l JOIN tot_project_chat b USING(thread_id,run_id,message_id)
             JOIN tot_project_grants g USING(thread_id,message_id)
             JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
@@ -62,8 +62,11 @@ fn resume_project_queue(tx: Tx, thread: str, head: str, failed: str) -> bool
               AND a.status='pending' AND a.provider_thread_id=r.provider_thread_id AND a.provider_turn_id IS NULL
               AND n.status='pending' AND n.node_id=r.payload_json->>'rootNodeId' AND n.payload_json->>'providerThreadId'=r.provider_thread_id
               AND m.message_id=r.payload_json->>'userMessageId' AND m.role='user' AND m.streaming=0
-              AND m.payload_json->>'createdBy'='user' AND m.payload_json->>'creationSource'='server'
-              AND m.payload_json->>'senderThreadId' IS NULL AND m.payload_json->>'$.context.totDirectChat'=1
+              AND m.payload_json->>'creationSource'='server' AND m.payload_json->>'$.context.totDirectChat'=1
+              AND ((m.payload_json->>'createdBy'='user' AND m.payload_json->>'senderThreadId' IS NULL)
+                -- Normal promotion also accepts files sent by another agent.
+                OR (m.payload_json->>'createdBy'='agent' AND m.payload_json->>'senderThreadId' IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM tot_photos f WHERE f.thread_id=m.thread_id AND f.message_id=m.message_id)))
               AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL
               AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
               AND m.payload_json->>'delegatedCompletion' IS NULL
