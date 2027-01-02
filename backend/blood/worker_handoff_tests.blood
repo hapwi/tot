@@ -201,7 +201,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
         ("workers:other-request",r#"[{"environmentId": "other","threadId":"worker-x","runId":"run-x","status":"running"}]"#)]
     for (key,value) in foreign { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,?)",[key.clone(),value.clone()])? }
     let mode = if name == "mid_turn" || name == "storage" || name=="eval_provider" { "auto-accept-edits" } else { "approval-required" }
-    if name=="project_return" || name=="project_recheck" || name=="project_queues" || name=="project_forge" || name=="workspace_git" || name=="workspace_move" || name=="workspace_output" || name=="workspace_mcp" { mode="full-access" }
+    if name=="direct_start" || name=="direct_escalate" || name=="project_return" || name=="project_recheck" || name=="project_queues" || name=="project_forge" || name=="workspace_git" || name=="workspace_move" || name=="workspace_output" || name=="workspace_mcp" { mode="full-access" }
     let model=if name=="eval_provider" { std.sys.Env.var("TOT_EVAL_MODEL") ?? "gpt-5.4" } else { "gpt-5.4" }
     let _ = wh_call(h,"chat/selection","{\"providerId\":\"codex\",\"modelId\":${std.json.encode(model)},\"runtimeMode\":\"$mode\"}",0)?
     let _ = wh_call(h,"projects/add","{\"title\":\"Demo\",\"workspaceRoot\":\"$repo\"}",0)?
@@ -230,6 +230,7 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     else if name == "unconfirmed_steer" { unconfirmed_steer_case(mut h)? }
     else if name == "wait_batch" || name == "wait_first" { wait_batch_case(mut h,name=="wait_batch")? }
     else if name == "lead_problems" { lead_problems_case(mut h)? }
+    else if name == "direct_start" || name=="direct_escalate" { direct_start_case(mut h,name=="direct_escalate")? }
     else if name == "project_handoff" { project_handoff_case(mut h)? }
     else if name == "project_return" || name=="project_recheck" { project_return_case(mut h,name=="project_recheck")? }
     else if name == "project_steers" || name == "project_queues" { project_followup_case(mut h,name=="project_steers")? }
