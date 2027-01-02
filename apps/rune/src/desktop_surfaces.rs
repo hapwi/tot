@@ -109,6 +109,8 @@ pub(crate) enum ReloadTarget {
 pub struct DesktopSurfacesState {
     pub(crate) client: DesktopClient,
     pub(crate) appearance: AppearanceStore,
+    /// This app runs the Tot host on this computer.
+    pub(crate) hosting_here: bool,
     pub(crate) active: Option<DesktopSurface>,
     pub(crate) settings_over_usage: bool,
     pub(crate) settings_tab: SettingsTab,
@@ -375,6 +377,7 @@ impl DesktopSurfacesState {
         Self {
             client,
             appearance,
+            hosting_here: false,
             active: None,
             settings_over_usage: false,
             settings_tab: SettingsTab::General,

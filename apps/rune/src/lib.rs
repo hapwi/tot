@@ -229,6 +229,8 @@ fn reply_body_key(row: &str) -> String {
 struct State {
     local_startup: Option<local_startup::Startup>,
     host_quit: Option<host_quit::HostQuit>,
+    #[cfg(target_os = "linux")]
+    host_tray: Option<rune::Tray>,
     host: Host,
     page: Page,
     catalog: Catalog,
@@ -3076,7 +3078,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if activity_changed && (s.flight_activity_shown() || s.page == Page::Main) {
-            in_flight::refresh(s);
+            in_flight::changed(s);
         }
         if main_status || threads || projects {
             if threads && s.page != Page::Main && workspace_view::conversation_shown(s)
@@ -3270,6 +3272,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(d) = s.activity.startup_wake(now) {
         next_wake = next_wake.min(d);
     }
+    if let Some(d) = in_flight::wake(s, now) {
+        next_wake = next_wake.min(d);
+    }
     let work_area_seen = s.window_actions.visible && s.work_area;
     let new_tab = work_area_seen && s.work_area_state.is_browser_visible() && s.browser.start_page_shown();
     let project = work_area_seen && s.work_area_state.is_project_visible();
@@ -3435,6 +3440,7 @@ fn workspace(
         }
         state.desktop_navigation = desktop_navigation;
         state.window_actions.enabled = !embedded && can_chat;
+        state.surfaces.hosting_here = hosting_here;
         state.window_actions.hosting = state.surfaces.scopes().can_control_browser.then_some(hosting_here);
         state
     })
@@ -3449,6 +3455,7 @@ fn workspace(
         }
         s.orb.set_visible(visible, tx);
         s.activity.set_visible(visible, tx);
+        if visible { tx.request_poll(); }
     });
     if embedded {
         return app;
@@ -3503,6 +3510,8 @@ impl State {
         Self {
             local_startup: None,
             host_quit: None,
+            #[cfg(target_os = "linux")]
+            host_tray: None,
             orb: orb::OrbController::new(),
             activity: activity::ActivityState::new(),
             last_system_dark: std::cell::Cell::new(true),
@@ -3766,7 +3775,18 @@ fn run_desktop_window(
     }
 }
 
-// Closing the host window must keep the service reachable from paired devices. Quit is explicit.
+/// On Linux, closing the window quits Tot and its host unless this device chose to keep it in a
+/// tray that is really there to reopen it from.
+#[cfg(target_os = "linux")]
+fn on_host_close(s: &mut State, tx: &mut Tx) -> rune::CloseResponse {
+    if s.surfaces.appearance.keeps_in_tray() && s.host_tray.as_ref().is_some_and(rune::Tray::has_host) {
+        return rune::CloseResponse::Close;
+    }
+    host_quit::request(s, tx);
+    rune::CloseResponse::Defer
+}
+
+// macOS keeps hosting after the window closes, as its apps do. Quit is explicit there.
 fn run_hosting_window(
     app: App<State>,
     quit_check: Option<std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
@@ -3800,7 +3820,13 @@ fn run_hosting_window(
         TrayEvent::Menu(id) if id == "quit" => window.update(host_quit::request),
         _ => {}
     });
-    if cfg!(target_os = "linux") || tray.is_ok() {
+    #[cfg(target_os = "linux")]
+    {
+        app.handle().update(move |s, _| s.host_tray = tray.ok());
+        app.keep_running().on_close_request(on_host_close).try_run()
+    }
+    #[cfg(not(target_os = "linux"))]
+    if tray.is_ok() {
         app.keep_running().try_run()
     } else {
         // Keep the app reachable if macOS could not create its tray item.

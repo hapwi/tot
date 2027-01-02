@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Linux, closing the Tot window now quits Tot and its host instead of leaving them running. To keep Tot available to your paired devices, turn on **Keep running in the tray** in Settings → General. If work is still running, Tot asks first and offers **Quit anyway**.
+- Tot uses much less CPU while work is unfinished. The desktop waits for updates instead of rechecking every five seconds, stops checking while its window is hidden, and the host prepares each In flight and project changes read with far less work.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.

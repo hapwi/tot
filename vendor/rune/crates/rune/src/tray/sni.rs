@@ -5,7 +5,7 @@ use super::{DBUSMENU_ROOT as ROOT, DbusMenu, DbusMenuValue, Handler, TrayError, 
 use crate::platform::portal;
 use async_channel::{Sender, unbounded};
 use futures_lite::{FutureExt, StreamExt};
-use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc}, thread::JoinHandle, time::Duration};
+use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc}, thread::JoinHandle, time::Duration};
 use zbus::{
     Connection, Proxy,
     object_server::SignalEmitter,
@@ -44,7 +44,7 @@ pub(super) fn remove_all() {
     }
 }
 
-pub(super) struct Native { id: u64, commands: Option<Sender<Command>>, worker: Option<JoinHandle<()>> }
+pub(super) struct Native { id: u64, hosted: Arc<AtomicBool>, commands: Option<Sender<Command>>, worker: Option<JoinHandle<()>> }
 
 fn backend(e: impl std::fmt::Display) -> TrayError { TrayError::Backend(e.to_string()) }
 
@@ -167,13 +167,23 @@ impl Menu {
 
 /// Asks the watcher to show the item, named by this connection's unique name so the host
 /// finds it at `/StatusNotifierItem`. No watcher means no tray host yet.
-async fn register(conn: &Connection) {
-    let Some(name) = conn.unique_name().map(|n| n.to_string()) else { return };
+/// Returns whether a watcher took the item.
+async fn register(conn: &Connection) -> bool {
+    let Some(name) = conn.unique_name().map(|n| n.to_string()) else { return false };
     let call = async {
         let watcher = Proxy::new(conn, WATCHER, WATCHER_PATH, WATCHER).await?;
         watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(name.as_str(),)).await
     };
-    let _ = portal::timeout(RPC_TIMEOUT, call).await;
+    matches!(portal::timeout(RPC_TIMEOUT, call).await, Some(Ok(())))
+}
+
+/// Whether the watcher has a host drawing its items. One that doesn't answer has none.
+async fn host_registered(conn: &Connection) -> bool {
+    let call = async {
+        let properties = Proxy::new(conn, WATCHER, WATCHER_PATH, "org.freedesktop.DBus.Properties").await?;
+        properties.call::<_, _, OwnedValue>("Get", &(WATCHER, "IsStatusNotifierHostRegistered")).await
+    };
+    matches!(portal::timeout(RPC_TIMEOUT, call).await, Some(Ok(value)) if bool::try_from(&value).unwrap_or(false))
 }
 
 impl Native {
@@ -182,6 +192,8 @@ impl Native {
         let model = Arc::new(Mutex::new(Model { pixmaps, id: spec.id, title: spec.title, tooltip: spec.tooltip,
             icon_name: spec.icon_name, menu: DbusMenu::new(spec.menu), token: None }));
         let (commands, receiver) = unbounded();
+        let hosted = Arc::new(AtomicBool::new(false));
+        let host = hosted.clone();
         let (ready, result) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new().name("rune-tray".into()).spawn(move || {
             async_io::block_on(async move {
@@ -192,21 +204,24 @@ impl Native {
                         .build().await?;
                     let bus = Proxy::new(&conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus").await?;
                     let owners = bus.receive_signal_with_args("NameOwnerChanged", &[(0, WATCHER)]).await?;
-                    Ok::<_, zbus::Error>((conn, owners))
+                    let hosts = Proxy::new(&conn, WATCHER, WATCHER_PATH, WATCHER).await?.receive_all_signals().await?;
+                    Ok::<_, zbus::Error>((conn, owners, hosts))
                 };
-                let (conn, mut owners) = match portal::timeout(RPC_TIMEOUT, setup).await {
+                let (conn, mut owners, mut hosts) = match portal::timeout(RPC_TIMEOUT, setup).await {
                     Some(Ok(v)) => { ready.send(Ok(())).ok(); v }
                     Some(Err(e)) => { ready.send(Err(backend(e))).ok(); return; }
                     None => { ready.send(Err(backend("session bus timed out"))).ok(); return; }
                 };
-                register(&conn).await;
+                host.store(register(&conn).await && host_registered(&conn).await, Ordering::Release);
                 enum Wake {
                     Command(Option<Command>),
                     Owner(Option<zbus::Message>),
+                    Host(Option<zbus::Message>),
                 }
                 loop {
                     let next = async { Wake::Command(receiver.recv().await.ok()) }
                         .or(async { Wake::Owner(owners.next().await) })
+                        .or(async { Wake::Host(hosts.next().await) })
                         .await;
                     match next {
                         Wake::Command(Some(Command::Menu(menu))) => {
@@ -229,10 +244,18 @@ impl Native {
                             model.lock().unwrap().title = title;
                             if let Ok(emitter) = SignalEmitter::new(&conn, ITEM_PATH) { Item::new_title(&emitter).await.ok(); }
                         }
-                        Wake::Command(None) | Wake::Owner(None) => break,
+                        Wake::Command(None) | Wake::Owner(None) | Wake::Host(None) => break,
                         Wake::Owner(Some(changed)) => {
                             let owner = changed.body().deserialize::<(String, String, String)>().map(|(_, _, new)| new);
-                            if owner.is_ok_and(|new| !new.is_empty()) { register(&conn).await; }
+                            let hosted = owner.is_ok_and(|new| !new.is_empty())
+                                && register(&conn).await && host_registered(&conn).await;
+                            host.store(hosted, Ordering::Release);
+                        }
+                        Wake::Host(Some(signal)) => {
+                            // Items coming and going are signals here too, and say nothing of hosts.
+                            if signal.header().member().is_some_and(|m| m.as_str().starts_with("StatusNotifierHost")) {
+                                host.store(host_registered(&conn).await, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -244,12 +267,13 @@ impl Native {
             Ok(Ok(())) => {
                 let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 LIVE.lock().unwrap_or_else(|e| e.into_inner()).push((id, commands.clone()));
-                Ok(Self { id, commands: Some(commands), worker: Some(worker) })
+                Ok(Self { id, hosted, commands: Some(commands), worker: Some(worker) })
             }
             Ok(Err(e)) => { worker.join().ok(); Err(e) }
             Err(_) => { worker.join().ok(); Err(backend("tray thread exited")) }
         }
     }
+    pub(super) fn has_host(&self) -> bool { self.hosted.load(Ordering::Acquire) }
     pub(super) fn set_menu(&self, menu: Vec<TrayItem>) {
         if let Some(c) = &self.commands { c.try_send(Command::Menu(menu)).ok(); }
     }

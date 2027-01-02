@@ -11,14 +11,21 @@ priv fn bench_local(endpoint: str) -> bool {
 fn bench_unique(host: Tx, project: str, root: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     let endpoint = attr(stored_json(host,"connection")?,"endpoint")
     if endpoint!="" && !bench_local(endpoint) { return false }
-    let rows = statement(host,r#"SELECT coalesce(r.value->>'enabled',1),p.value->>'workspaceRoot',
-        coalesce(c.value->>'endpoint','') FROM settings s,json_each(s.value,'$.remotes') r
-        JOIN settings d ON d.key='discovery:'||(r.value->>'slot')
-        LEFT JOIN settings c ON c.key='connection:'||(r.value->>'slot')
-        JOIN json_each(d.value,'$.projects') p WHERE s.key='environment-registry' AND p.value->>'id'=?"#,[project.clone()])?
-    defer { let _ = SQLite.finish(rows) }
-    while next_row(rows)? {
-        if column(rows,0)?!="0" || column(rows,1)?!=root || !bench_local(column(rows,2)?) { return false }
+    // Look up each remote's rows by exact key. Joining them through json_each
+    // makes the store read every setting for every project.
+    let remotes = statement(host,r#"SELECT coalesce(r.value->>'enabled',1),r.value->>'slot'
+        FROM json_each(?,'$.remotes') r WHERE r.value->>'slot' IS NOT NULL"#,[setting(host,"environment-registry","{}")?])?
+    defer { let _ = SQLite.finish(remotes) }
+    while next_row(remotes)? {
+        let enabled = column(remotes,0)?!="0"
+        let slot = column(remotes,1)?
+        let found = statement(host,"SELECT p.value->>'workspaceRoot' FROM json_each(?,'$.projects') p WHERE p.value->>'id'=?",
+            [setting(host,"discovery:$slot","{}")?,project.clone()])?
+        defer { let _ = SQLite.finish(found) }
+        while next_row(found)? {
+            if enabled || column(found,0)?!=root ||
+               !bench_local(attr(stored_json(host,"connection:$slot")?,"endpoint")) { return false }
+        }
     }
     true
 }

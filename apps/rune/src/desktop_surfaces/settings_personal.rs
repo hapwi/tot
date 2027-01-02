@@ -429,6 +429,23 @@ pub fn settings_general_body<S: 'static>(
         ),
     ], c), c));
 
+    #[cfg(target_os = "linux")]
+    if s.hosting_here {
+        body = body.child(settings_section("This computer", None, None, settings_list([
+            list_row(preference_row(
+                "Keep running in the tray",
+                "Closing the window keeps Tot running for your paired devices. Quits normally if there’s no tray.",
+                toggle_pill("settings-keep-in-tray", "Keep running in the tray", s.appearance.keeps_in_tray(), false, c,
+                    move |root: &mut S| {
+                        let s = write(root);
+                        s.settings_error = s.appearance.set_keep_in_tray(!s.appearance.keeps_in_tray()).err();
+                    }),
+                false,
+                c,
+            )),
+        ], c), c));
+    }
+
     let cleanup = s.host_prefs.delete_old_tool_calls.then(|| secondary_button(
         "settings-run-tool-cleanup".into(), "Clean up now", false, !can_write || !s.prefs_queue.is_empty(), c,
         move |root: &mut S| {

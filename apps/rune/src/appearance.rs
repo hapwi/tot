@@ -212,6 +212,8 @@ pub struct AppearanceStore {
     storage_path: Option<PathBuf>,
     fonts: DesktopFonts,
     font_changed: bool,
+    /// Closing the window leaves Tot hosting from the system tray, on this device only.
+    keep_in_tray: bool,
 }
 
 impl Default for AppearanceStore {
@@ -260,6 +262,21 @@ pub fn read_inter(path: &Path) -> bool {
 }
 
 impl AppearanceStore {
+    pub fn keeps_in_tray(&self) -> bool { self.keep_in_tray }
+
+    pub fn set_keep_in_tray(&mut self, keep: bool) -> Result<(), String> {
+        if let Some(path) = self.storage_path.as_ref().map(|path| path.with_extension("tray")) {
+            let saved = if keep {
+                path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(&path, "keep"))
+            } else {
+                fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            };
+            saved.map_err(|_| "Couldn’t save the tray setting on this computer.")?;
+        }
+        self.keep_in_tray = keep;
+        Ok(())
+    }
+
     pub fn uses_inter(&self) -> bool { self.fonts.interface == DesktopFont::Inter }
 
     pub fn thread_uses_inter(&self) -> bool { self.fonts.thread == DesktopFont::Inter }
@@ -306,6 +323,7 @@ impl AppearanceStore {
             device_override,
             fonts: storage_path.as_deref().map(read_fonts).unwrap_or_default(),
             font_changed: false,
+            keep_in_tray: storage_path.as_deref().is_some_and(|path| path.with_extension("tray").exists()),
             storage_path,
         }
     }
@@ -1174,6 +1192,18 @@ mod tests {
         assert!(read_inter(&path));
         assert_eq!(read_fonts(&path), DesktopFonts::default());
         fs::remove_file(path.with_extension("font")).unwrap();
+    }
+
+    #[test]
+    fn keeping_tot_in_the_tray_is_off_until_chosen_and_persists() {
+        let path = std::env::temp_dir().join(format!("tot-tray-{}.json", uuid::Uuid::new_v4()));
+        let mut store = AppearanceStore::new(Some(path.clone()));
+        assert!(!store.keeps_in_tray());
+        store.set_keep_in_tray(false).unwrap();
+        store.set_keep_in_tray(true).unwrap();
+        assert!(AppearanceStore::new(Some(path.clone())).keeps_in_tray());
+        store.set_keep_in_tray(false).unwrap();
+        assert!(!AppearanceStore::new(Some(path)).keeps_in_tray());
     }
 
     #[test]

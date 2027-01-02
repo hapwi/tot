@@ -310,6 +310,7 @@ fn search_opens_each_setting_at_its_control_and_never_focuses_one_without_access
                 let writable = scopes.len() > 1;
                 let step = |rt: &mut Runtime<State>| for _ in 0..3 { rt.frame(1. / 30.); };
                 let mut rt = open(size, true, scopes);
+                rt.update(|s, _| s.surfaces.hosting_here = true);
                 for setting in super::settings_nav::SETTINGS {
                     let at = format!("{} at {} (writable: {writable})", setting.label, size.0);
                     rt.update(|s, tx| super::settings_nav::focus_search(&mut s.surfaces, tx));
