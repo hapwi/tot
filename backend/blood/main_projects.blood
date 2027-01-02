@@ -42,7 +42,7 @@ fn projects_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> st
         if main_tool_request(host,tx,plan)?=="" && ordered_tool_request(host,tx,plan)?=="" &&
            routine_tool_request(host,tx,plan)?=="" { return report_projects(host,tx,plan)? }
         if !local_work_enabled(host)? { return r#"{"projects":[]}"# }
-        return scalar(tx,"SELECT json_object('projects',json(?),'handoff','Use tot_project_handoff with the projectId. The lead already has the checkout.')",project_overview(host,tx)?,"")?
+        return scalar(tx,"SELECT json_object('projects',json(?),'handoff','Use tot_project_handoff with the projectId. The lead already has the checkout. Use tot_thread_start instead for one small, clear change.')",project_overview(host,tx)?,"")?
     }
     if (action!="add" && action!="create") || scalar(tx,r#"SELECT 1 FROM json_each(?)
         WHERE key NOT IN ('action','title','workspaceRoot') OR type!='text' LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }

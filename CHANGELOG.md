@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project leads now hear right away when one of their threads fails or asks a question. They can answer or send one fix without bringing it to you first. Approvals, credentials and your decisions still come to you.
+- Small, clear project changes start sooner. Tot can hand them straight to a project thread and report the result itself. Larger or riskier work still goes through the project lead.
 - Visuals in chat measure reliably when their scripts depend on the page width. Some previews could start at zero width and get the wrong height.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - On Linux, repeat checkpoints in large repositories finish faster. Tot verifies file contents before reusing them, so the first checkpoint can take longer.

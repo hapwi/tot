@@ -85,17 +85,7 @@ fn review_wake_authorized(host: Tx, tx: Tx, plan: CodexStart) -> bool
     page!="" && scalar(tx,"SELECT ?->>'runId'",page,"")?==attr(origin,"source")
 }
 
-// Only a completed final answer may request an early review. User questions,
-// secrets and approvals stay in the existing pending-input flow.
-fn lead_question(tx: Tx, thread: str, source: str) -> bool needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT trim(payload_json->>'text') LIKE 'Question for lead: _%'
-        FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND run_id=?
-          AND type='assistant_message' AND status='completed'
-          AND coalesce(payload_json->>'phase','final_answer')='final_answer'
-        ORDER BY ordinal DESC LIMIT 1"#,[thread.clone(),source.clone()],"")?=="1"
-}
-
-priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: str, now: str)
+priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: str, event: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let id = "review:${std.Uuid.v4()?.text()}"
     // The lead gets the worker's answer as tool data only after a scoped inspect.
@@ -104,8 +94,8 @@ priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: s
           'dispatchMode',json_object('type','start_immediately'),
           'delegatedCompletion',json_object('parentRunId',?2,'generation',
             (SELECT coalesce(max(generation),0)+1 FROM tot_review_wakes WHERE parent_run=?2),'taskIds',json_array(?3)),
-          'text','A worker finished. Use tot_project_review to inspect task '||json_quote(?3)||'.')"#,
-        [thread.clone(),parent.clone(),task.clone(),id.clone()],"")?
+          'text',?5||' Use tot_project_review to inspect task '||json_quote(?3)||'.')"#,
+        [thread.clone(),parent.clone(),task.clone(),id.clone(),event.clone()],"")?
     let cmd = std.json.decode<std.json.Value>(raw)?
     run_sql(tx,r#"INSERT INTO tot_review_wakes(task_id,source_run,thread_id,parent_run,generation,message_id,command,payload)
         VALUES(?1,?2,?3,?4,?6->>'$.delegatedCompletion.generation',?5,?5,?6)"#,
@@ -139,7 +129,7 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
         LEFT JOIN tot_review_wakes w ON w.source_run=r.run_id
         LEFT JOIN orchestration_v2_projection_runs a ON a.run_id=w.run_id AND a.thread_id=w.thread_id
         WHERE u.message_id IS NULL AND u.chat_thread=? AND u.epoch=? AND b.environment_id=?
-          AND (r.status='completed' OR (r.status IN ('failed','cancelled','interrupted','rolled_back')
+          AND (r.status IN ('completed','failed') OR (r.status IN ('cancelled','interrupted','rolled_back')
             AND EXISTS(SELECT 1 FROM tot_thread_waits WHERE parent_run=d.parent_run AND worker_run=d.run_id)))
           AND lead.status='completed' AND lead.provider_thread_id IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM tot_worker_followups f WHERE f.thread_id=d.thread_id AND f.status='pending')
@@ -163,11 +153,12 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
         } else {
             // Only an explicit all wait holds a ready result for its siblings.
             // A question can still reach the lead before the group finishes.
-            if thread_wait_pending(tx,parent,source)? && !lead_question(tx,child,source)? {
+            if thread_wait_pending(tx,parent,source)? && column(rows,11)?=="completed" && lead_question(tx,child,source)?=="" {
                 pending=first(tx,"SELECT json_insert(?,'$[#]',?)",[pending,source],"")?
                 continue
             }
-            if column(rows,11)?!="completed" { continue }
+            let failed = column(rows,11)?=="failed"
+            if column(rows,11)?!="completed" && !(failed && failure_needs_lead(tx,child,source)?) { continue }
             let key = revision_key(host,attr(session,"environmentId"),thread,child,task)?
             let decision = setting(host,key,"null")?
             if first(host,"SELECT 1 WHERE ?1->>'runId'=?2 AND ?1->>'action' IN ('accept','blocked')",
@@ -185,7 +176,8 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
                 let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
                 if marked(host,"stopped-run:$prior")? ||
                    continuation_binding(tx,thread,prior,active,inst,cwd,now,"completed","")?=="" { continue }
-                start_review_wake(tx,thread,parent,task,source,now)?
+                let event = if failed { "A worker failed." } else if lead_question(tx,child,source)?!="" { "A worker has a question." } else { "A worker finished." }
+                start_review_wake(tx,thread,parent,task,source,event,now)?
                 return "started"
             }
         }

@@ -99,7 +99,7 @@ fn skills_tools(mut h: HandoffHost, second: str, copy: str) needs { std.sys.Host
     let usage = skills_state(h)?.get("usage")?
     assert usage.get("workerCount")? == wh_json("1")? && attr(usage,"lastVersion") == "0.99.0"
     // The browserless chat binding adds the desktop browser tools to the worker.
-    let expected = text_array(["tot_terminal","tot_skills","tot_request_secret",
+    let expected = text_array(["tot_terminal","tot_skills","tot_request_secret","tot_ask_lead",
         "tot_forge_list_issues","tot_forge_read_issue","tot_forge_link_issue","tot_forge_unlink_issue",
         "tot_forge_list_thread_issues","tot_forge_link_pull_request","tot_forge_list_thread_pull_requests",
         "tot_forge_unlink_pull_request","tot_forge_unlink_pull_requests","tot_forge_write_pull_request_guides",
