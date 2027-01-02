@@ -6,8 +6,43 @@ test "a finished project reports while another project on the same request still
     }
 }
 
+test "a request stays open while a thread Main started still works" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-early-direct", |dir: str| -> () { wh_case(dir,"early_direct")? })?
+    }
+}
+
 priv fn early_report_count(h: HandoffHost) -> str needs { SQLite } fails { DbError } {
     first(h.tx,"SELECT count(DISTINCT report) FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?
+}
+
+fn early_direct_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let other = "${h.root}/other"
+    std.sys.Fs.make_dir_all(other)?
+    let _ = fixture_git(other,["init","-qb","main"])?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Other\",\"workspaceRoot\":\"$other\"}",0)?
+    let second = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",other,"")?
+    let request = "Check Demo and fix Other."
+    let close = r#"{"tool":"tot_requests","arguments":{"action":"addressed","reason":"Both parts are done."}}"#
+    let script: Vec<str> = [
+        "{\"match\":\"Other work on this request is still running\",\"reply\":\"Demo is done.\",\"call\":$close}",
+        "{\"match\":\"Internal project work update\",\"reply\":\"Both are done.\",\"call\":$close}",
+        r#"{"match":"Quick part","reply":"Demo looks good."}"#,
+        "{\"match\":\"$request\",\"reply\":\"Started both.\",\"call\":{\"tool\":\"tot_thread_start\",\"arguments\":{\"projectId\":\"$second\",\"title\":\"Slow\",\"task\":\"HOLD slow fix\",\"clientRequestId\":\"slow\"},\"then\":[{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Quick part\"}}]}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let id = "main-early-00002"
+    let _ = wh_call(h,"message","{\"id\":\"$id\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    // The lead's report arrives first. It cannot close the whole request.
+    assert flag(wh_event(h,"tool",0)?,"ok") && flag(wh_event(h,"tool",1)?,"ok")
+    assert !flag(wh_event(h,"tool",2)?,"ok") && early_report_count(h)?=="1"
+    assert first(h.tx,"SELECT 1 FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(run_id) WHERE r.status='running'",[],"")?=="1"
+    assert attr(stored_json(h.host,"chat-retained-request:$id")?,"status")=="pending"
+    std.sys.write_text("${h.root}/release","")?
+    assert flag(wh_event(h,"tool",3)?,"ok")
+    wh_idle(h)?
+    assert attr(stored_json(h.host,"chat-retained-request:$id")?,"status")=="addressed"
 }
 
 fn early_reports_case(mut h: HandoffHost)
@@ -20,7 +55,7 @@ fn early_reports_case(mut h: HandoffHost)
     assert second!="" && second!=h.project
     let request = "Check Demo quickly and Other slowly."
     let script: Vec<str> = [
-        r#"{"match":"Other projects on this request are still working","reply":"Demo is done."}"#,
+        r#"{"match":"Other work on this request is still running","reply":"Demo is done."}"#,
         r#"{"match":"Project lead reports for request","reply":"Other is done."}"#,
         r#"{"match":"Quick part","reply":"Demo looks good."}"#,
         r#"{"match":"Slow part","reply":"Started.","call":{"tool":"tot_thread_start","arguments":{"title":"Slow","task":"HOLD slow check","clientRequestId":"slow"}}}"#,
