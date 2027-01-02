@@ -121,6 +121,11 @@ priv fn run() needs { std.sys.Host }
                         if step.get_view("toWorker").is_some() {
                             for key in ["threadId","runId"] { arg.push(key,last.get(key)?.clone()) }
                         }
+                        // A review wake names its task. Scripts written before the work starts use that ID.
+                        if step.get_view("toTask").is_some() {
+                            let named = std.bytes.of_str(text[text.find("to inspect task ")?+16..text.len()])
+                            arg.push("taskId",std.json.decode<std.json.Value>(std.text.from_utf8_slice(std.json.Cursor.new(named).raw()?)?)?)
+                        }
                         if step.get_view("toRun").is_some() { arg.push("runId",last.get("runId")?.clone()) }
                         if (try last.get("requestId")) is .Ok(request_id) {
                             if (try args.get("requestId")).is_err() {
