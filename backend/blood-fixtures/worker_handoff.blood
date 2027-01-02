@@ -121,6 +121,7 @@ priv fn run() needs { std.sys.Host }
                         if step.get_view("toWorker").is_some() {
                             for key in ["threadId","runId"] { arg.push(key,last.get(key)?.clone()) }
                         }
+                        if step.get_view("toRun").is_some() { arg.push("runId",last.get("runId")?.clone()) }
                         if (try last.get("requestId")) is .Ok(request_id) {
                             if (try args.get("requestId")).is_err() {
                                 arg.push("requestId",request_id)

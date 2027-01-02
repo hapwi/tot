@@ -24,7 +24,7 @@ fn revision_start(host: Tx, tx: Tx, target: str, command: str, reason: str) -> s
         JOIN projection_projects p ON p.project_id=t.project_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
         WHERE q.task_id=?1 AND d.environment_id=?2 AND t.thread_id=?3 AND t.project_id=?4
-          AND r.run_id=?5 AND r.status='completed' AND r.provider_thread_id=t.active_provider_thread_id
+          AND r.run_id=?5 AND r.status IN ('completed','failed') AND r.provider_thread_id=t.active_provider_thread_id
           AND t.payload_json->>'activeProviderThreadId'=t.active_provider_thread_id
           AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
           AND t.interaction_mode='default' AND coalesce(t.payload_json->>'historyOrigin','native')='native'
@@ -47,7 +47,9 @@ fn revision_start(host: Tx, tx: Tx, target: str, command: str, reason: str) -> s
     let now = worker_now(tx)?
     let cwd = attr(info,"cwd")
     let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
-    let switched = worker_model_changed(tx,thread,source)?
+    // A failed run has no settled provider state. Like a changed model, it
+    // continues in a fresh provider session that carries the thread history.
+    let switched = worker_model_changed(tx,thread,source)? || attr(item,"status")=="failed"
     if cwd=="" || (!switched && continuation_binding(tx,thread,source,attr(info,"provider"),inst,cwd,now,"completed","")?=="") {
         return ""
     }

@@ -62,12 +62,19 @@ fn revise_result(host: Tx, tx: Tx, target: str, key: str, prior: str, plan: Code
     if workspace=="" { return "" }
     let cwd = scalar(host,"SELECT ?->>'root'",workspace,"")?
     let worker = WorkerTarget { env: env.clone(), project, thread: thread.clone(), run: source.clone(), latest: source.clone() }
-    if checkout_busy(tx,worker,cwd)? { return "" }
+    // Accept an answer or a repair while a sibling runs. The provider queue
+    // starts it when the folder is free, so the lead need not be woken again.
+    let question = lead_question(tx,thread,source)?
+    if question=="" && attr(item,"status")=="completed" && checkout_busy(tx,worker,cwd)? {
+        return "Another thread is still working in this checkout. Send the correction after it finishes."
+    }
     let revision = member(item,"revision").as_i64() ?? -1i64
     if revision<0 { return "" }
     let next = revision+1
     let command = revision_command(tx,env,task,source)?
-    let decision = correction_decision(tx,prior,args,revision,scalar(tx,"SELECT ?->>'$.plan.proof'",target,"")?)?
+    // An answer is not a repeated correction, so it needs no proof of progress.
+    let attempt = if question=="" { revision } else { 0 }
+    let decision = correction_decision(tx,prior,args,attempt,scalar(tx,"SELECT ?->>'$.plan.proof'",target,"")?)?
     if decision=="" { return "This correction repeats a prior request or lacks new evidence of progress. Inspect the result and report the blocker if progress has stopped." }
     let prompt = outcome_prompt(tx,scalar(tx,"SELECT ?->'plan'",target,"")?,reason,next)?
     let result = revision_start(host,tx,target,command,reason)?

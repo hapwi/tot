@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project leads now hear right away when one of their threads fails or asks a question. They can answer or send one fix without bringing it to you first. Approvals, credentials and your decisions still come to you.
 - On iPhone, long chats reconnect faster to older hosts that send every update to a streaming reply.
 - Desktop work thread history shows the recorded reasoning level beside the model and omits “Finished” from the header.
 - Tot automatically cleans up old tool output and reasoning in the background at 1 GiB. Messages, answers and files stay available. You can turn cleanup off or run it sooner in Settings → General → Storage.
