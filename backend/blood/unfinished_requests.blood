@@ -558,6 +558,7 @@ fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, n
                 if item_raw == "" { continue }
                 let row = std.json.decode<std.json.Value>(item_raw)?
                 if attr(row,"status") == "pending" && request_gate(host,session,row)? == "" {
+                    if !pending_children(host,tx,session,wid)? && park_stopped(host,tx,wid,item_raw)? { continue }
                     pending_ids.push(wid)
                 }
             }

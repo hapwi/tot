@@ -1,0 +1,163 @@
+namespace tot
+
+// One piece of work gets two rounds of fixes, whoever asked for them: the
+// lead's corrections, follow-ups on a result it did not accept, and repairs to
+// the thread's pull request. After that only the user can continue it.
+const FIX_ROUNDS: i64 = 2
+const FIX_STOPPED: str = "This work has used its two rounds of fixes. Use tot_project_review stop with how big the change is and what is still open, then end this turn. Only the user can continue it."
+const WORK_STOPPED: str = "This work is waiting for the user's decision. Do not continue it or move it to another thread. Only the user's own reply can continue it."
+const STOP_NOTE: str = "A stop means that thread used its fix rounds or outgrew the request, and its work has ended. Tell the user in one or two sentences how big the change is and what is still open, then ask whether to keep going, accept it as it is or drop it. When stop.asked is 1 they already have that question, so give only what is new and do not ask again. Never hand stopped work off again before they answer. "
+
+// A row exists only for an accepted dispatch and shares its command ID, so a
+// replay or a restart cannot add a round. A 'request' row marks the user's own
+// new instruction, which starts a fresh allowance. So does a message the user
+// writes in the thread itself.
+const FIX_ROUND_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_fix_rounds (
+    id INTEGER PRIMARY KEY, command_id TEXT UNIQUE NOT NULL, thread_id TEXT NOT NULL, input_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('request','review','follow-up','pull')), ref TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tot_fix_round_thread ON tot_fix_rounds(thread_id);
+CREATE VIEW IF NOT EXISTS tot_fix_counts AS
+    SELECT d.thread_id,(SELECT count(*) FROM tot_fix_rounds f
+        LEFT JOIN orchestration_v2_projection_messages m ON m.thread_id=f.thread_id AND m.message_id=f.command_id
+        WHERE f.thread_id=d.thread_id AND f.kind!='request'
+          AND f.id>coalesce((SELECT max(id) FROM tot_fix_rounds WHERE thread_id=d.thread_id AND kind='request'),0)
+          AND (m.rowid IS NULL OR m.rowid>coalesce((SELECT max(u.rowid) FROM orchestration_v2_projection_messages u
+            WHERE u.thread_id=d.thread_id AND u.role='user' AND u.payload_json->>'createdBy'='user'),0))) rounds
+    FROM tot_delegations d;
+-- The run a stop ended on. Nothing can follow that run without the user, so
+-- this is also the record that they were asked about it.
+CREATE TABLE IF NOT EXISTS tot_fix_stops (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL);
+"#
+
+fn fix_rounds(tx: Tx, thread: str) -> i64 needs { SQLite } fails { DbError } {
+    std.text.parse_i64(scalar(tx,"SELECT rounds FROM tot_fix_counts WHERE thread_id=?",thread,"0")?) ?? 0
+}
+
+// The human message behind a worker's current instructions.
+priv fn worker_input(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT coalesce((SELECT input_id FROM tot_fix_rounds WHERE thread_id=?1 ORDER BY id DESC LIMIT 1),
+        h.input_id,d.binding->>'originId') FROM tot_delegations d
+        LEFT JOIN tot_project_handoffs h ON h.source_id=d.binding->>'originId' WHERE d.thread_id=?1"#,thread,"")?
+}
+
+// The human message behind this turn. A report that Main sends back to the
+// lead keeps its original input, so it can never pass as a new request.
+fn turn_input(tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError } {
+    let latest = latest_instruction(tx,plan)?
+    scalar(tx,r#"SELECT coalesce((SELECT coalesce(h.input_id,b.source_id) FROM tot_project_inputs b
+        LEFT JOIN tot_project_handoffs h USING(source_id) WHERE b.message_id=?1),?1)"#,latest,latest)?
+}
+
+fn record_round(tx: Tx, command: str, thread: str, kind: str, input: str="", ref: str="") needs { SQLite } fails { DbError } {
+    let from = if input=="" { worker_input(tx,thread)? } else { input.clone() }
+    run_sql(tx,"INSERT OR IGNORE INTO tot_fix_rounds(command_id,thread_id,input_id,kind,ref) VALUES(?,?,?,?,?)",
+        [command.clone(),thread.clone(),from,kind.clone(),ref.clone()])?
+}
+
+// Classify a follow-up before it is accepted. Return the kind to record, an
+// empty string for first-time work, or "stopped" to refuse it.
+fn followup_round(host: Tx, tx: Tx, env: str, thread: str, active: bool, ask: FollowupAsk) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if ask.pull!="" { return if fix_rounds(tx,thread)?>=FIX_ROUNDS || thread_stop(host,tx,env,thread)?!="" { "stopped" } else { "pull" } }
+    if ask.input=="" { return "" }
+    if ask.input!=worker_input(tx,thread)? && first(tx,r#"SELECT 1 FROM tot_fix_rounds WHERE thread_id=?1 AND input_id=?2
+        UNION ALL SELECT 1 FROM tot_delegations d JOIN tot_project_handoffs h ON h.source_id=d.binding->>'originId'
+        WHERE d.thread_id=?1 AND h.input_id=?2 LIMIT 1"#,[thread.clone(),ask.input.clone()],"")?=="" { return "request" }
+    // Words added to a running turn belong to that turn.
+    if active { return "" }
+    if thread_stop(host,tx,env,thread)?!="" { return "stopped" }
+    let review = worker_decision(host,tx,env,thread)?
+    if attr(review,"task")=="" || attr(review,"action")=="accept" { "" } else { "follow-up" }
+}
+
+// The lead's decision about the thread's latest run, if it made one.
+priv fn worker_decision(host: Tx, tx: Tx, env: str, thread: str) -> std.json.Value
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"SELECT json_object('run',coalesce(c.run_id,d.run_id),'parent',d.parent_thread,'task',coalesce(q.task_id,''))
+        FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        LEFT JOIN tot_review_tasks q ON q.worker_run=d.run_id WHERE d.thread_id=? AND d.environment_id=?"#,
+        [thread.clone(),env.clone()],"null")?
+    let row = std.json.decode<std.json.Value>(raw)?
+    if attr(row,"task")=="" { return row }
+    let saved = setting(host,revision_key(tx,env,attr(row,"parent"),thread,attr(row,"task"))?,"null")?
+    std.json.decode<std.json.Value>(first(tx,r#"SELECT CASE WHEN ?2->>'runId'=?1->>'run'
+        THEN json_patch(?1,json_object('action',?2->>'action','reason',?2->>'reason','stop',?2->'stop')) ELSE ?1 END"#,[raw,saved],"")?)?
+}
+
+// Describe the stop on a finished thread, or return an empty string. A lead
+// that ends its review without deciding is out of rounds all the same.
+// Main's own threads have no review, so only their pull request can stop them.
+fn thread_stop(host: Tx, tx: Tx, env: str, thread: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let row = worker_decision(host,tx,env,thread)?
+    let run = attr(row,"run")
+    if run=="" || attr(row,"task")=="" || attr(row,"action")=="accept" || user_has_thread(host,env,thread)? { return "" }
+    let rounds = fix_rounds(tx,thread)?
+    if rounds<FIX_ROUNDS && !row.get_view("stop").is_some() { return "" }
+    stop_detail(tx,std.json.encode(row),rounds)?
+}
+
+priv fn stop_detail(tx: Tx, row: str, rounds: i64) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_patch(json_object('fixRounds',CAST(?2 AS INTEGER),'asked',
+        EXISTS(SELECT 1 FROM tot_fix_stops WHERE run_id=?1->>'run')),
+        json_object('change',nullif(?1->>'$.stop.change',''),'open',?1->>'reason'))"#,[row.clone(),"$rounds"],"")?
+}
+
+// A pull request can need more after an accepted result. Out of rounds, that
+// update is the same question for the user.
+fn pull_stop(host: Tx, tx: Tx, env: str, thread: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let stop = thread_stop(host,tx,env,thread)?
+    if stop!="" { return stop }
+    let rounds = fix_rounds(tx,thread)?
+    if rounds<FIX_ROUNDS || user_has_thread(host,env,thread)? { return "" }
+    let row = worker_decision(host,tx,env,thread)?
+    stop_detail(tx,"{\"run\":${std.json.encode(attr(row,"run"))}}",rounds)?
+}
+
+// Called in the transaction that delivers the question to Main.
+fn mark_asked(tx: Tx, thread: str) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT OR IGNORE INTO tot_fix_stops(run_id,thread_id) SELECT coalesce(c.run_id,d.run_id),d.thread_id
+        FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id WHERE d.thread_id=?"#,[thread.clone()])?
+}
+
+// Add each stop to the worker updates Main is about to receive.
+fn attach_stops(host: Tx, tx: Tx, env: str, mut batch: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let list = std.json.decode<std.json.Value>(batch)?
+    let note = ""
+    for i in 0..list.len() {
+        let thread = attr(list.at(i) ?? .Null,"threadId")
+        let stop = if thread=="" { "" } else { thread_stop(host,tx,env,thread)? }
+        if stop=="" { continue }
+        batch = first(tx,"SELECT json_set(?1,'$['||?2||'].stop',json(?3))",[batch.clone(),"$i",stop],"")?
+        mark_asked(tx,thread)?
+        note = STOP_NOTE
+    }
+    note
+}
+
+// Whether this request is waiting for the user's answer to a stop. Any new
+// run on that thread means they answered.
+fn stop_pending(tx: Tx, origin: str, project: str="") -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM tot_project_handoffs h JOIN tot_project_assignments a USING(source_id)
+        JOIN tot_delegations d ON d.run_id=a.worker_run LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN tot_fix_stops s ON s.run_id=coalesce(c.run_id,d.run_id)
+        WHERE h.origin=?1 AND (?2='' OR d.binding->>'projectId'=?2) LIMIT 1"#,[origin.clone(),project.clone()],"")?=="1"
+}
+
+// The unfinished-request check would only repeat the question. Leave the
+// request with the user until they answer.
+fn park_stopped(host: Tx, tx: Tx, origin: str, raw: str) -> bool needs { SQLite } fails { DbError } {
+    if !stop_pending(tx,origin)? { return false }
+    save_setting(host,"chat-retained-request:$origin",scalar(host,r#"SELECT json_set(?1,'$.status','blocked','$.retention','explicit',
+        '$.reason','Waiting for your decision on work that reached its limit.','$.revision',coalesce(?1->>'revision',0)+1)"#,raw,"")?)?
+    true
+}
+
+// What the thread changed since it started. Empty for a shared checkout.
+fn change_size(tx: Tx, thread: str) -> str needs { SQLite, std.sys.Process } fails { DbError } {
+    let base = scalar(tx,"SELECT commit_id FROM tot_worktree_bases WHERE thread_id=?",thread,"")?
+    let root = scalar(tx,"SELECT payload_json->>'worktreePath' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    if base=="" || root=="" { return "" }
+    (bench_git(root,["diff","--shortstat",base]) ?? "").trim()
+}

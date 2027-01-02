@@ -57,7 +57,14 @@ fn pull_repairs_case(mut h: HandoffHost)
     repair_notice(h,w.thread,"merge conflict")?
     repairs_delivered(h)?
     assert wh_runs(h,w.thread)?.len()==3 && repair_reports(h)?=="2"
-    assert first(h.tx,r#"SELECT 1 FROM orchestration_v2_projection_messages
-        WHERE payload_json->>'text' LIKE '%merge conflict%"repairsTried":2%'"#,[],"")?=="1"
     wh_idle(h)?
+    // The lead reviewed every repair but accepted none. That result asks the
+    // user. Later pull request failures are news, not a second question.
+    repair_notice(h,w.thread,"checks failed again")?
+    repairs_delivered(h)?
+    wh_idle(h)?
+    assert wh_runs(h,w.thread)?.len()==3 && first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="3"
+    for (text,count) in [("%\"fixRounds\":2%\"asked\":0%","1"),("%merge conflict%\"asked\":1%","1"),("%checks failed again%\"asked\":1%","1")] {
+        assert first(h.tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE payload_json->>'text' LIKE ?",[text.clone()],"")?==count
+    }
 }

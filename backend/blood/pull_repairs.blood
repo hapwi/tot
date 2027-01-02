@@ -1,17 +1,8 @@
 namespace tot
 
-// A watched pull request goes back to the thread that owns its branch. Two
-// rounds cover the usual failed check and review. After that the update
-// reaches Main, so a repair that is not working cannot loop.
-const PULL_REPAIR_ROUNDS: i64 = 2
-
-const PULL_REPAIR_SCHEMA: str = r#"
-CREATE TABLE IF NOT EXISTS tot_pull_repairs (
-    environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, ref TEXT NOT NULL, rounds INTEGER NOT NULL,
-    PRIMARY KEY(environment_id,thread_id,ref),
-    FOREIGN KEY (environment_id,thread_id,ref) REFERENCES tot_pull_subscriptions(environment_id,thread_id,ref) ON DELETE CASCADE
-);
-"#
+// A watched pull request goes back to the thread that owns its branch. Each
+// repair is one of the work's fix rounds. Out of rounds, the update reaches
+// Main, so a repair that is not working cannot loop.
 
 // Only a worker whose own branch is the PR head may receive repairs. Remote
 // text never enters the message. The worker reads it as data.
@@ -20,22 +11,26 @@ priv fn due_pull_repairs(tx: Tx, env: str) -> std.json.Value needs { SQLite } fa
         SELECT json_group_array(json(row)) FROM (
         SELECT json_object('thread',s.thread_id,'project',s.project_id,'ref',s.ref,'origin',s.origin,
             'url',max(q.detail->>'pullRequest'),'run',coalesce(c.run_id,d.run_id),'parent',d.parent_thread,
-            'round',coalesce(max(k.rounds),0)+1,'last',max(q.id),
+            'last',max(q.id),
             'changes',group_concat(q.change,', ' ORDER BY q.id)) row
         FROM tot_pull_notices q JOIN tot_pull_subscriptions s USING(environment_id,thread_id,ref)
         $WATCH_OWNERS
         JOIN tot_delegations d ON d.environment_id=s.environment_id AND d.thread_id=s.thread_id
         LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
-        LEFT JOIN tot_pull_repairs k ON k.environment_id=s.environment_id AND k.thread_id=s.thread_id AND k.ref=s.ref
+        JOIN tot_fix_counts k ON k.thread_id=s.thread_id
         WHERE s.environment_id=?1 AND s.watch_until!='off' AND coalesce(pause.value->>'paused',0)!=1
           AND s.baseline->>'state'='open' AND coalesce(s.baseline->>'readFailures',0)=0
           AND l.value->>'$$.snapshot.headBranch'=t.payload_json->>'branch' AND coalesce(l.value->>'$$.snapshot.fork',0)=0
-          AND coalesce(k.rounds,0)<$PULL_REPAIR_ROUNDS
+          AND k.rounds<$FIX_ROUNDS
         GROUP BY s.environment_id,s.thread_id,s.ref
         HAVING max(q.change LIKE '%checks failed%' OR q.change LIKE '%new comment%' OR q.change LIKE '%new review%'
           OR q.change LIKE '%merge conflict%')=1
         ORDER BY min(q.id) LIMIT 4)
         """,env,"[]")?)?
+}
+
+fn pull_needs_fix(change: str) -> bool {
+    change.contains("checks failed") || change.contains("new comment") || change.contains("new review") || change.contains("merge conflict")
 }
 
 priv fn pull_repair_message(url: str, changes: str) -> str {
@@ -74,11 +69,8 @@ fn send_pull_repairs(tx: Tx) needs { SQLite, std.sys.Process, std.sys.Random } f
             let reply = accept_followup(t,t,WorkerTarget { env: env.clone(), project: project.clone(), thread: thread.clone(), run, latest },owner,record,
                 FollowupAsk { action: "follow-up", message: pull_repair_message(attr(row,"url"),attr(row,"changes")), mode: "auto",
                     request: "pull-repair:${attr(row,"ref")}:${scalar(t,"SELECT ?->>'last'",std.json.encode(row),"")?}",
-                    selection: "", sender: attr(row,"parent") })?
+                    selection: "", sender: attr(row,"parent"), pull: attr(row,"ref") })?
             if reply.status!=200 { return }
-            run_sql(t,r#"INSERT INTO tot_pull_repairs(environment_id,thread_id,ref,rounds) VALUES(?,?,?,1)
-                ON CONFLICT(environment_id,thread_id,ref) DO UPDATE SET rounds=rounds+1"#,
-                [env.clone(),thread.clone(),attr(row,"ref")])?
             run_sql(t,"DELETE FROM tot_pull_notices WHERE environment_id=? AND thread_id=? AND ref=?",
                 [env.clone(),thread.clone(),attr(row,"ref")])?
         })?

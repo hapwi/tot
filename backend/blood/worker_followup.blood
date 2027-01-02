@@ -29,7 +29,9 @@ CREATE VIEW IF NOT EXISTS tot_worker_followup_links AS
 "#
 
 struct FollowupAsk {
-    action: str, message: str, mode: str, request: str, selection: str, sender: str, schema: str = "", uploads: str = "[]"
+    action: str, message: str, mode: str, request: str, selection: str, sender: str, schema: str = "", uploads: str = "[]",
+    // The human message behind it, or the pull request it repairs.
+    input: str = "", pull: str = ""
 }
 
 struct WorkerSwitch {
@@ -225,6 +227,9 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
     if mode == "auto-accept-edits" && worker_edit_state(host,tx,env,thread,run)? == "" {
         return denied(409,"The worker's edit access or checkout changed.")
     }
+    let round = if set { "" } else { followup_round(host,tx,env,thread,active,ask)? }
+    if round=="stopped" { return denied(409,WORK_STOPPED) }
+    if round!="" { record_round(tx,command,thread,round,ask.input,ask.pull)? }
     if lead && ask.schema=="" && ask.uploads=="[]" && !changed && !waiting && status=="running" {
         let accepted = steer_worker_followup(tx,env,thread,run,command,text,ask.sender,input,now)?
         if accepted!="" { return http.Response.json(200,std.json.decode<std.json.Value>(accepted)?) }

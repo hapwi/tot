@@ -50,6 +50,8 @@ fn lead_problems_case(mut h: HandoffHost)
     let texts = first(h.tx,r#"SELECT group_concat(substr(payload->>'text',1,24),'|' ORDER BY w.generation) FROM tot_review_wakes w
         JOIN tot_review_tasks q USING(task_id) JOIN tot_delegations d ON d.run_id=q.worker_run WHERE d.request_id='one'"#,[],"")?
     assert texts=="A worker has a question.|A worker failed. Use tot"
+    // The answer was free. The repair was one round.
+    assert first(h.tx,"SELECT group_concat(kind) FROM tot_fix_rounds",[],"")?=="review"
 }
 
 fn wait_batch_case(mut h: HandoffHost, compare: bool)
