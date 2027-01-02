@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When checks fail, a review arrives or a conflict appears on a pull request Tot is watching, the thread that opened it gets the update directly and tries a fix. After two tries, Tot brings it to you. Merging still needs your approval.
 - Project leads now hear right away when one of their threads fails or asks a question. They can answer or send one fix without bringing it to you first. Approvals, credentials and your decisions still come to you.
 - Small, clear project changes start sooner. Tot can hand them straight to a project thread and report the result itself. Larger or riskier work still goes through the project lead.
 - Visuals in chat measure reliably when their scripts depend on the page width. Some previews could start at zero width and get the wrong height.
