@@ -76,7 +76,9 @@ priv fn request_children(host: Tx, session: std.json.Value, work_id: str) -> str
         [work_id.clone(),attr(session,"id"),attr(session,"environmentId"),attr(session,"threadId")],"[]")?
 }
 
-fn pending_children(host: Tx, tx: Tx, session: std.json.Value, work_id: str) -> bool
+// Name the handoffs in a report being sent now as settling. They no longer
+// count as work that is still out.
+fn pending_children(host: Tx, tx: Tx, session: std.json.Value, work_id: str, settling: str="[]") -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
     let retained = stored_json(host,"chat-retained-request:$work_id")?
     let wait = retained.get("waitingForCheckout") ?? std.json.Value.Null
@@ -106,8 +108,9 @@ fn pending_children(host: Tx, tx: Tx, session: std.json.Value, work_id: str) -> 
         // A project assignment belongs to the original user request even
         // before the lead has opened its first implementation thread.
         if first(tx,r#"SELECT 1 FROM tot_project_handoffs h JOIN tot_chat_delivery d ON d.message_id=h.origin
-            WHERE h.origin=? AND d.thread_id=? AND h.report IS NULL LIMIT 1"#,
-            [work_id.clone(),attr(session,"threadId")],"")?=="1" { return true }
+            WHERE h.origin=? AND d.thread_id=? AND h.report IS NULL
+              AND h.source_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1"#,
+            [work_id.clone(),attr(session,"threadId"),settling.clone()],"")?=="1" { return true }
         let rows = statement(tx,r#"SELECT d.thread_id,coalesce(c.run_id,d.run_id),CASE WHEN EXISTS(SELECT 1 FROM tot_worker_followups f
                 WHERE f.thread_id=d.thread_id AND f.status='pending') THEN 'queued' ELSE r.status END,coalesce(w.message_id,'')
             FROM tot_delegations d
@@ -117,8 +120,10 @@ fn pending_children(host: Tx, tx: Tx, session: std.json.Value, work_id: str) -> 
             JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
             WHERE d.environment_id=?1 AND d.binding->>'originId'=?2
               AND w.chat_thread=?3 AND w.epoch=?4
+              AND NOT EXISTS(SELECT 1 FROM tot_project_assignments a WHERE a.worker_run=d.run_id
+                AND a.source_id IN (SELECT value FROM json_each(?5)))
               AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,
-            [env.clone(),work_id.clone(),attr(session,"threadId"),attr(session,"epoch")])?
+            [env.clone(),work_id.clone(),attr(session,"threadId"),attr(session,"epoch"),settling.clone()])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? {
             let thread = column(rows,0)?
@@ -886,7 +891,9 @@ fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value)
         delivery_msg = delivered_request_message(host,session,target_id,evidence)?
         if delivery_msg == "" { return "" }
     }
-    if action == "addressed" && (pending_reconciliation(host,target_id)? ||
+    // A lead handoff or a thread Main started may still be out. A later
+    // report closes the request.
+    if action == "addressed" && (pending_children(host,tx,session,target_id)? ||
         scalar(tx,"SELECT 1 FROM tot_project_handoffs WHERE origin=? AND report IS NULL LIMIT 1",target_id,"")?=="1") { return "" }
     if action == "retain" && (!is_human || target_id != plan.message || row_status != "pending") { return "" }
     if (row_status == "cancelled" || row_status == "blocked") &&

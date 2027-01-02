@@ -17,13 +17,13 @@ fn thread_wait(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
     let env = connected_environment(host)?
     if env=="" { return "No connected project host." }
     if plan.thread.starts_with("tot-chat:") {
-        if raw!="{}" { return "Use {} for the combined project report." }
+        if raw!="{}" { return "Use {} to wait for the project reports." }
         if main_tool_request(host,tx,plan)?=="" { return "Wait from the original request." }
-        // ready_project_origins already joins every handoff, worker and
+        // ready_project_sources already joins every handoff, worker and
         // review under this origin. A completed lead alone is insufficient.
         return first(tx,r#"SELECT json_object('status','waiting','threads',
             json_group_array(json_object('threadId',b.thread_id,'runId',b.run_id)),
-            'next','End this turn. The combined project report will arrive automatically.')
+            'next','End this turn. Project reports arrive automatically.')
             FROM tot_project_handoffs h JOIN tot_project_inputs b USING(source_id)
             WHERE h.origin=? AND b.environment_id=? AND h.report IS NULL HAVING count(*)>0"#,
             [plan.message.clone(),env],"No pending project handoffs for this request.")?
